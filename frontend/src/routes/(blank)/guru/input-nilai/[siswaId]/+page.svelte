@@ -506,7 +506,7 @@
     isKelulusan || selectedJuz.length > 0 ? rows.length || 1 : submittedRows.length || 1
   );
   let rataRataPoin = $derived(
-    submittedRows.length > 0 ? Number((totalPoin / pembagiPreview).toFixed(2)) : ''
+    submittedRows.length > 0 ? Number(((totalPoin * 4) / pembagiPreview).toFixed(2)) : ''
   );
 
   function moveCell(event, rowIndex, colIndex) {

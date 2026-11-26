@@ -44,7 +44,9 @@
   let loading = $state(true);
   let error = $state('');
 
-  let formInfo = $derived(resolveSingleRaporFormData(raporMeta, $page.url.searchParams, periodFallback));
+  let formInfo = $derived(
+    resolveSingleRaporFormData(raporMeta, $page.url.searchParams, periodFallback, { sekolah })
+  );
   let juzDiujikan = $derived(formatJuzLabel(nilaiHeader, details) || '-');
 
   // Dynamic Kop & Logo
@@ -229,7 +231,7 @@
     nilaiHeader?.nilai_akhir != null
       ? Math.round(nilaiHeader.nilai_akhir)
       : details.length > 0
-        ? Math.round(totalPoin / (details.length * 5))
+        ? Math.round((totalPoin * 4) / details.length)
         : 0
   );
 

@@ -344,10 +344,8 @@ export function createTahfizStatusLoader({ version = 'v1', jenisPenilaian = 'sem
       } else if (details.length > 0) {
         if (version === 'v2') {
           avg = Math.round(totalPoin / 3 / details.length);
-        } else if (jenisPenilaian === 'kelulusan') {
-          avg = Math.round((totalPoin * 4) / details.length);
         } else {
-          avg = Math.round(totalPoin / (details.length * 5));
+          avg = Math.round((totalPoin * 4) / details.length);
         }
       }
 
@@ -440,5 +438,5 @@ export function createTahfizSiswaHrefBuilder(slug) {
 
 export function createTasmiSiswaHrefBuilder(slug) {
   return (siswa, kelas, state) =>
-    `/guru/rapor/${slug}/${siswa.id}?sekolah_id=${state.activeSekolahId}&tahun_ajaran_id=${state.activeTahunId}&semester_id=${state.activeSemesterId}&nama=${encodeURIComponent(siswa.nama_lengkap || '')}&nis=${encodeURIComponent(siswa.nis || '')}&nisn=${encodeURIComponent(siswa.nisn || '')}&kelas=${encodeURIComponent(`${defaultKelasLabel(kelas)} - ${formatRombelLabel(kelas.rombel)}`)}&rombel=${encodeURIComponent(kelas?.rombel || '')}&selectedKelasId=${kelas.id}`;
+    `/guru/rapor/${slug}/${siswa.id}?sekolah_id=${state.activeSekolahId}&tahun_ajaran_id=${state.activeTahunId}&semester_id=${state.activeSemesterId}&nama=${encodeURIComponent(siswa.nama_lengkap || '')}&nis=${encodeURIComponent(siswa.nis || '')}&nisn=${encodeURIComponent(siswa.nisn || '')}&kelas=${encodeURIComponent(defaultKelasLabel(kelas))}&rombel=${encodeURIComponent(kelas?.rombel || '')}&selectedKelasId=${kelas.id}`;
 }

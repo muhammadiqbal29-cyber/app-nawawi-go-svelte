@@ -251,4 +251,179 @@ test.describe('Konfigurasi Kop Surat: Spasi Atas/Bawah & Italic', () => {
       await expect(divider).toHaveCSS('margin-bottom', '10px');
     });
   }
+
+  test('Konfigurasi Kop menyimpan toggle tampilkan_rombel aktif/nonaktif', async ({ page }) => {
+    let savedPayload = null;
+
+    await page.addInitScript(() => {
+      localStorage.setItem('siakad_role', 'admin');
+      localStorage.setItem('siakad_active_sekolah_id', '1');
+    });
+
+    await page.route('http://localhost:8080/api/**', async (route) => {
+      const req = route.request();
+      const url = req.url();
+      const json = (data) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
+
+      if (url.includes('/api/system/status')) return json({ maintenance_mode: false });
+      if (url.includes('/api/me')) return json({ id: 1, role: 'admin', nama: 'Admin Test', email: 'admin@siakad.com' });
+      if (url.includes('/api/sekolah')) {
+        return json({
+          data: [
+            {
+              id: 1,
+              nama_sekolah: 'SMP ISLAM IMAM NAWAWI',
+              jenjang: 'SMP',
+              alamat: 'Jl. Tjilik Riwut KM 8',
+              fitur: JSON.stringify(['input_diniyah', 'cetak_rapor']),
+              kop_surat: LEGACY_KOP_ARRAY
+            }
+          ]
+        });
+      }
+      if (url.includes('/api/guru/sekolah/1/rapor-logo') && req.method() === 'PUT') {
+        savedPayload = JSON.parse(req.postData() || '{}');
+        return json({ id: 1, ...savedPayload });
+      }
+      return json({ data: [] });
+    });
+
+    await page.goto('/guru/konfigurasi', { waitUntil: 'networkidle' });
+    await page.getByRole('tab', { name: /Kop & Logo Rapor/i }).click();
+
+    const rombelCheckbox = page.locator('#kop-tampilkan-rombel');
+    await expect(rombelCheckbox).toBeChecked();
+    await expect(page.locator('.rapor-rombel-card')).toContainText('Aktif');
+
+    await rombelCheckbox.uncheck();
+    await expect(page.locator('.rapor-rombel-card')).toContainText('Nonaktif');
+    await expect(page.locator('.rapor-rombel-card')).toContainText('contoh: VII');
+
+    await page.getByRole('button', { name: /Simpan Pengaturan/i }).click();
+    await expect.poll(() => savedPayload).not.toBeNull();
+    expect(JSON.parse(savedPayload.kop_surat).tampilkan_rombel).toBe(false);
+  });
+
+  test('Rapor menyembunyikan rombel saat tampilkan_rombel=false dan menampilkannya saat true', async ({
+    page
+  }) => {
+    let showRombel = false;
+
+    await page.addInitScript(() => localStorage.setItem('siakad_role', 'guru'));
+
+    await page.route('http://localhost:8080/api/**', async (route) => {
+      const url = route.request().url();
+      const json = (data) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
+
+      const kopObj = JSON.stringify({
+        lines: [{ text: 'SMP ISLAM IMAM NAWAWI', color: '#000', size: 16, bold: true }],
+        tampilkan_rombel: showRombel
+      });
+      const sekolahMock = {
+        id: 1,
+        nama_sekolah: 'SMP ISLAM IMAM NAWAWI',
+        jenjang: 'SMP',
+        alamat: 'Jl. Tjilik Riwut KM 8',
+        kepala_sekolah: 'M. HUSAINI, S.Pd.I.',
+        kop_surat: kopObj
+      };
+
+      if (url.includes('/api/system/status')) return json({ maintenance_mode: false });
+      if (url.includes('/api/me')) return json({ id: 1, role: 'guru', nama: 'Ust. Ahmad' });
+      if (url.includes('/konfigurasi-nilai')) return json({ kriteria_penilaian: [], pembagi: 1 });
+      if (url.includes('/materi-tahfiz')) return json([]);
+      if (url.includes('/catatan-rapor')) {
+        return json(url.includes('/kelas/') ? { catatan: [] } : { catatan: '' });
+      }
+      if (url.includes('/api/guru/sekolah/1')) return json(sekolahMock);
+      if (url.includes('/api/guru/tahun-ajaran')) {
+        return json([
+          {
+            id: 2,
+            nama_tahun: '2026/2027',
+            status: 'Active',
+            semesters: [{ id: 3, tipe_semester: 'Ganjil', status_aktif: true }]
+          }
+        ]);
+      }
+      if (url.includes('/rapor-diniyah')) {
+        return json({
+          siswa: { id: 1, nama_lengkap: 'Ahmad Fauzan', nis: '24001', nisn: '123456' },
+          sekolah: sekolahMock,
+          kelas: { id: 1, nama_kelas: 'VIII' },
+          riwayat: { id: 1, kelas_id: 1, rombel: 'Ikhwan' },
+          semester: { id: 3, tipe_semester: 'Ganjil' },
+          mapel_nilai: []
+        });
+      }
+      if (url.includes('/keseharian-masal')) {
+        return json([
+          {
+            siswa: { id: 1, nama_lengkap: 'Ahmad Fauzan', jenis_kelamin: 'L' },
+            sekolah: sekolahMock,
+            kelas: { id: 1, nama_kelas: 'VII (Tujuh)', tingkat: 'SMP' },
+            riwayat: { id: 1, kelas_id: 1, rombel: 'A' },
+            indikators: [],
+            rekaps: [],
+            pelanggaran: [],
+            iqob: []
+          }
+        ]);
+      }
+      if (url.includes('/nilai-tahsin')) {
+        return json({
+          siswa: { id: 1, nama_lengkap: 'Ahmad Fauzan', nis: '24001', nisn: '123456' },
+          sekolah: sekolahMock,
+          kelas: { id: 1, nama_kelas: 'VIII' },
+          riwayat: { id: 1, kelas_id: 1, rombel: 'Akhwat' },
+          semester: { id: 3, tipe_semester: 'Ganjil' },
+          nilai: { id: 1, jilid: 4, nilai_akhir: 90 },
+          details: [{ id: 1, indikator_id: 1, nilai: 90 }],
+          indikator_list: [{ id: 1, nama_indikator: 'Makhraj', jilid: 4 }]
+        });
+      }
+      if (url.includes('/riwayat-tasmi')) return json([{ tahap: 1, tahun_ajaran_id: 2, semester_id: 3 }]);
+      if (url.includes('/nilai-tasmi') || url.includes('/nilai-tahfiz')) {
+        return json({
+          siswa: { id: 1, nama_lengkap: 'Ahmad Fauzan', nis: '24001', nisn: '123456' },
+          kelas: { id: 1, nama_kelas: 'IX' },
+          riwayat: { id: 1, kelas_id: 1, rombel: 'B' },
+          semester: { id: 3, tipe_semester: 'Ganjil' },
+          nilai: { juz_yang_diujikan: '30', nilai_akhir: 95 },
+          details: []
+        });
+      }
+      return json([]);
+    });
+
+    // Mode Nonaktif -> rombel tidak muncul pada berbagai rapor
+    await page.goto('/guru/rapor/diniyah/1?sekolah_id=1', { waitUntil: 'networkidle' });
+    await expect(page.locator('#student-class')).toHaveText('VIII');
+
+    await page.goto('/guru/rapor/keseharian/kelas/1/masal?sekolah_id=1', { waitUntil: 'networkidle' });
+    await expect(page.locator('.info-value').nth(2)).toHaveText('VII (Tujuh)');
+
+    await page.goto('/guru/rapor/tahsin/1?sekolah_id=1', { waitUntil: 'networkidle' });
+    await expect(page.locator('#student-class')).toHaveText('VIII');
+
+    await page.goto('/guru/rapor/kelulusan-v2/1?sekolah_id=1', { waitUntil: 'networkidle' });
+    await expect(page.locator('#student-class')).toHaveText('IX');
+
+    // URL legacy berisi `- Rombel B` juga tetap dibersihkan bila backend tidak kirim kelas
+    await page.goto(
+      '/guru/rapor/tasmi/1?sekolah_id=1&kelas=IX%20-%20Rombel%20B&rombel=B',
+      { waitUntil: 'networkidle' }
+    );
+    await expect(page.locator('#student-class')).toHaveText('IX');
+
+    // Mode Aktif -> rombel tampil kembali
+    showRombel = true;
+    await page.goto('/guru/rapor/diniyah/1?sekolah_id=1', { waitUntil: 'networkidle' });
+    await expect(page.locator('#student-class')).toHaveText('VIII Ikhwan');
+
+    await page.goto('/guru/rapor/kelulusan-v2/1?sekolah_id=1', { waitUntil: 'networkidle' });
+    await expect(page.locator('#student-class')).toHaveText('IX B');
+  });
 });

@@ -190,16 +190,16 @@ export async function startPrecache() {
   try {
     async function loadMateriData() {
       const cacheKey = `siakad_offline_materi_tahfiz_${sekolahId}`;
+      const res = await safeFetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz`);
+      if (res.ok && Array.isArray(res.data)) {
+        safeSetLocalStorage(cacheKey, JSON.stringify(res.data), taId, semId);
+        return res.data;
+      }
       if (typeof window !== 'undefined') {
         const parsed = safeParseJson(localStorage.getItem(cacheKey), null);
         if (Array.isArray(parsed) && parsed.length > 0) {
           return parsed;
         }
-      }
-      const res = await safeFetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz`);
-      if (res.ok && Array.isArray(res.data)) {
-        safeSetLocalStorage(cacheKey, JSON.stringify(res.data), taId, semId);
-        return res.data;
       }
       return [];
     }

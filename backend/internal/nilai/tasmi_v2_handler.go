@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 
 	"gorm.io/gorm"
 	"siakad-nawawi-be/internal/database"
@@ -28,41 +27,21 @@ type tasmiDetailV2Payload struct {
 }
 
 func SetJuzTasmiV2Handler(w http.ResponseWriter, r *http.Request) {
-	siswaID, err := siswaIDFromRequest(r)
-	if err != nil {
-		response.Error(w, http.StatusBadRequest, "ID Siswa tidak valid", err)
-		return
-	}
-
-	var payload setJuzTasmiPayload // Reusing payload from V1
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		response.Error(w, http.StatusBadRequest, "Data tidak valid", err)
-		return
-	}
-
-	if err := utils.ValidateStruct(&payload); err != nil {
-		response.Error(w, http.StatusBadRequest, err.Error(), nil)
-		return
-	}
-
-	scope, err := resolveTasmiScope(r, siswaID, payload.TahunAjaranID, payload.SemesterID, payload.JenisPenilaian, payload.MataPelajaran, payload.Tahap)
-	if err != nil {
-		response.Error(w, http.StatusBadRequest, err.Error(), err)
+	scope, normalizedJuz, ok := parseSetJuzTasmiRequest(w, r)
+	if !ok {
 		return
 	}
 
 	var header models.NilaiTasmiV2
-	err = database.DB.Transaction(func(tx *gorm.DB) error {
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		h, err := getOrCreateNilaiTasmiV2Header(tx, scope, true)
 		if err != nil {
 			return err
 		}
-		
-		h.JuzYangDiujikan = payload.JuzYangDiujikan
-		if err := tx.Model(&h).Update("juz_yang_diujikan", payload.JuzYangDiujikan).Error; err != nil {
+		h.JuzYangDiujikan = normalizedJuz
+		if err := recalculateAndSaveNilaiTasmiV2Header(tx, &h); err != nil {
 			return err
 		}
-		
 		header = h
 		return nil
 	})
@@ -259,13 +238,13 @@ func getOrCreateNilaiTasmiV2Header(tx *gorm.DB, scope tasmiScope, createIfMissin
 	}
 
 	header = models.NilaiTasmiV2{
-		SiswaID:        scope.SiswaID,
-		SekolahID:      scope.SekolahID,
-		TahunAjaranID:  scope.TahunAjaranID,
-		SemesterID:     scope.SemesterID,
-		JenisPenilaian: scope.JenisPenilaian,
-		MataPelajaran:  scope.MataPelajaran,
-		Tahap:          scope.Tahap,
+		SiswaID:         scope.SiswaID,
+		SekolahID:       scope.SekolahID,
+		TahunAjaranID:   scope.TahunAjaranID,
+		SemesterID:      scope.SemesterID,
+		JenisPenilaian:  scope.JenisPenilaian,
+		MataPelajaran:   scope.MataPelajaran,
+		Tahap:           scope.Tahap,
 		JuzYangDiujikan: "",
 	}
 	if scope.JenisPenilaian == JenisPenilaianKelulusan {
@@ -277,8 +256,11 @@ func getOrCreateNilaiTasmiV2Header(tx *gorm.DB, scope tasmiScope, createIfMissin
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return header, err
 		}
-		if err == nil && konfig.Pembagi > 0 {
-			header.PembaginYangDigunakan = konfig.Pembagi
+		if err == nil {
+			header.JuzYangDiujikan = konfig.JuzKelulusan
+			if konfig.Pembagi > 0 {
+				header.PembaginYangDigunakan = konfig.Pembagi
+			}
 		}
 	}
 	if err := tx.Create(&header).Error; err != nil {
@@ -293,25 +275,15 @@ func recalculateAndSaveNilaiTasmiV2Header(tx *gorm.DB, header *models.NilaiTasmi
 		return err
 	}
 
-	var count int64
-	if header.JenisPenilaian == JenisPenilaianKelulusan {
-		if err := tx.Model(&models.MateriTahfiz{}).Where("sekolah_id = ? AND aktif = ?", header.SekolahID, true).Count(&count).Error; err == nil {
-			header.PembaginYangDigunakan = int(count)
-		}
-	} else if header.JuzYangDiujikan != "" {
-		juzStrList := strings.Split(header.JuzYangDiujikan, ",")
-		var validJuz []string
-		for _, s := range juzStrList {
-			s = strings.TrimSpace(s)
-			if s != "" {
-				validJuz = append(validJuz, s)
+	validSet := resolveTahfizJuzAndPembagi(tx, header.SekolahID, header.JenisPenilaian, &header.JuzYangDiujikan, &header.PembaginYangDigunakan)
+	if len(validSet) > 0 {
+		filtered := make([]models.NilaiTasmiDetailV2, 0, len(details))
+		for _, d := range details {
+			if d.Juz == 0 || validSet[d.Juz] {
+				filtered = append(filtered, d)
 			}
 		}
-		if len(validJuz) > 0 {
-			if err := tx.Model(&models.MateriTahfiz{}).Where("sekolah_id = ? AND juz IN ?", header.SekolahID, validJuz).Count(&count).Error; err == nil {
-				header.PembaginYangDigunakan = int(count)
-			}
-		}
+		details = filtered
 	}
 
 	kriteria := GetKriteriaPenilaian(header.SekolahID, header.JenisPenilaian)
@@ -324,5 +296,6 @@ func recalculateAndSaveNilaiTasmiV2Header(tx *gorm.DB, header *models.NilaiTasmi
 			"nilai_akhir":             header.NilaiAkhir,
 			"predikat":                header.Predikat,
 			"pembagin_yang_digunakan": header.PembaginYangDigunakan,
+			"juz_yang_diujikan":       header.JuzYangDiujikan,
 		}).Error
 }

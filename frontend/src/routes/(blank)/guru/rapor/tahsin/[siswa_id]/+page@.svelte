@@ -334,7 +334,7 @@
         useElementIds={true}
         nama={siswa?.nama_lengkap || '-'}
         nisNisn={formatNisNisn(siswa)}
-        kelas={formatKelasLabel({ kelas: kelasObj, riwayat })}
+        kelas={formatKelasLabel({ kelas: kelasObj, riwayat, sekolah })}
         semester={formatSemesterLabel(semester, periodFallback.semesterLabel || '-')}
         tahunAjaran={formatTahunAjaranLabel(tahunAjaran, periodFallback.tahunAjaranLabel || '-')}
         extraFields={[{ label: 'IQRO DIUJIKAN', value: `Jilid ${activeJilid}`, bold: true }]}

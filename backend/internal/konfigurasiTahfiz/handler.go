@@ -38,6 +38,27 @@ type konfigurasiNilaiTahfizResponse struct {
 	TotalSiswaKelulusan   int64                          `json:"total_siswa_kelulusan"`
 }
 
+func countSiswaKelulusan(sekolahID int) int64 {
+	var v1IDs []int
+	var v2IDs []int
+	database.DB.Model(&models.NilaiTahfiz{}).
+		Where("sekolah_id = ? AND jenis_penilaian = ?", sekolahID, jenisPenilaianKelulusan).
+		Distinct("siswa_id").
+		Pluck("siswa_id", &v1IDs)
+	database.DB.Model(&models.NilaiTahfizV2{}).
+		Where("sekolah_id = ? AND jenis_penilaian = ?", sekolahID, jenisPenilaianKelulusan).
+		Distinct("siswa_id").
+		Pluck("siswa_id", &v2IDs)
+	unique := make(map[int]struct{}, len(v1IDs)+len(v2IDs))
+	for _, id := range v1IDs {
+		unique[id] = struct{}{}
+	}
+	for _, id := range v2IDs {
+		unique[id] = struct{}{}
+	}
+	return int64(len(unique))
+}
+
 func GetKonfigurasiNilaiTahfizHandler(w http.ResponseWriter, r *http.Request) {
 	sekolahID, err := sekolahIDFromRequest(r)
 	if err != nil {
@@ -50,10 +71,7 @@ func GetKonfigurasiNilaiTahfizHandler(w http.ResponseWriter, r *http.Request) {
 		jenisPenilaian = jenisPenilaianKelulusan
 	}
 
-	var totalSiswaKelulusan int64
-	database.DB.Model(&models.NilaiTahfizV2{}).
-		Where("sekolah_id = ? AND jenis_penilaian = ?", sekolahID, jenisPenilaianKelulusan).
-		Count(&totalSiswaKelulusan)
+	totalSiswaKelulusan := countSiswaKelulusan(sekolahID)
 
 	var konfig models.KonfigurasiNilaiTahfiz
 	err = database.DB.Where(
@@ -156,10 +174,7 @@ func UpsertKonfigurasiNilaiTahfizHandler(w http.ResponseWriter, r *http.Request)
 		aktif = *payload.Aktif
 	}
 
-	var totalSiswaKelulusan int64
-	database.DB.Model(&models.NilaiTahfizV2{}).
-		Where("sekolah_id = ? AND jenis_penilaian = ?", sekolahID, jenisPenilaianKelulusan).
-		Count(&totalSiswaKelulusan)
+	totalSiswaKelulusan := countSiswaKelulusan(sekolahID)
 
 	var konfig models.KonfigurasiNilaiTahfiz
 	err = database.DB.Where(
@@ -247,4 +262,3 @@ func decodeTingkatLevels(raw string) []int {
 	}
 	return levels
 }
-

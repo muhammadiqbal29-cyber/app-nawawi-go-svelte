@@ -162,8 +162,8 @@
         </p>
         <ul class="feature-list">
           <li>
-            <strong>Kelulusan Tahfiz:</strong> Tentukan <em>Target Juz Kelulusan</em>, rentang
-            <em>Kriteria Penilaian Rapor</em> (Mumtaz, Jayyid Jiddan, dst.), dan kelola
+            <strong>Tahfiz &amp; Tasmi':</strong> Tentukan <em>Target Ujian Lulus Sekolah</em>, rentang
+            <em>Predikat Nilai Rapor</em> (Mumtaz, Jayyid Jiddan, dst.), dan kelola status aktif
             <em>Daftar Surah (30 Juz)</em>.
           </li>
           <li>
@@ -176,9 +176,10 @@
             penilaian masing-masing.
           </li>
           <li>
-            <strong>Kop &amp; Logo Rapor:</strong> Unggah logo sekolah, atur posisi dan tebal garis
-            kop, serta sesuaikan baris teks kop surat (ukuran, warna, tebal, miring/<em>italic</em>,
-            dan jarak spasi atas/bawah termasuk angka minus) sambil melihat pratinjau A4 langsung.
+            <strong>Kop &amp; Logo Rapor:</strong> Aktifkan/nonaktifkan tampilan nama rombel di biodata
+            rapor, unggah logo sekolah, atur posisi dan tebal garis kop, serta sesuaikan baris teks
+            kop surat (ukuran, warna, tebal, miring/<em>italic</em>, dan jarak spasi atas/bawah
+            termasuk angka minus) sambil melihat pratinjau A4 langsung.
           </li>
         </ul>
       </div>

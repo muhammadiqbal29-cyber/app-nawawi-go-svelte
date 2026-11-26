@@ -213,5 +213,7 @@ func UpdateRaporLogoHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	cache.Instance.Delete("sekolah_" + strconv.Itoa(sekolahID))
+
 	response.JSON(w, http.StatusOK, sekolah)
 }

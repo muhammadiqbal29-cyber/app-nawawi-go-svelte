@@ -46,7 +46,9 @@
   let error = $state('');
   let riwayatList = $state([]);
 
-  let formInfo = $derived(resolveSingleRaporFormData(raporMeta, $page.url.searchParams, periodFallback));
+  let formInfo = $derived(
+    resolveSingleRaporFormData(raporMeta, $page.url.searchParams, periodFallback, { sekolah })
+  );
   let tasmiExtraFields = $derived.by(() => {
     const juzLabel = formatJuzLabel(nilaiHeader, details);
     const fields = [{ label: "TAHAP TASMI'", value: `Tahap ${tahap}`, bold: true }];
@@ -263,7 +265,7 @@
     nilaiHeader?.nilai_akhir != null
       ? Math.round(nilaiHeader.nilai_akhir)
       : details.length > 0
-        ? Math.round(totalPoin / (details.length * 5))
+        ? Math.round((totalPoin * 4) / details.length)
         : null
   );
 

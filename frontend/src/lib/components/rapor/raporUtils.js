@@ -1,15 +1,21 @@
 /**
- * Format label kelas + rombel untuk header biodata rapor keseharian.
+ * Format label kelas (+ rombel bila diaktifkan) untuk header biodata rapor.
  * Mendukung struktur backend (`kelas.nama_kelas` + `riwayat.rombel` string)
  * serta fallback data lama atau query parameter URL.
  *
  * @param {any} data
  * @param {string} [fallbackKelas='']
  * @param {string} [fallbackRombel='']
+ * @param {{ showRombel?: boolean, sekolah?: any }} [options={}]
  * @returns {string}
  */
-export function formatKelasLabel(data, fallbackKelas = '', fallbackRombel = '') {
-  const baseKelas = (
+export function formatKelasLabel(data, fallbackKelas = '', fallbackRombel = '', options = {}) {
+  const showRombel =
+    options?.showRombel !== undefined
+      ? Boolean(options.showRombel)
+      : shouldShowRombelInRapor(options?.sekolah ?? data?.sekolah);
+
+  let baseKelas = (
     data?.kelas?.nama_kelas ||
     data?.kelas?.tingkat ||
     data?.riwayat?.kelas_asal ||
@@ -18,6 +24,15 @@ export function formatKelasLabel(data, fallbackKelas = '', fallbackRombel = '') 
     ''
   ).trim();
 
+  if (!baseKelas) return '-';
+
+  if (!showRombel) {
+    baseKelas = baseKelas
+      .replace(/\s*-\s*(?:Rombel\s+.*|Tanpa\s+Rombel)$/i, '')
+      .trim();
+    return baseKelas || '-';
+  }
+
   const rawRombel =
     typeof data?.riwayat?.rombel === 'string'
       ? data.riwayat.rombel
@@ -25,7 +40,6 @@ export function formatKelasLabel(data, fallbackKelas = '', fallbackRombel = '') 
 
   const rombelName = (rawRombel || fallbackRombel || '').trim();
 
-  if (!baseKelas) return '-';
   if (!rombelName || rombelName === '__kosong__' || rombelName === '-') {
     return baseKelas;
   }
@@ -153,8 +167,14 @@ export async function fetchPeriodLabels(apiUrl, taId = '', semId = '') {
  * @param {any} body
  * @param {URLSearchParams | null | undefined} searchParams
  * @param {{ semesterLabel?: string, tahunAjaranLabel?: string }} [periodFallback={}]
+ * @param {{ showRombel?: boolean, sekolah?: any }} [options={}]
  */
-export function resolveSingleRaporFormData(body, searchParams, periodFallback = {}) {
+export function resolveSingleRaporFormData(
+  body,
+  searchParams,
+  periodFallback = {},
+  options = {}
+) {
   const paramNama = searchParams?.get('nama') || '';
   const paramNis = searchParams?.get('nis') || '';
   const paramNisn = searchParams?.get('nisn') || '';
@@ -164,7 +184,7 @@ export function resolveSingleRaporFormData(body, searchParams, periodFallback = 
   return {
     nama: body?.siswa?.nama_lengkap || paramNama || '-',
     nisNisn: formatNisNisn(body?.siswa, paramNis, paramNisn),
-    kelas: formatKelasLabel(body, paramKelas, paramRombel),
+    kelas: formatKelasLabel(body, paramKelas, paramRombel, options),
     semester: formatSemesterLabel(body?.semester, periodFallback?.semesterLabel || '-'),
     tahunAjaran: formatTahunAjaranLabel(body?.tahun_ajaran, periodFallback?.tahunAjaranLabel || '-')
   };
@@ -173,7 +193,8 @@ export function resolveSingleRaporFormData(body, searchParams, periodFallback = 
 export const DEFAULT_KOP_LAYOUT = {
   spacing_top: 0,
   spacing_bottom: 16,
-  divider_spacing_bottom: 24
+  divider_spacing_bottom: 24,
+  tampilkan_rombel: true
 };
 
 function parsePixelField(obj, key, fallbackValue) {
@@ -221,8 +242,33 @@ export function normalizeKopLayout(raw) {
       raw,
       'divider_spacing_bottom',
       DEFAULT_KOP_LAYOUT.divider_spacing_bottom
-    )
+    ),
+    tampilkan_rombel: raw?.tampilkan_rombel !== false
   };
+}
+
+/**
+ * Tentukan apakah nama rombel ditampilkan di biodata rapor sekolah.
+ * Default aktif (`true`) jika pengaturan belum pernah disimpan.
+ *
+ * @param {any} sekolahOrKopConfig
+ * @returns {boolean}
+ */
+export function shouldShowRombelInRapor(sekolahOrKopConfig) {
+  if (!sekolahOrKopConfig) return true;
+  if (typeof sekolahOrKopConfig === 'object' && 'tampilkan_rombel' in sekolahOrKopConfig) {
+    return sekolahOrKopConfig.tampilkan_rombel !== false;
+  }
+  const rawKop =
+    typeof sekolahOrKopConfig === 'object' && 'kop_surat' in sekolahOrKopConfig
+      ? sekolahOrKopConfig.kop_surat
+      : sekolahOrKopConfig;
+  if (!rawKop) return true;
+  if (typeof rawKop === 'object' && 'tampilkan_rombel' in rawKop) {
+    return rawKop.tampilkan_rombel !== false;
+  }
+  const kop = parseKopConfig(rawKop);
+  return kop.tampilkan_rombel !== false;
 }
 
 /**

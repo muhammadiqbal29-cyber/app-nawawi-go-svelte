@@ -468,7 +468,7 @@
         raporData.nilai?.nilai_akhir != null
           ? Math.round(raporData.nilai.nilai_akhir)
           : details.length > 0
-            ? Math.round(totalPoin / (details.length * 5))
+            ? Math.round((totalPoin * 4) / details.length)
             : 0}
 
       <!-- A4 Paper Container -->

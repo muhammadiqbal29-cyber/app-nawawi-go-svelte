@@ -56,8 +56,6 @@
     return lines;
   }
 
-  let jenjangKey = $derived(detectJenjangKey(selectedSekolah));
-
   // --- Derived State: Izin Guru Per Sekolah ---
   let aksesLoaded = $derived(
     auth.role === 'admin' ||
@@ -85,7 +83,9 @@
   let hasTahfiz = $derived(
     selectedFeatures.includes('paket_alquran') ||
       selectedFeatures.includes('input_tahfiz') ||
-      selectedFeatures.includes('input_tahfiz_v2')
+      selectedFeatures.includes('input_tahfiz_v2') ||
+      selectedFeatures.includes('input_tasmi') ||
+      selectedFeatures.includes('input_tasmi_v2')
   );
   let hasTahsin = $derived(
     hasTahfiz ||
@@ -110,9 +110,6 @@
       return matchSearch && matchJuz;
     })
   );
-  let smpSurahCount = $derived(
-    materiList.filter((m) => [26, 27, 28, 29, 30].includes(m.juz) && m.aktif).length
-  );
 
   // --- State: Konfigurasi nilai kelulusan ---
   let loadingKonfigurasi = $state(false);
@@ -122,12 +119,22 @@
   let kelasKelulusanOptions = $state([]);
   let selectedTingkatKelulusan = $state([]);
   let kriteriaPenilaian = $state([]);
+  let originalKriteriaPenilaian = $state([]);
   let selectedJuzKelulusan = $state([29, 30]);
   let originalJuzKelulusan = $state('');
   let originalTingkatKelulusan = $state([]);
   let originalPembagi = $state(1);
   let totalSiswaKelulusan = $state(0);
   let showConfirmChangeModal = $state(false);
+
+  let savedJuzKelulusanList = $derived(
+    originalJuzKelulusan
+      ? originalJuzKelulusan
+          .split(',')
+          .map((s) => parseInt(s.trim(), 10))
+          .filter((n) => !isNaN(n))
+      : []
+  );
 
   let computedPembagi = $derived(
     materiList.filter(m => selectedJuzKelulusan.includes(m.juz) && m.aktif).length || (selectedJuzKelulusan.length > 0 ? selectedJuzKelulusan.length : 1)
@@ -138,22 +145,6 @@
       selectedJuzKelulusan = selectedJuzKelulusan.filter(j => j !== juzNum);
     } else {
       selectedJuzKelulusan = [...selectedJuzKelulusan, juzNum].sort((a, b) => a - b);
-    }
-  }
-
-  function applyPresetJuz(preset) {
-    if (preset === 'smp') {
-      selectedJuzKelulusan = [26, 27, 28, 29, 30];
-    } else if (preset === 'sma') {
-      selectedJuzKelulusan = [28, 29, 30];
-    } else if (preset === 'sd') {
-      selectedJuzKelulusan = [29, 30];
-    } else if (preset === '10juz') {
-      selectedJuzKelulusan = [21, 22, 23, 24, 25, 26, 27, 28, 29, 30];
-    } else if (preset === 'all') {
-      selectedJuzKelulusan = Array.from({ length: 30 }, (_, i) => i + 1);
-    } else if (preset === 'reset') {
-      selectedJuzKelulusan = [];
     }
   }
 
@@ -229,6 +220,7 @@
   let kopSpacingTop = $state(0);
   let kopSpacingBottom = $state(16);
   let dividerSpacingBottom = $state(24);
+  let tampilkanRombelRapor = $state(true);
 
   let isDragging = $state(false);
   let startX = 0,
@@ -338,6 +330,7 @@
     kopSpacingTop = kopConfig.spacing_top;
     kopSpacingBottom = kopConfig.spacing_bottom;
     dividerSpacingBottom = kopConfig.divider_spacing_bottom;
+    tampilkanRombelRapor = kopConfig.tampilkan_rombel;
   }
 
   function handleLogoUpload(e) {
@@ -409,7 +402,8 @@
         kop_surat: serializeKopConfig(kopLines, {
           spacing_top: kopSpacingTop,
           spacing_bottom: kopSpacingBottom,
-          divider_spacing_bottom: dividerSpacingBottom
+          divider_spacing_bottom: dividerSpacingBottom,
+          tampilkan_rombel: tampilkanRombelRapor
         }),
         divider_thickness: dividerThickness
       };
@@ -482,6 +476,7 @@
       selectedTingkatKelulusan = payload.tingkat_level_kelulusan || [];
       originalTingkatKelulusan = [...selectedTingkatKelulusan];
       kriteriaPenilaian = payload.kriteria_penilaian || [];
+      originalKriteriaPenilaian = kriteriaPenilaian.map((k) => ({ ...k }));
 
       if (payload.juz_kelulusan) {
         selectedJuzKelulusan = payload.juz_kelulusan
@@ -525,12 +520,12 @@
 
   async function simpanKonfigurasiNilaiTahfiz(force = false) {
     if (selectedJuzKelulusan.length === 0) {
-      konfigurasiError = 'Wajib memilih minimal 1 Juz pada tab Target Juz Kelulusan.';
+      konfigurasiError = 'Wajib memilih minimal 1 Juz pada tab Target Ujian Lulus Sekolah.';
       konfigurasiSuccess = '';
       return;
     }
     if (selectedTingkatKelulusan.length === 0) {
-      konfigurasiError = 'Pilih minimal 1 tingkat kelas pada tab Target Juz Kelulusan sebelum menyimpan.';
+      konfigurasiError = 'Pilih minimal 1 tingkat kelas pada tab Target Ujian Lulus Sekolah sebelum menyimpan.';
       konfigurasiSuccess = '';
       return;
     }
@@ -559,7 +554,7 @@
             pembagi: computedPembagi,
             juz_kelulusan: currentJuzStr,
             tingkat_level_kelulusan: selectedTingkatKelulusan,
-            kriteria_penilaian: kriteriaPenilaian
+            kriteria_penilaian: originalKriteriaPenilaian
           })
         }
       );
@@ -572,7 +567,7 @@
       originalTingkatKelulusan = [...(payload.tingkat_level_kelulusan || selectedTingkatKelulusan)];
       originalPembagi = payload.pembagi || computedPembagi;
       selectedTingkatKelulusan = [...originalTingkatKelulusan];
-      kriteriaPenilaian = payload.kriteria_penilaian || kriteriaPenilaian;
+      originalKriteriaPenilaian = (payload.kriteria_penilaian || originalKriteriaPenilaian).map((k) => ({ ...k }));
       konfigurasiSuccess = 'Pengaturan nilai ujian kelulusan berhasil disimpan.';
       toastStore.show('Konfigurasi ujian kelulusan berhasil disimpan.', 'success');
     } catch (err) {
@@ -616,8 +611,9 @@
       }
       const payload = await res.json();
       kriteriaPenilaian = payload.kriteria_penilaian || kriteriaPenilaian;
-      konfigurasiSuccess = 'Kriteria penilaian Tahfiz berhasil disimpan.';
-      toastStore.show('Kriteria penilaian Tahfiz berhasil disimpan.', 'success');
+      originalKriteriaPenilaian = kriteriaPenilaian.map((k) => ({ ...k }));
+      konfigurasiSuccess = 'Predikat nilai rapor Tahfiz, Tasmi\', dan Lulus Sekolah berhasil disimpan.';
+      toastStore.show('Predikat nilai rapor berhasil disimpan.', 'success');
     } catch (err) {
       konfigurasiError = err.message;
       toastStore.show(err.message || 'Gagal menyimpan kriteria penilaian Tahfiz', 'error');
@@ -1620,7 +1616,7 @@
           onclick={() => (activeTab = 'tahfiz')}
         >
           <div class="icon-wrapper"><Icon name="bookOpen" size={18} /></div>
-          <span>Kelulusan Tahfiz</span>
+          <span>Tahfiz &amp; Tasmi'</span>
         </button>
       {/if}
       {#if hasTahsin}
@@ -1698,7 +1694,7 @@
             class:active={tahfizActiveTab === 'kelulusan'}
             onclick={() => (tahfizActiveTab = 'kelulusan')}
           >
-            Target Juz Kelulusan
+            Target Ujian Lulus Sekolah
           </button>
           <button
             type="button"
@@ -1706,7 +1702,7 @@
             class:active={tahfizActiveTab === 'kriteria'}
             onclick={() => (tahfizActiveTab = 'kriteria')}
           >
-            Kriteria Penilaian Rapor
+            Predikat Nilai Rapor
           </button>
           <button
             type="button"
@@ -1723,20 +1719,11 @@
             <!-- Header -->
             <div class="settings-header">
               <div>
-                <h2 class="settings-title">Target Juz Ujian Kelulusan</h2>
+                <h2 class="settings-title">Target Ujian Lulus Sekolah</h2>
                 <p class="settings-subtitle">
-                  Tentukan Juz Al-Qur'an yang wajib diujikan saat kelulusan santri jenjang {selectedSekolah?.nama_sekolah || selectedSekolah?.nama || ''}. Sistem otomatis menghitung total surah aktif dan pembagi nilai akhir kelulusan.
+                  Khusus Ujian Lulus Sekolah jenjang {selectedSekolah?.nama_sekolah || selectedSekolah?.nama || ''}. Pilih Juz dan tingkat kelas peserta; Ujian Tahfiz &amp; Tasmi' semester tetap dipilih per santri saat input nilai.
                 </p>
               </div>
-              <button
-                type="button"
-                class="btn-primary"
-                onclick={() => simpanKonfigurasiNilaiTahfiz(false)}
-                disabled={loadingKonfigurasi || konfigurasiSaving}
-              >
-                <Icon name="save" size={16} />
-                <span>{konfigurasiSaving ? 'Menyimpan...' : 'Simpan Konfigurasi'}</span>
-              </button>
             </div>
 
             {#if konfigurasiError}
@@ -1746,140 +1733,21 @@
               <div class="alert-success">{konfigurasiSuccess}</div>
             {/if}
 
-            <!-- Summary KPI Card -->
-            <div class="target-summary-card">
-              <div class="summary-item">
-                <span class="summary-label">Jenjang Sekolah</span>
-                <span class="summary-value summary-bold">{selectedSekolah?.nama_sekolah || selectedSekolah?.nama || '—'}</span>
-              </div>
-              <div class="summary-divider"></div>
-              <div class="summary-item">
-                <span class="summary-label">Juz Terpilih</span>
-                <span class="summary-value text-primary">
-                  {selectedJuzKelulusan.length} Juz
-                  <span class="summary-subtext">
-                    ({selectedJuzKelulusan.length > 0 ? selectedJuzKelulusan.join(', ') : 'Belum dipilih'})
-                  </span>
-                </span>
-              </div>
-              <div class="summary-divider"></div>
-              <div class="summary-item">
-                <span class="summary-label">Total Surah Diujikan</span>
-                <span class="summary-value text-success">{computedPembagi} Surah</span>
-              </div>
-              <div class="summary-divider"></div>
-              <div class="summary-item">
-                <span class="summary-label">Pembagi Nilai Akhir</span>
-                <span class="summary-value summary-bold">{computedPembagi}</span>
-              </div>
-              <div class="summary-divider"></div>
-              <div class="summary-item">
-                <span class="summary-label">Data Nilai Santri</span>
-                {#if totalSiswaKelulusan > 0}
-                  <span class="status-badge badge-warning" title="Sudah ada data nilai ujian kelulusan santri">
-                    <Icon name="alertTriangle" size={13} />
-                    {totalSiswaKelulusan} Santri Terdata
-                  </span>
-                {:else}
-                  <span class="status-badge badge-neutral">Belum ada nilai</span>
-                {/if}
-              </div>
-            </div>
-
-            <!-- Quick Preset Buttons (Disaring Sesuai Jenjang Aktif) -->
-            <div class="preset-section">
-              <span class="preset-title">
-                Pilihan Cepat Standar {selectedSekolah?.jenjang || 'Sekolah'}:
-              </span>
-              <div class="preset-buttons">
-                {#if jenjangKey === 'sd'}
-                  <button
-                    type="button"
-                    class="preset-btn"
-                    class:preset-active={selectedJuzKelulusan.join(',') === '29,30'}
-                    onclick={() => applyPresetJuz('sd')}
-                  >
-                    Standar SD/MI (Juz 29–30)
-                  </button>
-                {:else if jenjangKey === 'smp'}
-                  <button
-                    type="button"
-                    class="preset-btn"
-                    class:preset-active={selectedJuzKelulusan.join(',') === '26,27,28,29,30'}
-                    onclick={() => applyPresetJuz('smp')}
-                  >
-                    Standar SMP/MTs (Juz 26–30{smpSurahCount > 0 ? `: ${smpSurahCount} Surah` : ''})
-                  </button>
-                {:else if jenjangKey === 'sma'}
-                  <button
-                    type="button"
-                    class="preset-btn"
-                    class:preset-active={selectedJuzKelulusan.join(',') === '28,29,30'}
-                    onclick={() => applyPresetJuz('sma')}
-                  >
-                    Standar SMA/MA (Juz 28–30)
-                  </button>
-                {:else}
-                  <button
-                    type="button"
-                    class="preset-btn"
-                    class:preset-active={selectedJuzKelulusan.join(',') === '29,30'}
-                    onclick={() => applyPresetJuz('sd')}
-                  >
-                    2 Juz Akhir (29–30)
-                  </button>
-                  <button
-                    type="button"
-                    class="preset-btn"
-                    class:preset-active={selectedJuzKelulusan.join(',') === '28,29,30'}
-                    onclick={() => applyPresetJuz('sma')}
-                  >
-                    3 Juz Akhir (28–30)
-                  </button>
-                  <button
-                    type="button"
-                    class="preset-btn"
-                    class:preset-active={selectedJuzKelulusan.join(',') === '26,27,28,29,30'}
-                    onclick={() => applyPresetJuz('smp')}
-                  >
-                    5 Juz Akhir (26–30)
-                  </button>
-                {/if}
-                <button
-                  type="button"
-                  class="preset-btn"
-                  class:preset-active={selectedJuzKelulusan.join(',') === '21,22,23,24,25,26,27,28,29,30'}
-                  onclick={() => applyPresetJuz('10juz')}
-                >
-                  10 Juz Akhir (21–30)
-                </button>
-                <button
-                  type="button"
-                  class="preset-btn"
-                  class:preset-active={selectedJuzKelulusan.length === 30}
-                  onclick={() => applyPresetJuz('all')}
-                >
-                  Pilih Semua (30 Juz)
-                </button>
-                <button
-                  type="button"
-                  class="preset-btn preset-btn-reset"
-                  onclick={() => applyPresetJuz('reset')}
-                >
-                  Kosongkan
-                </button>
-              </div>
-            </div>
-
             <!-- 30 Juz Grid -->
             <div class="juz-selector-block">
               <div class="juz-selector-header">
                 <div>
-                  <h3 class="juz-selector-title">Pilih Juz Ujian Kelulusan (Juz 1 s.d 30)</h3>
+                  <h3 class="juz-selector-title">Pilih Juz Ujian Lulus Sekolah (Juz 1 s.d 30)</h3>
                   <p class="juz-selector-subtitle">Klik kotak Juz untuk memilih atau membatalkan pilihan</p>
                 </div>
                 <div class="juz-selector-count">
-                  Terpilih: <strong>{selectedJuzKelulusan.length} / 30 Juz</strong>
+                  <span>Terpilih: <strong>{selectedJuzKelulusan.length} / 30 Juz</strong> ({computedPembagi} Surah)</span>
+                  {#if totalSiswaKelulusan > 0}
+                    <span class="status-badge badge-warning" title="Sudah ada data nilai ujian lulus sekolah santri">
+                      <Icon name="alertTriangle" size={13} />
+                      {totalSiswaKelulusan} Santri Terdata
+                    </span>
+                  {/if}
                 </div>
               </div>
 
@@ -1954,6 +1822,9 @@
         {/if}
 
         {#if tahfizActiveTab === 'materi'}
+          <p class="settings-subtitle" style="margin-bottom: 0.75rem;">
+            Status Aktif/Nonaktif menentukan surah yang diikutsertakan dalam perhitungan Ujian Tahfiz, Ujian Tasmi', maupun Ujian Lulus Sekolah.
+          </p>
           <!-- Toolbar -->
           <div class="toolbar" style="flex-wrap: wrap; gap: 10px;">
             <div style="display: flex; gap: 8px; flex: 1; min-width: 280px; align-items: center;">
@@ -2002,7 +1873,7 @@
                 </thead>
                 <tbody>
                   {#each filteredMateriList as materi (materi.id)}
-                    {@const isTargetKelulusan = selectedJuzKelulusan.includes(materi.juz)}
+                    {@const isTargetKelulusan = savedJuzKelulusanList.includes(materi.juz)}
                     <tr class:row-nonaktif={!materi.aktif}>
                       <td class="text-center text-muted">{materi.urutan || '—'}</td>
                       <td class="nama-cell">
@@ -2013,9 +1884,9 @@
                       </td>
                       <td class="text-center">
                         {#if isTargetKelulusan}
-                          <span class="status-badge badge-success">Target Kelulusan</span>
+                          <span class="status-badge badge-success">Target Lulus Sekolah</span>
                         {:else}
-                          <span class="status-badge badge-neutral">Bukan Target</span>
+                          <span class="status-badge badge-neutral">Ujian Semester</span>
                         {/if}
                       </td>
                       <td class="text-center">
@@ -2093,8 +1964,8 @@
           <section class="kelulusan-settings">
             <div class="settings-header">
               <div>
-                <h2 class="settings-title">Kriteria Penilaian Rapor</h2>
-                <p class="settings-subtitle">Atur batas predikat (Misal: 90 - 100 = Istimewa)</p>
+                <h2 class="settings-title">Predikat Nilai Rapor</h2>
+                <p class="settings-subtitle">Berlaku untuk Rapor Ujian Tahfiz, Ujian Tasmi', dan Ujian Lulus Sekolah (Rapor Tahsin tidak memakai tabel predikat ini).</p>
               </div>
             </div>
 
@@ -3285,6 +3156,30 @@
             jenis rapor.
           </p>
 
+          <div class="rapor-rombel-card">
+            <div class="rapor-rombel-info">
+              <div class="rapor-rombel-title-row">
+                <span class="rapor-rombel-title">Tampilkan Nama Rombel di Rapor</span>
+                <span class="status-badge" class:badge-success={tampilkanRombelRapor} class:badge-neutral={!tampilkanRombelRapor}>
+                  {tampilkanRombelRapor ? 'Aktif' : 'Nonaktif'}
+                </span>
+              </div>
+              <p class="rapor-rombel-desc">
+                {tampilkanRombelRapor
+                  ? 'Rombel ditampilkan pada biodata Kelas di semua rapor (contoh: VII A).'
+                  : 'Hanya tingkat kelas yang ditampilkan di semua rapor tanpa nama rombel (contoh: VII).'}
+              </p>
+            </div>
+            <label class="rapor-rombel-switch" for="kop-tampilkan-rombel">
+              <input
+                id="kop-tampilkan-rombel"
+                type="checkbox"
+                bind:checked={tampilkanRombelRapor}
+              />
+              <span>{tampilkanRombelRapor ? 'Tampilkan Rombel' : 'Sembunyikan Rombel'}</span>
+            </label>
+          </div>
+
           <div class="kop-settings-grid">
             <!-- Logo Settings -->
             <div>
@@ -3699,6 +3594,57 @@
   .kop-logo-card {
     padding: 1.5rem;
   }
+  .rapor-rombel-card {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+    padding: 0.9rem 1.1rem;
+    margin-bottom: 1.5rem;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+  }
+  .rapor-rombel-info {
+    flex: 1;
+    min-width: 240px;
+  }
+  .rapor-rombel-title-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .rapor-rombel-title {
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: #0f172a;
+  }
+  .rapor-rombel-desc {
+    margin: 0.25rem 0 0;
+    font-size: 0.82rem;
+    color: #64748b;
+  }
+  .rapor-rombel-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.45rem 0.85rem;
+    background: #fff;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: #1e293b;
+    cursor: pointer;
+  }
+  .rapor-rombel-switch input {
+    width: 16px;
+    height: 16px;
+    accent-color: #16a34a;
+    cursor: pointer;
+  }
   .kop-settings-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
@@ -4064,106 +4010,6 @@
     accent-color: #22c55e;
   }
 
-  /* Target Summary Card */
-  .target-summary-card {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 1.2rem;
-    background: linear-gradient(135deg, #f0fdf4 0%, #f8fafc 100%);
-    border: 1px solid #bbf7d0;
-    border-radius: 12px;
-    padding: 1.1rem 1.4rem;
-    margin-bottom: 1.25rem;
-  }
-  .summary-item {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-  .summary-divider {
-    width: 1px;
-    height: 38px;
-    background: #cbd5e1;
-  }
-  .summary-label {
-    font-size: 0.75rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: #64748b;
-  }
-  .summary-value {
-    font-size: 1.1rem;
-    font-weight: 700;
-    color: #0f172a;
-    display: flex;
-    align-items: baseline;
-    gap: 0.35rem;
-  }
-  .summary-subtext {
-    font-size: 0.8rem;
-    font-weight: 500;
-    color: #64748b;
-  }
-  .summary-bold {
-    font-weight: 800;
-  }
-  .text-primary {
-    color: #16a34a !important;
-  }
-  .text-success {
-    color: #059669 !important;
-  }
-
-  /* Preset Section */
-  .preset-section {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    margin-bottom: 1.25rem;
-  }
-  .preset-title {
-    font-size: 0.82rem;
-    font-weight: 700;
-    color: #475569;
-  }
-  .preset-buttons {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-  }
-  .preset-btn {
-    padding: 0.45rem 0.85rem;
-    font-size: 0.82rem;
-    font-weight: 600;
-    color: #334155;
-    background: #f1f5f9;
-    border: 1px solid #cbd5e1;
-    border-radius: 8px;
-    cursor: pointer;
-    transition: all 0.15s ease;
-  }
-  .preset-btn:hover {
-    background: #e2e8f0;
-    border-color: #94a3b8;
-  }
-  .preset-btn.preset-active {
-    background: #16a34a;
-    border-color: #15803d;
-    color: #fff;
-    box-shadow: 0 2px 4px rgba(22, 163, 74, 0.25);
-  }
-  .preset-btn-reset {
-    color: #dc2626;
-    background: #fff;
-    border-color: #fca5a5;
-  }
-  .preset-btn-reset:hover {
-    background: #fef2f2;
-    border-color: #ef4444;
-  }
-
   /* 30 Juz Grid */
   .juz-selector-block {
     background: #fff;
@@ -4192,11 +4038,15 @@
     color: #64748b;
   }
   .juz-selector-count {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
     font-size: 0.86rem;
     color: #475569;
     background: #f8fafc;
     border: 1px solid #e2e8f0;
-    padding: 0.3rem 0.65rem;
+    padding: 0.35rem 0.7rem;
     border-radius: 6px;
   }
   .juz-grid {
