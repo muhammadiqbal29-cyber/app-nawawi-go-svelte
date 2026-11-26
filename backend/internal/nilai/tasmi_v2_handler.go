@@ -101,7 +101,7 @@ func GetNilaiTasmiV2BySiswaHandler(w http.ResponseWriter, r *http.Request) {
 
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			response.JSON(w, http.StatusOK, map[string]interface{}{
+			resp := map[string]interface{}{
 				"nilai":           nil,
 				"details":         []models.NilaiTasmiDetailV2{},
 				"siswa_id":        scope.SiswaID,
@@ -111,14 +111,16 @@ func GetNilaiTasmiV2BySiswaHandler(w http.ResponseWriter, r *http.Request) {
 				"jenis_penilaian": scope.JenisPenilaian,
 				"mata_pelajaran":  scope.MataPelajaran,
 				"tahap":           scope.Tahap,
-			})
+			}
+			applyRaporStudentContext(resp, scope.SiswaID, scope.TahunAjaranID, scope.SemesterID)
+			response.JSON(w, http.StatusOK, resp)
 			return
 		}
 		response.Error(w, http.StatusInternalServerError, "Gagal mengambil nilai tasmi v2", err)
 		return
 	}
 
-	response.JSON(w, http.StatusOK, map[string]interface{}{
+	resp := map[string]interface{}{
 		"nilai":           header,
 		"details":         header.Details,
 		"siswa_id":        scope.SiswaID,
@@ -128,7 +130,9 @@ func GetNilaiTasmiV2BySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		"jenis_penilaian": scope.JenisPenilaian,
 		"mata_pelajaran":  scope.MataPelajaran,
 		"tahap":           scope.Tahap,
-	})
+	}
+	applyRaporStudentContext(resp, scope.SiswaID, scope.TahunAjaranID, scope.SemesterID)
+	response.JSON(w, http.StatusOK, resp)
 }
 
 func AutosaveNilaiTasmiDetailV2Handler(w http.ResponseWriter, r *http.Request) {

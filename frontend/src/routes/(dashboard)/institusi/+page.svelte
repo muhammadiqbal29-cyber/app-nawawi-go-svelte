@@ -5,8 +5,9 @@
   // State Management
   let activeTab = $state('sekolah');
   let errorMessage = $state('');
-  let selectedSchool = $state(null);
-  let showKopSuratModal = $state(false);
+  let modalError = $state('');
+  let deletingSekolah = $state(false);
+  let deletingTA = $state(false);
 
   let enablePaketAlquran = $state(false);
   let versiPenilaian = $state('v1');
@@ -137,6 +138,7 @@
 
   function openCreateSekolah() {
     resetSekolahForm();
+    modalError = '';
     enablePaketAlquran = false;
     versiPenilaian = 'v1';
     showModalSekolahCreate = true;
@@ -148,6 +150,7 @@
       if (s.fitur) parsedFitur = JSON.parse(s.fitur);
     } catch {}
     sekolahForm = { ...s, fitur: parsedFitur };
+    modalError = '';
     enablePaketAlquran = parsedFitur.includes('paket_alquran') || parsedFitur.includes('input_tahfiz') || parsedFitur.includes('input_tahfiz_v2');
     versiPenilaian = (parsedFitur.includes('input_tahfiz_v2') || parsedFitur.includes('input_tasmi_v2') || parsedFitur.includes('input_tahsin_v2')) ? 'v2' : 'v1';
     showModalSekolahEdit = true;
@@ -155,11 +158,13 @@
 
   function openDeleteSekolah(s) {
     currentSekolah = s;
+    modalError = '';
     showModalSekolahDelete = true;
   }
 
   async function handleSaveSekolah() {
     savingSekolah = true;
+    modalError = '';
     try {
       sekolahForm.fitur = sekolahForm.fitur.filter(f => !f.startsWith('input_tahfiz') && !f.startsWith('input_tasmi') && !f.startsWith('input_tahsin') && f !== 'paket_alquran');
       if (enablePaketAlquran) {
@@ -180,11 +185,11 @@
         setTimeoutMessage('Unit sekolah berhasil ditambahkan.');
         await loadData();
       } else {
-        const body = await res.json();
-        errorMessage = body.message || 'Gagal menyimpan data.';
+        const body = await res.json().catch(() => ({}));
+        modalError = body.message || 'Gagal menyimpan data.';
       }
     } catch {
-      errorMessage = 'Koneksi ke server gagal.';
+      modalError = 'Koneksi ke server gagal.';
     } finally {
       savingSekolah = false;
     }
@@ -192,6 +197,7 @@
 
   async function handleUpdateSekolah() {
     savingSekolah = true;
+    modalError = '';
     try {
       sekolahForm.fitur = sekolahForm.fitur.filter(f => !f.startsWith('input_tahfiz') && !f.startsWith('input_tasmi') && !f.startsWith('input_tahsin') && f !== 'paket_alquran');
       if (enablePaketAlquran) {
@@ -212,17 +218,20 @@
         setTimeoutMessage('Data sekolah berhasil diperbarui.');
         await loadData();
       } else {
-        const body = await res.json();
-        errorMessage = body.message || 'Gagal memperbarui data.';
+        const body = await res.json().catch(() => ({}));
+        modalError = body.message || 'Gagal memperbarui data.';
       }
     } catch {
-      errorMessage = 'Koneksi ke server gagal.';
+      modalError = 'Koneksi ke server gagal.';
     } finally {
       savingSekolah = false;
     }
   }
 
   async function handleDeleteSekolah() {
+    if (deletingSekolah) return;
+    deletingSekolah = true;
+    modalError = '';
     try {
       const res = await fetch(`${apiUrl}/api/sekolah/${currentSekolah.id}`, {
         method: 'DELETE',
@@ -233,11 +242,13 @@
         setTimeoutMessage('Data sekolah berhasil dihapus.');
         await loadData();
       } else {
-        const body = await res.json();
-        errorMessage = body.message || 'Gagal menghapus data sekolah.';
+        const body = await res.json().catch(() => ({}));
+        modalError = body.message || 'Gagal menghapus data sekolah.';
       }
     } catch {
-      errorMessage = 'Terjadi kesalahan sistem.';
+      modalError = 'Terjadi kesalahan sistem.';
+    } finally {
+      deletingSekolah = false;
     }
   }
 
@@ -248,18 +259,21 @@
 
   function openCreateTA() {
     resetTAForm();
+    modalError = '';
     showModalTACreate = true;
   }
 
   function openDeleteTA(ta) {
     currentTA = ta;
+    modalError = '';
     showModalTADelete = true;
   }
 
   async function handleSaveTA() {
     savingTA = true;
+    modalError = '';
     if (!taForm.tahun_awal) {
-      errorMessage = 'Tahun Awal wajib diisi.';
+      modalError = 'Tahun Awal wajib diisi.';
       savingTA = false;
       return;
     }
@@ -278,11 +292,11 @@
         setTimeoutMessage('Tahun ajaran berhasil ditambahkan.');
         await loadData();
       } else {
-        const body = await res.json();
-        errorMessage = body.message || 'Gagal menyimpan tahun ajaran.';
+        const body = await res.json().catch(() => ({}));
+        modalError = body.message || 'Gagal menyimpan tahun ajaran.';
       }
     } catch {
-      errorMessage = 'Koneksi ke server gagal.';
+      modalError = 'Koneksi ke server gagal.';
     } finally {
       savingTA = false;
     }
@@ -313,6 +327,9 @@
   }
 
   async function handleDeleteTA() {
+    if (deletingTA) return;
+    deletingTA = true;
+    modalError = '';
     try {
       const res = await fetch(`${apiUrl}/api/tahun-ajaran/${currentTA.id}`, {
         method: 'DELETE',
@@ -323,18 +340,23 @@
         setTimeoutMessage('Tahun ajaran berhasil dihapus.');
         await loadData();
       } else {
-        const body = await res.json();
-        errorMessage = body.message || 'Gagal menghapus tahun ajaran.';
+        const body = await res.json().catch(() => ({}));
+        modalError = body.message || 'Gagal menghapus tahun ajaran.';
       }
     } catch {
-      errorMessage = 'Terjadi kesalahan sistem.';
+      modalError = 'Terjadi kesalahan sistem.';
+    } finally {
+      deletingTA = false;
     }
   }
 </script>
 
 <div class="master-container">
-  <div class="tabs-header">
+  <div class="tabs-header" role="tablist">
     <button
+      type="button"
+      role="tab"
+      aria-selected={activeTab === 'sekolah'}
       class="tab-btn"
       class:active={activeTab === 'sekolah'}
       onclick={() => {
@@ -345,6 +367,9 @@
       Data Unit Sekolah
     </button>
     <button
+      type="button"
+      role="tab"
+      aria-selected={activeTab === 'tahun_ajaran'}
       class="tab-btn"
       class:active={activeTab === 'tahun_ajaran'}
       onclick={() => {
@@ -373,21 +398,46 @@
         <h2 class="page-title">Data Unit Sekolah</h2>
         <p class="page-subtitle">Daftar jenjang atau unit pendidikan di bawah naungan yayasan.</p>
       </div>
-      <div style="display: flex; gap: 1rem; align-items: center;">
-        <input
-          type="text"
-          class="form-input"
-          placeholder="Cari nama/NPSN..."
-          bind:value={sekolahSearch}
-          onkeydown={(e) => {
-            if (e.key === 'Enter') {
+      <div class="toolbar-actions">
+        <div class="search-action-group">
+          <input
+            type="text"
+            class="form-input search-field"
+            placeholder="Cari nama/NPSN..."
+            bind:value={sekolahSearch}
+            onkeydown={(e) => {
+              if (e.key === 'Enter') {
+                sekolahPage = 1;
+                loadData();
+              }
+            }}
+          />
+          {#if sekolahSearch}
+            <button
+              type="button"
+              class="btn-secondary btn-compact"
+              aria-label="Hapus pencarian"
+              onclick={() => {
+                sekolahSearch = '';
+                sekolahPage = 1;
+                loadData();
+              }}
+            >
+              <Icon name="x" size={15} />
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="btn-secondary btn-compact"
+            onclick={() => {
               sekolahPage = 1;
               loadData();
-            }
-          }}
-          style="width: 250px;"
-        />
-        <button class="btn-primary" onclick={openCreateSekolah}>
+            }}
+          >
+            <Icon name="search" size={15} /> Cari
+          </button>
+        </div>
+        <button type="button" class="btn-primary" onclick={openCreateSekolah}>
           <Icon name="plus" size={16} /> Tambah Unit Sekolah
         </button>
       </div>
@@ -416,6 +466,7 @@
               <td style="text-align: right;">
                 <div class="actions">
                   <button
+                    type="button"
                     class="btn-icon text-blue"
                     onclick={() => openEditSekolah(s)}
                     title="Edit Profil Sekolah"
@@ -423,11 +474,12 @@
                     <Icon name="edit" size={16} /> Edit
                   </button>
                   <button
+                    type="button"
                     class="btn-icon text-red"
                     onclick={() => openDeleteSekolah(s)}
                     title="Hapus Sekolah"
                   >
-                    <Icon name="trash2" size={16} /> Hapus
+                    <Icon name="trash" size={16} /> Hapus
                   </button>
                 </div>
               </td>
@@ -484,14 +536,14 @@
           aktif.
         </p>
       </div>
-      <button class="btn-primary" onclick={openCreateTA}>
+      <button type="button" class="btn-primary" onclick={openCreateTA}>
         <Icon name="plus" size={16} /> Tambah Tahun Ajaran
       </button>
     </div>
 
     {#if !taData.some((ta) => ta.semesters && ta.semesters.some((sem) => sem.status_aktif)) && taData.length > 0}
       <div class="alert-banner warning">
-        ⚠️ Tidak ada semester aktif! Klik <strong>"Aktifkan"</strong> pada salah satu semester di bawah
+        ⚠️ Tidak ada semester aktif! Klik <strong>"Pilih Semester Ini"</strong> pada salah satu semester di bawah
         agar sistem dapat berjalan.
       </div>
     {/if}
@@ -599,6 +651,9 @@
         </button>
       </div>
       <div class="modal-body">
+        {#if modalError}
+          <div class="alert-banner error" role="alert">{modalError}</div>
+        {/if}
         <div class="form-grid">
           <div class="form-group">
             <label>NPSN *</label>
@@ -690,7 +745,7 @@
             <div style="display: flex; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem;">
               <label style="display: flex; align-items: center; gap: 0.5rem; font-weight: 500;">
                 <input type="checkbox" bind:checked={enablePaketAlquran} />
-                Paket Al-Qur'an (Tahfiz, Tasmi, Kelulusan)
+                Paket Al-Qur'an (Tahfiz, Tasmi', Tahsin, Kelulusan)
               </label>
               <label style="display: flex; align-items: center; gap: 0.5rem; font-weight: 500;">
                 <input type="checkbox" bind:group={sekolahForm.fitur} value="input_diniyah" />
@@ -766,14 +821,19 @@
         </button>
       </div>
       <div class="modal-body">
+        {#if modalError}
+          <div class="alert-banner error" role="alert">{modalError}</div>
+        {/if}
         <p>
           Yakin ingin menghapus data sekolah <strong>{currentSekolah.nama_sekolah}</strong> secara permanen?
         </p>
       </div>
       <div class="modal-footer">
-        <button class="btn-secondary" onclick={() => (showModalSekolahDelete = false)}>Batal</button
+        <button type="button" class="btn-secondary" disabled={deletingSekolah} onclick={() => (showModalSekolahDelete = false)}>Batal</button
         >
-        <button class="btn-danger" onclick={handleDeleteSekolah}>Ya, Hapus</button>
+        <button type="button" class="btn-danger" disabled={deletingSekolah} onclick={handleDeleteSekolah}>
+          {deletingSekolah ? 'Menghapus...' : 'Ya, Hapus'}
+        </button>
       </div>
     </div>
   </div>
@@ -804,6 +864,9 @@
         </button>
       </div>
       <div class="modal-body">
+        {#if modalError}
+          <div class="alert-banner error" role="alert">{modalError}</div>
+        {/if}
         <div class="form-group" style="margin-bottom: 1rem;">
           <label>Tahun Awal (Angka) *</label>
           <input
@@ -855,14 +918,19 @@
         </button>
       </div>
       <div class="modal-body">
+        {#if modalError}
+          <div class="alert-banner error" role="alert">{modalError}</div>
+        {/if}
         <p>
           Yakin ingin menghapus Tahun Ajaran <strong>{currentTA.nama_tahun}</strong> beserta seluruh semesternya
           secara permanen?
         </p>
       </div>
       <div class="modal-footer">
-        <button class="btn-secondary" onclick={() => (showModalTADelete = false)}>Batal</button>
-        <button class="btn-danger" onclick={handleDeleteTA}>Ya, Hapus</button>
+        <button type="button" class="btn-secondary" disabled={deletingTA} onclick={() => (showModalTADelete = false)}>Batal</button>
+        <button type="button" class="btn-danger" disabled={deletingTA} onclick={handleDeleteTA}>
+          {deletingTA ? 'Menghapus...' : 'Ya, Hapus'}
+        </button>
       </div>
     </div>
   </div>
@@ -879,9 +947,10 @@
   /* Tabs */
   .tabs-header {
     display: flex;
+    flex-wrap: wrap;
     border-bottom: 2px solid var(--color-border, #e2e8f0);
-    margin-bottom: 2rem;
-    gap: 1rem;
+    margin-bottom: 1.5rem;
+    gap: 0.75rem;
   }
   .tab-btn {
     background: none;
@@ -905,9 +974,31 @@
 
   .header-action {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: flex-start;
+    gap: 1rem;
     margin-bottom: 1.5rem;
+  }
+  .toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    align-items: center;
+  }
+  .search-action-group {
+    display: flex;
+    gap: 0.4rem;
+    align-items: center;
+  }
+  .search-field {
+    width: 220px;
+  }
+  .btn-compact {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.65rem 0.9rem;
   }
   .page-title {
     margin: 0 0 0.25rem 0;
@@ -944,7 +1035,7 @@
     background: var(--color-surface, white);
     border-radius: 12px;
     box-shadow: var(--shadow-sm, 0 1px 3px rgba(0, 0, 0, 0.1));
-    overflow: hidden;
+    overflow-x: auto;
   }
   .data-table {
     width: 100%;
@@ -1163,6 +1254,17 @@
   }
   .full-width {
     grid-column: span 2;
+  }
+  @media (max-width: 640px) {
+    .form-grid {
+      grid-template-columns: 1fr;
+    }
+    .full-width {
+      grid-column: span 1;
+    }
+    .search-field {
+      width: 160px;
+    }
   }
   .form-group label {
     display: block;

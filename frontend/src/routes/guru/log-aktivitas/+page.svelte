@@ -1,5 +1,5 @@
 <script>
-  import { onMount, untrack } from 'svelte';
+  import { untrack } from 'svelte';
   import { guruState } from '$lib/guruState.svelte.js';
   import Icon from '$lib/components/ui/Icon.svelte';
 
@@ -8,8 +8,10 @@
   let logs = $state([]);
   let teacherOptions = $state([]);
   let selectedGuruId = $state('');
+  let selectedGuruName = $state('');
   let teacherQuery = $state('');
   let showTeacherMenu = $state(false);
+  let pickerEl = $state(null);
   let loading = $state(false);
   let errorMsg = $state('');
   let page = $state(1);
@@ -17,6 +19,8 @@
   let hasMore = $state(true);
 
   let activeSekolahId = $derived(guruState.activeSekolahId);
+  let activeFitur = $derived(activeSekolahId ? (guruState.aksesMap?.[activeSekolahId] || []) : []);
+  let hasLogAccess = $derived(activeFitur.length === 0 || activeFitur.includes('log_aktivitas'));
 
   let filteredTeachers = $derived.by(() => {
     const q = teacherQuery.trim().toLowerCase();
@@ -40,10 +44,7 @@
       }
       const data = await res.json();
       teacherOptions = Array.isArray(data) ? data : [];
-      if (!selectedGuruId && teacherOptions.length > 0) {
-        teacherQuery = 'Semua guru';
-      }
-    } catch (e) {
+    } catch {
       teacherOptions = [];
     }
   }
@@ -139,6 +140,9 @@
   $effect(() => {
     if (activeSekolahId) {
       untrack(() => {
+        selectedGuruId = '';
+        selectedGuruName = '';
+        teacherQuery = '';
         fetchTeacherOptions();
         fetchLogs(true);
       });
@@ -147,11 +151,28 @@
 
   function selectTeacher(teacherId, nama) {
     selectedGuruId = teacherId;
-    teacherQuery = nama;
+    selectedGuruName = teacherId ? nama : '';
+    teacherQuery = '';
     showTeacherMenu = false;
     fetchLogs(true);
   }
+
+  function handleWindowClick(e) {
+    if (showTeacherMenu && pickerEl && !pickerEl.contains(e.target)) {
+      showTeacherMenu = false;
+      teacherQuery = '';
+    }
+  }
+
+  function handleWindowKeydown(e) {
+    if (e.key === 'Escape' && showTeacherMenu) {
+      showTeacherMenu = false;
+      teacherQuery = '';
+    }
+  }
 </script>
+
+<svelte:window onclick={handleWindowClick} onkeydown={handleWindowKeydown} />
 
 <div class="page-container">
   <div class="header">
@@ -161,6 +182,20 @@
     </div>
   </div>
 
+  {#if !activeSekolahId}
+    <div class="empty-state card-empty">
+      <Icon name="grid" size={48} />
+      <p>Silakan pilih jenjang sekolah terlebih dahulu untuk melihat log aktivitas.</p>
+      <button type="button" class="btn-pick-jenjang" onclick={() => (guruState.showJenjangModal = true)}>
+        Pilih Jenjang Sekarang
+      </button>
+    </div>
+  {:else if !hasLogAccess}
+    <div class="empty-state card-empty">
+      <Icon name="lock" size={48} />
+      <p>Akun Anda belum memiliki hak akses untuk melihat Log Aktivitas di jenjang ini.</p>
+    </div>
+  {:else}
   {#if errorMsg}
     <div class="alert alert-error">
       <Icon name="alertTriangle" size={20} />
@@ -169,29 +204,44 @@
   {/if}
 
   <div class="filter-bar">
-    <div class="teacher-picker">
+    <div class="teacher-picker" bind:this={pickerEl}>
       <input
+        id="log-teacher-search"
         type="text"
-        value={teacherQuery || 'Semua guru'}
-        placeholder="Cari guru..."
+        role="combobox"
+        aria-expanded={showTeacherMenu}
+        aria-controls="log-teacher-listbox"
+        aria-label="Filter log berdasarkan nama guru"
+        value={showTeacherMenu ? teacherQuery : (selectedGuruName || 'Semua guru')}
+        placeholder="Ketik nama guru untuk memfilter..."
         oninput={(event) => {
           teacherQuery = event.currentTarget.value;
           showTeacherMenu = true;
         }}
-        onfocus={() => (showTeacherMenu = true)}
+        onfocus={() => {
+          teacherQuery = '';
+          showTeacherMenu = true;
+        }}
       />
+      {#if selectedGuruId}
+        <button
+          type="button"
+          class="picker-clear-btn"
+          aria-label="Tampilkan semua guru"
+          onclick={() => selectTeacher('', '')}
+        >
+          ×
+        </button>
+      {/if}
 
       {#if showTeacherMenu}
-        <div class="teacher-menu" role="listbox" aria-label="Daftar guru log">
+        <div id="log-teacher-listbox" class="teacher-menu" role="listbox" aria-label="Daftar guru log">
           <button
             type="button"
+            role="option"
+            aria-selected={!selectedGuruId}
             class:active={!selectedGuruId}
-            onclick={() => {
-              selectedGuruId = '';
-              teacherQuery = 'Semua guru';
-              showTeacherMenu = false;
-              fetchLogs(true);
-            }}
+            onclick={() => selectTeacher('', '')}
           >
             Semua guru
           </button>
@@ -200,6 +250,8 @@
             {#each filteredTeachers as teacher}
               <button
                 type="button"
+                role="option"
+                aria-selected={String(teacher.id) === String(selectedGuruId)}
                 class:active={String(teacher.id) === String(selectedGuruId)}
                 onclick={() => selectTeacher(String(teacher.id), teacher.nama_lengkap)}
               >
@@ -254,9 +306,10 @@
     {/if}
 
     {#if hasMore && !loading && logs.length > 0}
-      <button class="btn-load-more" onclick={loadMore}>Muat Lebih Banyak</button>
+      <button type="button" class="btn-load-more" onclick={loadMore}>Muat Lebih Banyak</button>
     {/if}
   </div>
+  {/if}
 </div>
 
 <style>
@@ -274,11 +327,40 @@
   }
   .teacher-picker input {
     width: 100%;
+    box-sizing: border-box;
     border: 1px solid #cbd5e1;
     border-radius: 10px;
-    padding: 0.75rem 0.9rem;
+    padding: 0.75rem 2.25rem 0.75rem 0.9rem;
     font-size: 0.95rem;
     background: white;
+  }
+  .picker-clear-btn {
+    position: absolute;
+    right: 0.65rem;
+    top: 50%;
+    transform: translateY(-50%);
+    background: transparent;
+    border: none;
+    color: #64748b;
+    font-size: 1.15rem;
+    cursor: pointer;
+    padding: 0.25rem 0.4rem;
+  }
+  .card-empty {
+    background: white;
+    border: 1px dashed #cbd5e1;
+    border-radius: 14px;
+    padding: 3rem 1.5rem;
+  }
+  .btn-pick-jenjang {
+    margin-top: 1rem;
+    background: #10b981;
+    color: white;
+    border: none;
+    border-radius: 8px;
+    padding: 0.65rem 1.2rem;
+    font-weight: 600;
+    cursor: pointer;
   }
   .teacher-menu {
     position: absolute;

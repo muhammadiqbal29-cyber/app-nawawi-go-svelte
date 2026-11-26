@@ -1,6 +1,7 @@
 <script>
   import { goto } from '$app/navigation';
   import { guruState } from '$lib/guruState.svelte.js';
+  import { toastStore } from '$lib/toast.svelte.js';
 
   const api = import.meta.env.VITE_API_URL || 'http://localhost:8080';
   const schoolId = $derived(guruState.activeSekolahId);
@@ -16,6 +17,12 @@
   // Searchable combobox state
   let teacherSearchQuery = $state('');
   let isTeacherDropdownOpen = $state(false);
+  let activeOptionIdx = $state(-1);
+
+  let comboboxOptions = $derived([
+    { id: '0', label: `🌟 Semua Guru (Seluruh Staf - ${teachers.length} Guru)`, rawName: 'Semua Guru' },
+    ...comboboxTeachers.map((t) => ({ id: String(t.id), label: t.nama_lengkap, rawName: t.nama_lengkap }))
+  ]);
 
   let sortedTeachers = $derived.by(() => {
     return [...teachers].sort((a, b) => a.nama_lengkap.localeCompare(b.nama_lengkap, 'id'));
@@ -95,14 +102,41 @@
 
   function selectTeacher(id, name) {
     teacherId = id ? String(id) : '0';
-    teacherSearchQuery = id ? name : '';
+    teacherSearchQuery = id && id !== '0' ? name : '';
     isTeacherDropdownOpen = false;
+    activeOptionIdx = -1;
+  }
+
+  function handleTeacherKeydown(event) {
+    if (!isTeacherDropdownOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      isTeacherDropdownOpen = true;
+      activeOptionIdx = 0;
+      event.preventDefault();
+      return;
+    }
+    if (!isTeacherDropdownOpen) return;
+    const len = comboboxOptions.length;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      activeOptionIdx = len > 0 ? (activeOptionIdx + 1) % len : -1;
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      activeOptionIdx = len > 0 ? (activeOptionIdx - 1 + len) % len : -1;
+    } else if (event.key === 'Enter' && activeOptionIdx >= 0 && comboboxOptions[activeOptionIdx]) {
+      event.preventDefault();
+      const opt = comboboxOptions[activeOptionIdx];
+      selectTeacher(opt.id, opt.rawName);
+    } else if (event.key === 'Escape') {
+      isTeacherDropdownOpen = false;
+      activeOptionIdx = -1;
+    }
   }
 
   function clearTeacher() {
     teacherId = '0';
     teacherSearchQuery = '';
     isTeacherDropdownOpen = false;
+    activeOptionIdx = -1;
   }
 
   async function loadTeachers() {
@@ -159,6 +193,7 @@
       URL.revokeObjectURL(url);
 
       message = `File Excel rekap absensi (${selectedTeacherName} - ${selectedMonthLabel} ${year}) berhasil diunduh.`;
+      toastStore.show('File Excel rekap absensi berhasil diunduh.', 'success');
     } catch (e) {
       error = e.message;
     } finally {
@@ -200,12 +235,17 @@
           <input
             id="guru-download-input"
             type="text"
+            role="combobox"
+            aria-expanded={isTeacherDropdownOpen}
+            aria-controls="guru-listbox-unduh"
+            aria-autocomplete="list"
             class="combobox-input"
             placeholder="Ketik untuk mencari nama guru..."
             value={isTeacherDropdownOpen ? teacherSearchQuery : displayTeacherText}
-            oninput={handleTeacherInput}
+            oninput={(e) => { activeOptionIdx = -1; handleTeacherInput(e); }}
             onfocus={handleTeacherFocus}
             onblur={handleTeacherBlur}
+            onkeydown={handleTeacherKeydown}
           />
           {#if teacherId !== '0' || (isTeacherDropdownOpen && teacherSearchQuery)}
             <button
@@ -220,21 +260,27 @@
           <span class="combobox-arrow">▾</span>
 
           {#if isTeacherDropdownOpen}
-            <div class="combobox-menu" role="listbox">
+            <div id="guru-listbox-unduh" class="combobox-menu" role="listbox">
               <button
                 type="button"
+                role="option"
+                aria-selected={teacherId === '0' || !teacherId}
                 class="combobox-item"
                 class:selected={teacherId === '0' || !teacherId}
+                class:highlighted={activeOptionIdx === 0}
                 onmousedown={() => selectTeacher('0', 'Semua Guru')}
               >
                 🌟 Semua Guru (Seluruh Staf - {teachers.length} Guru)
               </button>
               {#if comboboxTeachers.length > 0}
-                {#each comboboxTeachers as teacher}
+                {#each comboboxTeachers as teacher, idx (teacher.id)}
                   <button
                     type="button"
+                    role="option"
+                    aria-selected={String(teacher.id) === String(teacherId)}
                     class="combobox-item"
                     class:selected={String(teacher.id) === String(teacherId)}
+                    class:highlighted={activeOptionIdx === idx + 1}
                     onmousedown={() => selectTeacher(teacher.id, teacher.nama_lengkap)}
                   >
                     {teacher.nama_lengkap}
@@ -385,6 +431,7 @@
   }
   .combobox-input {
     width: 100%;
+    box-sizing: border-box;
     padding: 0.75rem 2.4rem 0.75rem 1rem;
     border: 1px solid #cbd5e1;
     border-radius: 8px;
@@ -449,7 +496,8 @@
   .combobox-item:last-child {
     border-bottom: none;
   }
-  .combobox-item:hover {
+  .combobox-item:hover,
+  .combobox-item.highlighted {
     background: #f1f5f9;
     color: #0f172a;
   }

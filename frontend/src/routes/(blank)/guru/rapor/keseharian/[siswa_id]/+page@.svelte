@@ -1,6 +1,18 @@
 <script>
   import { page } from '$app/stores';
+  import { goto } from '$app/navigation';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import RaporSignatures from '$lib/components/rapor/RaporSignatures.svelte';
+  import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
+  import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
+  import {
+    extractSekolahKopConfig,
+    fetchPeriodLabels,
+    formatKelasLabel,
+    formatNisNisn,
+    formatSemesterLabel,
+    formatTahunAjaranLabel
+  } from '$lib/components/rapor/raporUtils.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -8,11 +20,14 @@
   let sekolahId = $derived($page.url.searchParams.get('sekolah_id') || '');
   let paramTaId = $derived($page.url.searchParams.get('tahun_ajaran_id') || '');
   let paramSemId = $derived($page.url.searchParams.get('semester_id') || '');
+  let paramKelas = $derived($page.url.searchParams.get('kelas') || '');
+  let paramRombel = $derived($page.url.searchParams.get('rombel') || '');
 
   /** @type {any} */
   let raporData = $state(null);
   let loading = $state(true);
   let error = $state('');
+  let periodFallback = $state({ semesterLabel: '', tahunAjaranLabel: '' });
 
   let totalPelanggaran = $derived(
     raporData ? (raporData.pelanggaran || []).reduce((acc, p) => acc + (p.poin || 0), 0) : 0
@@ -35,12 +50,7 @@
   let customKepalaAsrama = $state('AJI SYAFAAT');
   let customMusyrif = $state('');
 
-  let logoX = $state(600);
-  let logoY = $state(20);
-  let logoSize = $state(80);
-  let customLogoUrl = $state('');
-  let kopLines = $state([]);
-  let dividerThickness = $state(3);
+  let kopConfig = $state(extractSekolahKopConfig(null));
 
   // Local Signature Settings
   let ttdKepala = $state('');
@@ -72,6 +82,11 @@
     reader.readAsDataURL(file);
   }
 
+  function clearTtdKepala() {
+    ttdKepala = '';
+    localStorage.removeItem('ttdKepala_global');
+  }
+
   function handleTtdMusyrif(e) {
     const file = e.target.files[0];
     if (!file) return;
@@ -83,39 +98,27 @@
     reader.readAsDataURL(file);
   }
 
+  function clearTtdMusyrif() {
+    ttdMusyrif = '';
+    localStorage.removeItem('ttdMusyrif_global');
+  }
+
   $effect(() => {
     if (raporData?.sekolah) {
-      customLogoUrl = raporData.sekolah.logo_base64 || '';
-      logoX = raporData.sekolah.logo_x || 600;
-      logoY = raporData.sekolah.logo_y || 20;
-      logoSize = raporData.sekolah.logo_size || 80;
-      dividerThickness = raporData.sekolah.divider_thickness || 3;
-      let localKop = [];
-      if (raporData.sekolah.kop_surat) {
-        try {
-          const parsed = JSON.parse(raporData.sekolah.kop_surat);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            localKop = parsed;
-          }
-        } catch (e) {}
-      }
-      if (localKop.length === 0) {
-        localKop = [
-          {
-            text: raporData.sekolah.nama_sekolah || 'SMP ISLAM IMAM NAWAWI',
-            color: '#000000',
-            size: 18,
-            bold: true
-          },
-          {
-            text: raporData.sekolah.alamat || 'Jl. Tjilik Riwut KM 8',
-            color: '#000000',
-            size: 12,
-            bold: false
-          }
-        ];
-      }
-      kopLines = localKop;
+      kopConfig = extractSekolahKopConfig(raporData.sekolah, [
+        {
+          text: raporData.sekolah.nama_sekolah || 'SMP ISLAM IMAM NAWAWI',
+          color: '#000000',
+          size: 18,
+          bold: true
+        },
+        {
+          text: raporData.sekolah.alamat || 'Jl. Tjilik Riwut KM 8',
+          color: '#000000',
+          size: 12,
+          bold: false
+        }
+      ]);
     }
   });
 
@@ -143,6 +146,9 @@
         );
       const json = await res.json();
       raporData = json.data;
+      if (!raporData?.tahun_ajaran?.nama_tahun || !(raporData?.semester?.nama_semester || raporData?.semester?.tipe_semester)) {
+        periodFallback = await fetchPeriodLabels(apiUrl, paramTaId, paramSemId);
+      }
 
       const paramsCatatan = new URLSearchParams();
       paramsCatatan.set('jenis_rapor', 'keseharian');
@@ -206,31 +212,32 @@
   <title>Rapor Keseharian & Poin</title>
 </svelte:head>
 
-{#if loading}
-  <div class="flex justify-center items-center p-20">
-    <p class="text-gray-500">Memuat rapor...</p>
+<div class="print-wrapper bg-gray-100 py-8 font-sans text-sm text-black min-h-screen">
+  <div class="print-actions no-print">
+    <button type="button" class="btn-back" onclick={() => goto('/guru/rapor/keseharian')}>
+      <Icon name="chevronLeft" size={18} />
+      Kembali
+    </button>
+    <button type="button" class="btn-print" onclick={() => window.print()} disabled={loading || !!error || !raporData}>
+      <Icon name="printer" size={18} />
+      Cetak Rapor
+    </button>
   </div>
-{:else if error}
-  <div
-    class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative m-8"
-    role="alert"
-  >
-    <strong class="font-bold">Error!</strong>
-    <span class="block sm:inline">{error}</span>
-  </div>
-{:else if raporData}
-  <div class="print-wrapper bg-gray-100 py-8 font-sans text-sm text-black min-h-screen">
-    <div class="print-actions no-print">
-      <button class="btn-back" onclick={() => history.back()}>
-        <Icon name="chevronLeft" size={18} />
-        Kembali
-      </button>
-      <button class="btn-print" onclick={() => window.print()}>
-        <Icon name="printer" size={18} />
-        Cetak Rapor
-      </button>
-    </div>
 
+  {#if loading}
+    <div class="flex justify-center items-center p-20">
+      <p class="text-gray-500">Memuat rapor...</p>
+    </div>
+  {:else if error}
+    <div
+      class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative m-8"
+      style="max-width: 210mm; margin: 1.5rem auto;"
+      role="alert"
+    >
+      <strong class="font-bold">Error!</strong>
+      <span class="block sm:inline">{error}</span>
+    </div>
+  {:else if raporData}
     <!-- Edit Settings -->
     <div class="settings-box no-print">
       <h4 class="font-bold mb-2">Pengaturan Cetak (Tidak ikut terprint)</h4>
@@ -257,16 +264,26 @@
           />
         </label>
         <label>
-          Ttd Kepala (Kanan):
-          <input type="file" class="form-input" accept="image/*" onchange={handleTtdKepala} />
+          Ttd Kepala Asrama (Kiri):
+          <div style="display: flex; gap: 0.4rem; align-items: center;">
+            <input type="file" class="form-input" style="flex: 1; min-width: 0;" accept="image/*" onchange={handleTtdKepala} />
+            {#if ttdKepala}
+              <button type="button" class="btn-clear-ttd" onclick={clearTtdKepala}>Hapus</button>
+            {/if}
+          </div>
         </label>
         <label>
           Ukuran Ttd Kepala ({ttdKepalaSize}%):
           <input type="range" min="10" max="300" class="form-input" bind:value={ttdKepalaSize} />
         </label>
         <label>
-          Ttd Musyrif (Kiri):
-          <input type="file" class="form-input" accept="image/*" onchange={handleTtdMusyrif} />
+          Ttd Musyrif (Kanan):
+          <div style="display: flex; gap: 0.4rem; align-items: center;">
+            <input type="file" class="form-input" style="flex: 1; min-width: 0;" accept="image/*" onchange={handleTtdMusyrif} />
+            {#if ttdMusyrif}
+              <button type="button" class="btn-clear-ttd" onclick={clearTtdMusyrif}>Hapus</button>
+            {/if}
+          </div>
         </label>
         <label>
           Ukuran Ttd Musyrif ({ttdMusyrifSize}%):
@@ -277,29 +294,7 @@
 
     <div class="a4-container" style="position:relative;">
       <!-- Header -->
-      <div class="header-section" style="text-align: center; margin-bottom: 16px;">
-        {#if customLogoUrl}
-          <img
-            src={customLogoUrl}
-            alt="Logo"
-            style="position:absolute; left: {logoX}px; top: {logoY}px; width: {logoSize}px; z-index: 50;"
-          />
-        {/if}
-        {#each kopLines as line}
-          <div
-            style="color: {line.color}; font-size: {line.size}px; font-weight: {line.bold
-              ? 'bold'
-              : 'normal'}; margin: {line.bold ? '4px 0' : '0'}; letter-spacing: 1px;"
-          >
-            {line.text}
-          </div>
-        {/each}
-      </div>
-
-      <!-- Double Border Line -->
-      <div
-        style="border-top: {dividerThickness}px double black; border-bottom: none; height: 0; margin-bottom: 24px;"
-      ></div>
+      <RaporKopHeader {...kopConfig} />
 
       <!-- Title -->
       <div class="title-section">
@@ -307,37 +302,14 @@
       </div>
 
       <!-- Student Info -->
-      <div class="student-info" style="display: flex; justify-content: space-between;">
-        <table class="info-table" style="width: auto;">
-          <tbody>
-            <tr>
-              <td class="info-label" style="width: 100px;">NAMA SISWA</td>
-              <td class="info-sep">:</td>
-              <td>{raporData.siswa?.nama_lengkap || '-'}</td>
-            </tr>
-            <tr>
-              <td class="info-label">KELAS</td>
-              <td class="info-sep">:</td>
-              <td>{raporData.riwayat?.rombel?.kelas?.nama || '-'} {raporData.riwayat?.rombel?.nama || ''}</td>
-            </tr>
-          </tbody>
-        </table>
-
-        <table class="info-table" style="width: auto;">
-          <tbody>
-            <tr>
-              <td class="info-label" style="width: 140px;">KAMAR</td>
-              <td class="info-sep">:</td>
-              <td>{raporData.riwayat?.kamar || '-'}</td>
-            </tr>
-            <tr>
-              <td class="info-label">{raporData.siswa?.jenis_kelamin === 'P' || raporData.siswa?.jenis_kelamin === 'Perempuan' ? 'MUSYRIFAH' : 'MUSYRIF'}</td>
-              <td class="info-sep">:</td>
-              <td>{customMusyrif || '-'}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <RaporStudentForm
+        useElementIds={true}
+        nama={raporData.siswa?.nama_lengkap || '-'}
+        nisNisn={formatNisNisn(raporData.siswa)}
+        kelas={formatKelasLabel(raporData, paramKelas, paramRombel)}
+        semester={formatSemesterLabel(raporData.semester, periodFallback.semesterLabel || '-')}
+        tahunAjaran={formatTahunAjaranLabel(raporData.tahun_ajaran, periodFallback.tahunAjaranLabel || '-')}
+      />
 
       <!-- Bagian A: RAPOR KESEHARIAN -->
       <div class="mb-2">
@@ -446,33 +418,35 @@
       </div>
 
       <!-- Signatures -->
-      <div class="signature-section">
-        <div class="sig-col">
-          <p class="sig-invisible">{customKota}, {customTanggalRapor}</p>
-          <p>&nbsp;</p>
-          <p>Kepala Asrama</p>
-          <div class="sig-space" style="display: flex; justify-content: center; align-items: center;">
-            {#if ttdKepala}
-              <img src={ttdKepala} alt="Ttd Kepala" style="max-height: 100%; max-width: 100%; object-fit: contain; transform: scale({ttdKepalaSize / 100}); transform-origin: center;" />
-            {/if}
-          </div>
-          <p class="sig-name">{customKepalaAsrama || '_________________________'}</p>
-        </div>
-        <div class="sig-col">
-          <p>{customKota}, {customTanggalRapor}</p>
-          <p>{raporData.siswa?.jenis_kelamin === 'P' || raporData.siswa?.jenis_kelamin === 'Perempuan' ? 'Musyrifah Asrama' : 'Musyrif Asrama'}</p>
-          <div class="sig-space" style="display: flex; justify-content: center; align-items: center;">
-            {#if ttdMusyrif}
-              <img src={ttdMusyrif} alt="Ttd Musyrif" style="max-height: 100%; max-width: 100%; object-fit: contain; transform: scale({ttdMusyrifSize / 100}); transform-origin: center;" />
-            {/if}
-          </div>
-          <!-- Space for signature -->
-          <p class="sig-name">{customMusyrif || '_________________________'}</p>
-        </div>
-      </div>
+      <RaporSignatures
+        variant="full"
+        fontSize="14px"
+        paddingX="12px"
+        cellPaddingX="10px"
+        marginTop="32px"
+        sigSpaceHeight="80px"
+        leftTitle="Kepala Asrama"
+        leftName={customKepalaAsrama || '_________________________'}
+        leftTtd={ttdKepala}
+        leftTtdAlt="Ttd Kepala"
+        leftTtdSize={ttdKepalaSize}
+        rightKota={customKota}
+        rightTanggal={customTanggalRapor}
+        rightTitle={raporData.siswa?.jenis_kelamin === 'P' || raporData.siswa?.jenis_kelamin === 'Perempuan'
+          ? 'Musyrifah Asrama'
+          : 'Musyrif Asrama'}
+        rightName={customMusyrif || '_________________________'}
+        rightTtd={ttdMusyrif}
+        rightTtdAlt="Ttd Musyrif"
+        rightTtdSize={ttdMusyrifSize}
+      />
     </div>
-  </div>
-{/if}
+  {:else}
+    <div class="bg-white border border-slate-200 text-slate-600 px-6 py-8 rounded-lg text-center" style="max-width: 210mm; margin: 1.5rem auto;">
+      Data rapor keseharian siswa tidak ditemukan.
+    </div>
+  {/if}
+</div>
 
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&display=swap');
@@ -538,10 +512,27 @@
   .print-actions {
     display: flex;
     justify-content: center;
+    flex-wrap: wrap;
     gap: 1rem;
     align-items: center;
     max-width: 210mm;
     margin: 0 auto 1.5rem;
+    padding: 0 0.75rem;
+  }
+
+  .btn-clear-ttd {
+    background: #fee2e2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
+    border-radius: 6px;
+    padding: 0.45rem 0.65rem;
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-clear-ttd:hover {
+    background: #fecaca;
   }
 
   .settings-box {
@@ -623,17 +614,6 @@
     color: black;
   }
 
-  .header-section {
-    position: relative;
-    text-align: center;
-    margin-bottom: 16px;
-  }
-
-  .header-line {
-    border-top: 3px double black;
-    margin-bottom: 24px;
-  }
-
   .title-section {
     text-align: center;
     margin-bottom: 24px;
@@ -650,30 +630,6 @@
     font-size: 16px;
     margin-top: 4px;
     margin-bottom: 0;
-  }
-
-  .student-info {
-    display: flex;
-    justify-content: space-between;
-    margin-bottom: 16px;
-    font-size: 14px;
-    font-weight: 600;
-  }
-
-  .info-table {
-    border: none;
-    width: auto;
-  }
-  .info-table td {
-    border: none;
-    padding: 4px 0;
-    vertical-align: top;
-  }
-  .info-label {
-    width: 80px;
-  }
-  .info-sep {
-    padding: 4px 8px;
   }
 
   .table-container {
@@ -734,32 +690,6 @@
     border: 1px solid black;
     padding: 8px;
     min-height: 64px;
-  }
-
-  .signature-section {
-    display: flex;
-    justify-content: space-between;
-    margin-top: 32px;
-    text-align: center;
-    font-size: 14px;
-    padding: 0 32px;
-  }
-
-  .sig-col {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-  }
-  .sig-invisible {
-    visibility: hidden;
-  }
-  .sig-space {
-    height: 80px;
-  }
-  .sig-name {
-    font-weight: 700;
-    text-decoration: underline;
-    margin: 0;
   }
 
 </style>

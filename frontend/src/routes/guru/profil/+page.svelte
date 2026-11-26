@@ -16,6 +16,9 @@
   let passwordLoading = $state(false);
   let passwordError = $state('');
   let passwordSuccess = $state('');
+  let showPassLama = $state(false);
+  let showPassBaru = $state(false);
+  let showPassKonf = $state(false);
 
   onMount(async () => {
     try {
@@ -91,8 +94,15 @@
       });
 
       if (!res.ok) {
-        const errorData = await res.text();
-        throw new Error(errorData || 'Gagal mengubah password');
+        const raw = await res.text();
+        let errMsg = 'Gagal mengubah password.';
+        try {
+          const parsed = JSON.parse(raw);
+          errMsg = parsed.message || parsed.error || errMsg;
+        } catch {
+          if (raw) errMsg = raw;
+        }
+        throw new Error(errMsg);
       }
 
       passwordSuccess = 'Password berhasil diubah!';
@@ -131,60 +141,77 @@
     <div class="alert alert-error">{error}</div>
   {:else if profilData}
     <div class="profil-grid">
-      <div class="card detail-card">
-        <h2>Informasi Pribadi</h2>
-        <div class="info-list">
-          <div class="info-item">
-            <span class="label">Nama Lengkap</span>
-            <span class="value">{profilData.nama_lengkap}</span>
-          </div>
-          <div class="info-item">
-            <span class="label">NIK / NIP</span>
-            <span class="value">{profilData.nik || '-'}</span>
-          </div>
-          <div class="info-item">
-            <span class="label">Email</span>
-            <span class="value">{profilData.user?.email || '-'}</span>
-          </div>
-          <div class="info-item">
-            <span class="label">No HP</span>
-            <span class="value">{profilData.no_hp || '-'}</span>
+      <div class="profil-main-col">
+        <div class="card detail-card">
+          <h2>Informasi Pribadi</h2>
+          <div class="info-list">
+            <div class="info-item">
+              <span class="label">Nama Lengkap</span>
+              <span class="value">{profilData.nama_lengkap}</span>
+            </div>
+            <div class="info-item">
+              <span class="label">NIK / NIP</span>
+              <span class="value">{profilData.nik || '-'}</span>
+            </div>
+            <div class="info-item">
+              <span class="label">Email</span>
+              <span class="value">{profilData.user?.email || '-'}</span>
+            </div>
+            <div class="info-item">
+              <span class="label">No HP</span>
+              <span class="value">{profilData.no_hp || '-'}</span>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div class="card detail-card" style="margin-top: 1.5rem;">
-        <h2>Ganti Password</h2>
-        <div class="form-wrapper">
-          {#if passwordError}
-            <div class="alert alert-error" style="margin-bottom: 1rem;">{passwordError}</div>
-          {/if}
-          {#if passwordSuccess}
-            <div class="alert alert-success" style="margin-bottom: 1rem; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; padding: 1rem; border-radius: 0.5rem;">{passwordSuccess}</div>
-          {/if}
-
-          <div class="form-group" style="margin-bottom: 1rem;">
-            <label for="pass_lama" style="display: block; margin-bottom: 0.5rem; font-size: 0.9rem; color: #475569; font-weight: 500;">Password Lama</label>
-            <input id="pass_lama" type="password" bind:value={passwordLama} class="input-modern" placeholder="Masukkan password saat ini" />
-          </div>
-          
-          <div class="form-group" style="margin-bottom: 1rem;">
-            <label for="pass_baru" style="display: block; margin-bottom: 0.5rem; font-size: 0.9rem; color: #475569; font-weight: 500;">Password Baru</label>
-            <input id="pass_baru" type="password" bind:value={passwordBaru} class="input-modern" placeholder="Minimal 6 karakter" />
-          </div>
-
-          <div class="form-group" style="margin-bottom: 1.5rem;">
-            <label for="pass_konf" style="display: block; margin-bottom: 0.5rem; font-size: 0.9rem; color: #475569; font-weight: 500;">Konfirmasi Password Baru</label>
-            <input id="pass_konf" type="password" bind:value={passwordKonfirmasi} class="input-modern" placeholder="Ketik ulang password baru" />
-          </div>
-
-          <button class="btn-primary" onclick={updatePassword} disabled={passwordLoading} style="width: 100%; display: flex; justify-content: center; align-items: center; gap: 0.5rem; padding: 0.75rem; border-radius: 0.5rem; background: #4f46e5; color: white; border: none; font-weight: 600; cursor: pointer; transition: all 0.2s;">
-            {#if passwordLoading}
-              <Icon name="loader" size={16} class="spin" /> Menyimpan...
-            {:else}
-              Simpan Password
+        <div class="card detail-card" style="margin-top: 1.5rem;">
+          <h2>Ganti Password</h2>
+          <form class="form-wrapper" onsubmit={(e) => { e.preventDefault(); updatePassword(); }}>
+            {#if passwordError}
+              <div class="alert alert-error" style="margin-bottom: 1rem;">{passwordError}</div>
             {/if}
-          </button>
+            {#if passwordSuccess}
+              <div class="alert alert-success" style="margin-bottom: 1rem; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; padding: 1rem; border-radius: 0.5rem;">{passwordSuccess}</div>
+            {/if}
+
+            <div class="form-group" style="margin-bottom: 1rem;">
+              <label for="pass_lama" style="display: block; margin-bottom: 0.5rem; font-size: 0.9rem; color: #475569; font-weight: 500;">Password Lama</label>
+              <div class="pass-input-wrap">
+                <input id="pass_lama" type={showPassLama ? 'text' : 'password'} autocomplete="current-password" bind:value={passwordLama} class="input-modern has-eye" placeholder="Masukkan password saat ini" />
+                <button type="button" class="btn-eye" aria-label={showPassLama ? 'Sembunyikan password lama' : 'Lihat password lama'} onclick={() => (showPassLama = !showPassLama)}>
+                  <Icon name={showPassLama ? 'eyeOff' : 'eye'} size={16} />
+                </button>
+              </div>
+            </div>
+            
+            <div class="form-group" style="margin-bottom: 1rem;">
+              <label for="pass_baru" style="display: block; margin-bottom: 0.5rem; font-size: 0.9rem; color: #475569; font-weight: 500;">Password Baru</label>
+              <div class="pass-input-wrap">
+                <input id="pass_baru" type={showPassBaru ? 'text' : 'password'} autocomplete="new-password" bind:value={passwordBaru} class="input-modern has-eye" placeholder="Minimal 6 karakter" />
+                <button type="button" class="btn-eye" aria-label={showPassBaru ? 'Sembunyikan password baru' : 'Lihat password baru'} onclick={() => (showPassBaru = !showPassBaru)}>
+                  <Icon name={showPassBaru ? 'eyeOff' : 'eye'} size={16} />
+                </button>
+              </div>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 1.5rem;">
+              <label for="pass_konf" style="display: block; margin-bottom: 0.5rem; font-size: 0.9rem; color: #475569; font-weight: 500;">Konfirmasi Password Baru</label>
+              <div class="pass-input-wrap">
+                <input id="pass_konf" type={showPassKonf ? 'text' : 'password'} autocomplete="new-password" bind:value={passwordKonfirmasi} class="input-modern has-eye" placeholder="Ketik ulang password baru" />
+                <button type="button" class="btn-eye" aria-label={showPassKonf ? 'Sembunyikan konfirmasi password' : 'Lihat konfirmasi password'} onclick={() => (showPassKonf = !showPassKonf)}>
+                  <Icon name={showPassKonf ? 'eyeOff' : 'eye'} size={16} />
+                </button>
+              </div>
+            </div>
+
+            <button type="submit" class="btn-primary" disabled={passwordLoading} style="width: 100%; display: flex; justify-content: center; align-items: center; gap: 0.5rem; padding: 0.75rem; border-radius: 0.5rem; background: #4f46e5; color: white; border: none; font-weight: 600; cursor: pointer; transition: all 0.2s;">
+              {#if passwordLoading}
+                <Icon name="loader" size={16} class="spin" /> Menyimpan...
+              {:else}
+                Simpan Password
+              {/if}
+            </button>
+          </form>
         </div>
       </div>
 
@@ -223,7 +250,7 @@
 </div>
 
 <!-- TAMPILAN MOBILE: PROFIL -->
-<div class="mobile-app-ui sheet-page" style="padding-top: 0 !important; margin-bottom: 80px;">
+<div class="mobile-app-ui sheet-page mobile-only" style="padding-top: 0 !important; margin-bottom: 80px;">
   <div class="mobile-app-header">
     <h1 class="page-title">Profil Saya</h1>
   </div>
@@ -304,7 +331,7 @@
           <div class="surah-no" style="background: #fee2e2; color: #ef4444;"><Icon name="lock" size={14}/></div>
           <div class="surah-name">Ganti Password</div>
         </div>
-        <div style="padding: 12px 14px;">
+        <form style="padding: 12px 14px;" onsubmit={(e) => { e.preventDefault(); updatePassword(); }}>
           {#if passwordError}
             <div style="font-size: 12px; color: #ef4444; margin-bottom: 8px;">{passwordError}</div>
           {/if}
@@ -312,18 +339,33 @@
             <div style="font-size: 12px; color: #16a34a; margin-bottom: 8px;">{passwordSuccess}</div>
           {/if}
 
-          <input type="password" bind:value={passwordLama} placeholder="Password Lama" style="width: 100%; border: 1.5px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 8px; font-size: 13px; outline: none; background: var(--bg);" />
-          <input type="password" bind:value={passwordBaru} placeholder="Password Baru" style="width: 100%; border: 1.5px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 8px; font-size: 13px; outline: none; background: var(--bg);" />
-          <input type="password" bind:value={passwordKonfirmasi} placeholder="Konfirmasi Password Baru" style="width: 100%; border: 1.5px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 12px; font-size: 13px; outline: none; background: var(--bg);" />
+          <div class="pass-input-wrap" style="margin-bottom: 8px;">
+            <input type={showPassLama ? 'text' : 'password'} autocomplete="current-password" bind:value={passwordLama} placeholder="Password Lama" style="width: 100%; box-sizing: border-box; border: 1.5px solid var(--border); border-radius: 8px; padding: 10px 38px 10px 10px; font-size: 13px; outline: none; background: var(--bg);" />
+            <button type="button" class="btn-eye" aria-label={showPassLama ? 'Sembunyikan password lama' : 'Lihat password lama'} onclick={() => (showPassLama = !showPassLama)}>
+              <Icon name={showPassLama ? 'eyeOff' : 'eye'} size={15} />
+            </button>
+          </div>
+          <div class="pass-input-wrap" style="margin-bottom: 8px;">
+            <input type={showPassBaru ? 'text' : 'password'} autocomplete="new-password" bind:value={passwordBaru} placeholder="Password Baru (min. 6 karakter)" style="width: 100%; box-sizing: border-box; border: 1.5px solid var(--border); border-radius: 8px; padding: 10px 38px 10px 10px; font-size: 13px; outline: none; background: var(--bg);" />
+            <button type="button" class="btn-eye" aria-label={showPassBaru ? 'Sembunyikan password baru' : 'Lihat password baru'} onclick={() => (showPassBaru = !showPassBaru)}>
+              <Icon name={showPassBaru ? 'eyeOff' : 'eye'} size={15} />
+            </button>
+          </div>
+          <div class="pass-input-wrap" style="margin-bottom: 12px;">
+            <input type={showPassKonf ? 'text' : 'password'} autocomplete="new-password" bind:value={passwordKonfirmasi} placeholder="Konfirmasi Password Baru" style="width: 100%; box-sizing: border-box; border: 1.5px solid var(--border); border-radius: 8px; padding: 10px 38px 10px 10px; font-size: 13px; outline: none; background: var(--bg);" />
+            <button type="button" class="btn-eye" aria-label={showPassKonf ? 'Sembunyikan konfirmasi password' : 'Lihat konfirmasi password'} onclick={() => (showPassKonf = !showPassKonf)}>
+              <Icon name={showPassKonf ? 'eyeOff' : 'eye'} size={15} />
+            </button>
+          </div>
           
-          <button onclick={updatePassword} disabled={passwordLoading} style="width: 100%; background: #4f46e5; color: white; border: none; border-radius: 8px; padding: 10px; font-size: 13px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px;">
+          <button type="submit" disabled={passwordLoading} style="width: 100%; background: #4f46e5; color: white; border: none; border-radius: 8px; padding: 10px; font-size: 13px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px;">
             {#if passwordLoading}
               <Icon name="loader" size={14} class="spin" /> Menyimpan...
             {:else}
               Simpan Password
             {/if}
           </button>
-        </div>
+        </form>
       </div>
 
     </div>
@@ -500,8 +542,29 @@
     padding: 3rem;
     color: #64748b;
   }
-  .spin {
+  :global(.spin) {
     animation: spin 1s linear infinite;
+  }
+  .pass-input-wrap {
+    position: relative;
+    width: 100%;
+  }
+  .btn-eye {
+    position: absolute;
+    right: 0.6rem;
+    top: 50%;
+    transform: translateY(-50%);
+    background: transparent;
+    border: none;
+    color: #64748b;
+    cursor: pointer;
+    padding: 0.25rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .input-modern.has-eye {
+    padding-right: 2.6rem;
   }
   @keyframes spin {
     100% {
@@ -518,6 +581,7 @@
 
   .input-modern {
     width: 100%;
+    box-sizing: border-box;
     padding: 0.75rem 1rem;
     border-radius: 0.5rem;
     border: 1px solid #cbd5e1;

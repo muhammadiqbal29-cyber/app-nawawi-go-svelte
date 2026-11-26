@@ -1,8 +1,9 @@
 <script>
   import { onMount } from 'svelte';
-  import { auth } from '$lib/auth.svelte.js';
   import Icon from '$lib/components/ui/Icon.svelte';
-  
+  import { toastStore } from '$lib/toast.svelte.js';
+  import { modalStore } from '$lib/modal.svelte.js';
+
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
   let kalenderList = $state([]);
@@ -13,6 +14,7 @@
   let formTanggal = $state('');
   let formKeterangan = $state('');
   let isSubmitting = $state(false);
+  let deletingId = $state(null);
 
   async function loadData() {
     loading = true;
@@ -36,8 +38,8 @@
 
   async function handleSubmit(e) {
     e.preventDefault();
-    if (!formTanggal || !formKeterangan) {
-      alert('Mohon lengkapi form');
+    if (!formTanggal || !formKeterangan.trim()) {
+      toastStore.show('Mohon lengkapi tanggal dan keterangan', 'warning');
       return;
     }
 
@@ -51,50 +53,69 @@
         },
         body: JSON.stringify({
           tanggal: formTanggal,
-          keterangan: formKeterangan
+          keterangan: formKeterangan.trim()
         })
       });
 
       if (!res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         throw new Error(data.message || 'Gagal menyimpan');
       }
 
+      toastStore.show('Hari libur berhasil ditambahkan', 'success');
       showModal = false;
       formTanggal = '';
       formKeterangan = '';
       loadData();
     } catch (err) {
-      alert(err.message);
+      toastStore.show(err.message, 'error');
     } finally {
       isSubmitting = false;
     }
   }
 
   async function hapusLibur(id) {
-    if (!confirm('Hapus tanggal libur ini?')) return;
-    
+    if (deletingId) return;
+    if (
+      !(await modalStore.show({
+        title: 'Hapus Hari Libur?',
+        message: 'Hapus tanggal libur ini dari kalender sekolah?',
+        confirmText: 'Ya, Hapus',
+        variant: 'danger'
+      }))
+    )
+      return;
+
+    deletingId = id;
     try {
       const res = await fetch(`${apiUrl}/api/presensi/kalender/${id}`, {
         method: 'DELETE',
         credentials: 'include'
       });
-      
+
       if (!res.ok) throw new Error('Gagal menghapus');
+      toastStore.show('Hari libur berhasil dihapus', 'success');
       loadData();
     } catch (err) {
-      alert(err.message);
+      toastStore.show(err.message, 'error');
+    } finally {
+      deletingId = null;
     }
   }
 </script>
 
+<svelte:window onkeydown={(e) => { if (showModal && !isSubmitting && e.key === 'Escape') showModal = false; }} />
+
 <div class="page-container">
   <div class="header">
     <div>
+      <a href="/presensi" class="back-link">
+        <Icon name="arrowLeft" size={15} /> Kembali ke Presensi
+      </a>
       <h1 class="page-title">Kalender Libur Nasional / Sekolah</h1>
       <p class="page-subtitle">Atur tanggal merah agar sistem presensi tidak mencatat Alpa pada hari libur.</p>
     </div>
-    <button class="btn btn-primary" onclick={() => showModal = true}>
+    <button type="button" class="btn btn-primary" onclick={() => (showModal = true)}>
       <Icon name="plus" size={18} /> Tambah Hari Libur
     </button>
   </div>
@@ -129,7 +150,14 @@
                 </td>
                 <td>{item.keterangan}</td>
                 <td>
-                  <button class="btn-icon btn-reject" onclick={() => hapusLibur(item.id)} title="Hapus">
+                  <button
+                    type="button"
+                    class="btn-icon btn-reject"
+                    onclick={() => hapusLibur(item.id)}
+                    title="Hapus"
+                    aria-label="Hapus tanggal libur {item.keterangan}"
+                    disabled={deletingId === item.id}
+                  >
                     <Icon name="trash" size={16} />
                   </button>
                 </td>
@@ -143,11 +171,13 @@
 </div>
 
 {#if showModal}
-  <div class="modal-backdrop">
-    <div class="modal card">
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" onclick={(e) => { if (e.target === e.currentTarget && !isSubmitting) showModal = false; }}>
+    <div class="modal card" role="dialog" aria-modal="true" tabindex="-1">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem;">
         <h3 style="margin: 0;">Tambah Hari Libur</h3>
-        <button class="btn-icon" style="background: none; border: none; cursor: pointer;" onclick={() => showModal = false}>
+        <button type="button" class="btn-icon" style="background: none; border: none; cursor: pointer;" onclick={() => (showModal = false)} aria-label="Tutup modal">
           <Icon name="x" size={20} />
         </button>
       </div>
@@ -177,6 +207,9 @@
 <style>
   .page-container { display: flex; flex-direction: column; gap: 1.5rem; }
   .header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 1rem; }
+  .back-link { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; font-weight: 600; color: #475569; margin-bottom: 0.5rem; }
+  .back-link:hover { color: #0f172a; }
+  .btn-icon:disabled { opacity: 0.5; cursor: not-allowed; }
   .page-title { font-size: 1.5rem; font-weight: 700; margin: 0 0 0.25rem 0; }
   .page-subtitle { color: #64748b; margin: 0; }
   .card { background: white; border-radius: 12px; padding: 1.5rem; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05); border: 1px solid #e2e8f0; }

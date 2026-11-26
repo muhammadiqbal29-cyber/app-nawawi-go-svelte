@@ -3,7 +3,6 @@
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import ConfirmModal from '$lib/components/ui/ConfirmModal.svelte';
   import '$lib/components/guru/AlquranMobileUI.css';
   import { auth } from '$lib/auth.svelte.js';
   import { guruState } from '$lib/guruState.svelte.js';
@@ -371,8 +370,12 @@
     const params = new URLSearchParams({
       sekolah_id: sekolahId,
       nama: student.nama_lengkap,
+      kelas: namaKelas,
       kelas_label: displayKelasName
     });
+    if (rombel) params.append('rombel', rombel);
+    if (activeTahun) params.append('tahun_ajaran_id', activeTahun);
+    if (activeSemester) params.append('semester_id', activeSemester);
     goto(`/guru/input-nilai/keseharian/kelas/${kelasId}/pelanggaran/${student.siswa_id}?${params.toString()}`);
   }
 </script>
@@ -401,9 +404,9 @@
         <p>Kelas {displayKelasName}</p>
       </div>
       <div class="meta-box">
-        <span>Keseharian</span>
-        <strong>{siswaData.length} Siswa</strong>
-        <small>{saveStatus || (loading ? 'Memuat...' : 'Autosave aktif')}</small>
+        <span>{activeTab === 'keseharian' ? 'Keseharian' : 'Pelanggaran & Iqob'}</span>
+        <strong>{activeTab === 'keseharian' ? filteredSiswaData.length : filteredPelanggaranSiswaList.length} Siswa</strong>
+        <small>{activeTab === 'keseharian' ? (saveStatus || (loading ? 'Memuat...' : 'Autosave aktif')) : (loadingPelanggaran ? 'Memuat...' : 'Rekap poin')}</small>
       </div>
     </section>
   </div>
@@ -1176,15 +1179,17 @@
   }
 
   .toast-save {
-    position: absolute;
-    top: -40px;
-    right: 0;
+    position: fixed;
+    bottom: 1.5rem;
+    right: 1.5rem;
+    z-index: 60;
     background: #10b981;
     color: white;
-    padding: 0.5rem 1rem;
-    border-radius: 8px;
+    padding: 0.6rem 1.1rem;
+    border-radius: 9999px;
     font-size: 0.85rem;
     font-weight: 600;
+    box-shadow: 0 8px 20px rgba(16, 185, 129, 0.28);
     animation:
       fadein 0.3s,
       fadeout 0.3s 1.7s;

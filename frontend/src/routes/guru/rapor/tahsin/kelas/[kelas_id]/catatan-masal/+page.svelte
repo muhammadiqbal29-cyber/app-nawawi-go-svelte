@@ -1,9 +1,17 @@
 <script>
   import { onMount } from 'svelte';
   import { page } from '$app/stores';
+  import { SvelteURLSearchParams } from 'svelte/reactivity';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { goto } from '$app/navigation';
   import { toastStore } from '$lib/toast.svelte.js';
+  import { modalStore } from '$lib/modal.svelte.js';
+  import { guruState } from '$lib/guruState.svelte.js';
+  import {
+    fetchTahsinWithVersionFallback,
+    hasTahsinMasalData,
+    resolveTahsinV2Preference
+  } from '$lib/components/rapor/raporBrowserUtils.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -11,12 +19,13 @@
   let kelasLabel = $derived($page.url.searchParams.get('kelas') || `Kelas #${kelasId}`);
   let rombel = $derived($page.url.searchParams.get('rombel') || '__kosong__');
   let rombelText = $derived(rombel === '__kosong__' ? 'Tanpa Rombel' : `Rombel ${rombel}`);
-  let sekolahId = $derived($page.url.searchParams.get('sekolah_id') || '1');
-  let paramTaId = $derived($page.url.searchParams.get('tahun_ajaran_id') || '');
-  let paramSemId = $derived($page.url.searchParams.get('semester_id') || '');
+  let sekolahId = $derived($page.url.searchParams.get('sekolah_id') || String(guruState.activeSekolahId || '1'));
+  let paramTaId = $derived($page.url.searchParams.get('tahun_ajaran_id') || String(guruState.activeTahunId || ''));
+  let paramSemId = $derived($page.url.searchParams.get('semester_id') || String(guruState.activeSemesterId || ''));
 
   let loading = $state(false);
   let saving = $state(false);
+  let hasUnsavedChanges = $state(false);
   let error = $state('');
 
   let siswaData = $state([]);
@@ -28,6 +37,30 @@
       .filter((s) => (s.nama || '').toLowerCase().includes(searchQuery.toLowerCase()))
       .filter((s) => (filterOnlyScored ? s.hasNilai : true))
   );
+  let hasAnyCatatan = $derived(siswaData.some((s) => (s.catatan || '').trim().length > 0));
+
+  const TAHSIN_TIER_LABELS = {
+    A: 'A (Sangat Baik)',
+    B: 'B (Baik)',
+    C: 'C (Cukup)',
+    D: 'D (Kurang)',
+    E: 'E (Perlu Bimbingan)'
+  };
+
+  function getTahsinGradeTier(score, isV1Scale) {
+    if (isV1Scale) {
+      if (score >= 4.5) return 'A';
+      if (score >= 3.5) return 'B';
+      if (score >= 2.5) return 'C';
+      if (score >= 1.5) return 'D';
+      return 'E';
+    }
+    if (score >= 90) return 'A';
+    if (score >= 80) return 'B';
+    if (score >= 70) return 'C';
+    if (score >= 60) return 'D';
+    return 'E';
+  }
 
   onMount(loadData);
 
@@ -35,7 +68,7 @@
     loading = true;
     error = '';
     try {
-      const params = new URLSearchParams({
+      const params = new SvelteURLSearchParams({
         mata_pelajaran: 'Tahsin',
         jenis_penilaian: 'semester'
       });
@@ -44,21 +77,22 @@
       if (paramTaId) params.append('tahun_ajaran_id', paramTaId);
       if (paramSemId) params.append('semester_id', paramSemId);
 
-      // 1. Ambil data rapor tahsin masal (V2 or V1)
-      let res = await fetch(`${apiUrl}/api/guru/kelas/${kelasId}/tahsin-v2-masal?${params.toString()}`, {
-        credentials: 'include'
+      // 1. Ambil data rapor tahsin masal (prioritaskan versi aktif sekolah, fallback berbasis keterisian data)
+      const preferV2 = resolveTahsinV2Preference({ sekolahId, state: guruState });
+      const result = await fetchTahsinWithVersionFallback({
+        apiUrl,
+        pathV1: `/api/guru/kelas/${kelasId}/tahsin-masal`,
+        pathV2: `/api/guru/kelas/${kelasId}/tahsin-v2-masal`,
+        queryString: params.toString(),
+        preferV2,
+        hasDataFn: hasTahsinMasalData
       });
-      if (!res.ok) {
-        res = await fetch(`${apiUrl}/api/guru/kelas/${kelasId}/tahsin-masal?${params.toString()}`, {
-          credentials: 'include'
-        });
-      }
 
-      if (!res.ok) throw new Error('Gagal memuat data ujian tahsin siswa');
-      const rawData = await res.json();
+      if (!result.ok) throw new Error('Gagal memuat data ujian tahsin siswa');
+      const rawData = result.data;
 
       // 2. Ambil catatan rapor yang sudah ada
-      const paramsCatatan = new URLSearchParams({
+      const paramsCatatan = new SvelteURLSearchParams({
         jenis_rapor: 'tahsin',
         sekolah_id: sekolahId
       });
@@ -82,11 +116,19 @@
       }
 
       // 3. Process siswa
+      const isKnownV1 = result.version === 'v1';
+      const isKnownV2 = preferV2 === true && result.version === 'v2';
+
       siswaData = (rawData || [])
         .map((item) => {
           const s = item.siswa || {};
           const header = item.nilai;
-          const hasNilai = !!(header && header.jilid && item.details && item.details.length > 0);
+          const hasNilai = !!(
+            header &&
+            header.jilid &&
+            item.details &&
+            item.details.some((d) => d?.nilai !== null && d?.nilai !== undefined)
+          );
           const jilid = header?.jilid || 1;
 
           // Hitung rata-rata
@@ -104,29 +146,21 @@
             return sum + (v !== undefined && v !== null ? Number(v) : 0);
           }, 0);
 
-          let avg = 0;
-          if (totalInd > 0) {
-            avg = Number((totalPoin / totalInd).toFixed(2));
-          } else {
-            avg = header?.nilai_akhir || 0;
-          }
+          const avg =
+            totalInd > 0
+              ? Number((totalPoin / totalInd).toFixed(2))
+              : header?.nilai_akhir || 0;
 
-          let predikat = '-';
-          if (hasNilai && avg > 0) {
-            if (avg <= 5) {
-              if (avg >= 4.5) predikat = 'A (Sangat Baik)';
-              else if (avg >= 3.5) predikat = 'B (Baik)';
-              else if (avg >= 2.5) predikat = 'C (Cukup)';
-              else if (avg >= 1.5) predikat = 'D (Kurang)';
-              else predikat = 'E (Perlu Bimbingan)';
-            } else {
-              if (avg >= 90) predikat = 'A (Sangat Baik)';
-              else if (avg >= 80) predikat = 'B (Baik)';
-              else if (avg >= 70) predikat = 'C (Cukup)';
-              else if (avg >= 60) predikat = 'D (Kurang)';
-              else predikat = 'E (Perlu Bimbingan)';
-            }
-          }
+          const sekolahVersionPref = resolveTahsinV2Preference({ sekolah: item?.sekolah });
+          const isV1Scale =
+            isKnownV1 || sekolahVersionPref === false
+              ? true
+              : isKnownV2 || sekolahVersionPref === true
+                ? false
+                : avg <= 5;
+
+          const tier = hasNilai && avg > 0 ? getTahsinGradeTier(avg, isV1Scale) : null;
+          const predikat = tier ? TAHSIN_TIER_LABELS[tier] : '-';
 
           return {
             siswa_id: s.id,
@@ -135,6 +169,7 @@
             jilid,
             hasNilai,
             rata_rata: avg,
+            isV1Scale,
             predikat,
             catatan: catMap[s.id] || item.catatan || header?.catatan || ''
           };
@@ -147,51 +182,48 @@
     }
   }
 
-  function generateAutoCatatan() {
-    let count = 0;
-    siswaData = siswaData.map((s) => {
-      if (!s.hasNilai) return s;
-      let text = '';
-      const jilidStr = `Iqro Jilid ${s.jilid}`;
-      const score = s.rata_rata;
+  async function kosongkanSemuaCatatan() {
+    if (!hasAnyCatatan) return;
 
-      const isV1 = score <= 5;
-      const isA = isV1 ? score >= 4.5 : score >= 90;
-      const isB = isV1 ? score >= 3.5 : score >= 80;
-      const isC = isV1 ? score >= 2.5 : score >= 70;
-      const isD = isV1 ? score >= 1.5 : score >= 60;
-
-      if (isA) {
-        text = `Alhamdulillah, ananda telah menyelesaikan ujian ${jilidStr} dengan sangat baik, lancar, dan makhraj yang tepat. Siap melanjutkan ke jilid berikutnya.`;
-      } else if (isB) {
-        text = `Alhamdulillah, ananda telah menyelesaikan ujian ${jilidStr} dengan baik. Terus pertahankan dan rajin berlatih agar semakin fasih.`;
-      } else if (isC) {
-        text = `Ananda telah menyelesaikan ujian ${jilidStr} dengan cukup baik. Perlu memperbanyak latihan mandiri terutama pada panjang-pendek bacaan.`;
-      } else if (isD) {
-        text = `Ananda telah mengikuti ujian ${jilidStr}. Masih memerlukan bimbingan rutin guru dalam pengucapan makhraj dan kaidah tajwid.`;
-      } else {
-        text = `Ananda masih membutuhkan pendampingan dan bimbingan intensif pada materi ${jilidStr} sebelum melanjutkan ke tingkat berikutnya.`;
-      }
-
-      count++;
-      return {
-        ...s,
-        catatan: text
-      };
+    const ok = await modalStore.show({
+      title: 'Kosongkan Semua Catatan?',
+      message:
+        'Semua catatan evaluasi Tahsin pada halaman ini akan dikosongkan. Klik Simpan Semua untuk menerapkan perubahan ke rapor.',
+      confirmText: 'Ya, Kosongkan',
+      cancelText: 'Batal',
+      variant: 'warning'
     });
+    if (!ok) return;
 
-    toastStore.show(
-      `Berhasil men-generate template catatan otomatis untuk ${count} siswa yang telah dinilai.`,
-      'success'
-    );
+    siswaData = siswaData.map((s) => ({
+      ...s,
+      catatan: ''
+    }));
+
+    hasUnsavedChanges = true;
+    toastStore.show('Semua catatan dikosongkan. Klik Simpan Semua untuk menyimpan ke rapor.', 'info');
+  }
+
+  async function handleBack() {
+    if (hasUnsavedChanges) {
+      const ok = await modalStore.show({
+        title: 'Perubahan Belum Disimpan',
+        message: 'Perubahan catatan pada halaman ini belum disimpan. Kembali tanpa menyimpan?',
+        confirmText: 'Ya, Keluar',
+        cancelText: 'Batal',
+        variant: 'warning'
+      });
+      if (!ok) return;
+    }
+    goto('/guru/rapor/tahsin');
   }
 
   async function simpanSemua() {
     saving = true;
     try {
       const payload = {
-        tahun_ajaran_id: parseInt(paramTaId) || 0,
-        semester_id: parseInt(paramSemId) || 0,
+        tahun_ajaran_id: parseInt(paramTaId) || Number(guruState.activeTahunId) || 0,
+        semester_id: parseInt(paramSemId) || Number(guruState.activeSemesterId) || 0,
         sekolah_id: Number(sekolahId),
         jenis_rapor: 'tahsin',
         data: siswaData.map((s) => ({
@@ -212,10 +244,11 @@
         throw new Error(body.message || 'Gagal menyimpan catatan masal');
       }
 
+      hasUnsavedChanges = false;
       toastStore.show('Catatan rapor ujian tahsin berhasil disimpan', 'success');
       setTimeout(() => {
         goto('/guru/rapor/tahsin');
-      }, 1000);
+      }, 800);
     } catch (err) {
       toastStore.show(err.message, 'error');
     } finally {
@@ -230,7 +263,7 @@
 
 <div class="page-container">
   <div class="page-header">
-    <button class="btn-back" onclick={() => goto('/guru/rapor/tahsin')}>
+    <button type="button" class="btn-back" onclick={handleBack}>
       <Icon name="chevronLeft" size={16} /> Kembali
     </button>
     <div>
@@ -244,6 +277,13 @@
     <div class="alert-error">{error}</div>
   {/if}
 
+  <div class="info-banner">
+    <Icon name="info" size={16} />
+    <span>
+      Catatan otomatis Tahsin sementara dinonaktifkan karena indikator tiap jilid berbeda. Biarkan kosong (tampil <code>-</code> di rapor) atau isi manual jika diperlukan.
+    </span>
+  </div>
+
   <div class="top-bar">
     <div class="search-bar">
       <Icon name="search" size={16} class="search-icon" />
@@ -253,6 +293,11 @@
         placeholder="Cari nama siswa..."
         class="search-input"
       />
+      {#if searchQuery}
+        <button type="button" class="btn-clear-search" aria-label="Hapus pencarian" onclick={() => (searchQuery = '')}>
+          ×
+        </button>
+      {/if}
     </div>
 
     <div class="action-buttons">
@@ -261,11 +306,16 @@
         <span>Hanya yang sudah dinilai</span>
       </label>
 
-      <button class="btn-auto" onclick={generateAutoCatatan} type="button">
-        <Icon name="sparkles" size={16} /> Generate Catatan Otomatis
+      <button
+        class="btn-clear-notes"
+        onclick={kosongkanSemuaCatatan}
+        disabled={loading || saving || !hasAnyCatatan}
+        type="button"
+      >
+        <Icon name="trash" size={16} /> Kosongkan Catatan
       </button>
 
-      <button class="btn-save" onclick={simpanSemua} disabled={saving} type="button">
+      <button class="btn-save" onclick={simpanSemua} disabled={saving || loading || siswaData.length === 0} type="button">
         <Icon name="check" size={16} />
         {saving ? 'Menyimpan...' : 'Simpan Semua'}
       </button>
@@ -278,6 +328,14 @@
     <div class="empty-state">
       <Icon name="users" size={48} />
       <h3>Tidak ada siswa di rombel ini</h3>
+    </div>
+  {:else if filteredSiswa.length === 0}
+    <div class="empty-state">
+      <Icon name="search" size={40} />
+      <h3>Tidak ada siswa yang sesuai dengan filter</h3>
+      <button type="button" class="btn-reset-filter" onclick={() => { searchQuery = ''; filterOnlyScored = false; }}>
+        Reset Filter
+      </button>
     </div>
   {:else}
     <div class="table-container">
@@ -295,35 +353,36 @@
         <tbody>
           {#each filteredSiswa as item, idx (item.siswa_id)}
             <tr class:row-unscored={!item.hasNilai}>
-              <td class="text-center text-gray-500 font-semibold">{idx + 1}</td>
-              <td>
+              <td class="text-center text-gray-500 font-semibold" data-label="No">{idx + 1}</td>
+              <td data-label="Siswa">
                 <div class="student-name">{item.nama}</div>
                 <div class="student-nisn">NISN: {item.nisn || '-'}</div>
               </td>
-              <td class="text-center">
+              <td class="text-center" data-label="Iqro">
                 {#if item.hasNilai}
                   <span class="badge-jilid">Jilid {item.jilid}</span>
                 {:else}
                   <span class="badge-empty">Belum Dinilai</span>
                 {/if}
               </td>
-              <td class="text-center">
+              <td class="text-center" data-label="Nilai">
                 {#if item.hasNilai}
                   <span class="score-text">{item.rata_rata}</span>
                 {:else}
                   <span class="text-gray-400">-</span>
                 {/if}
               </td>
-              <td class="text-center">
+              <td class="text-center" data-label="Predikat">
                 {#if item.hasNilai}
                   <span class="predikat-badge">{item.predikat}</span>
                 {:else}
                   <span class="text-gray-400">-</span>
                 {/if}
               </td>
-              <td>
+              <td data-label="Catatan">
                 <textarea
                   bind:value={item.catatan}
+                  oninput={() => (hasUnsavedChanges = true)}
                   placeholder={item.hasNilai
                     ? 'Tulis evaluasi kemajuan bacaan Iqro siswa...'
                     : 'Siswa belum memiliki nilai ujian tahsin'}
@@ -405,6 +464,26 @@
     margin-bottom: 1rem;
   }
 
+  .info-banner {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    color: #1e40af;
+    padding: 0.7rem 1rem;
+    border-radius: 8px;
+    font-size: 0.85rem;
+    margin-bottom: 1rem;
+  }
+
+  .info-banner code {
+    background: rgba(255, 255, 255, 0.8);
+    padding: 0.05rem 0.35rem;
+    border-radius: 4px;
+    font-weight: 700;
+  }
+
   .top-bar {
     display: flex;
     justify-content: space-between;
@@ -429,11 +508,32 @@
 
   .search-input {
     width: 100%;
-    padding: 0.5rem 0.75rem 0.5rem 2.25rem;
+    padding: 0.5rem 2rem 0.5rem 2.25rem;
     border: 1px solid #cbd5e1;
     border-radius: 8px;
     font-size: 0.875rem;
     outline: none;
+  }
+
+  .btn-clear-search {
+    position: absolute;
+    right: 0.55rem;
+    background: #e2e8f0;
+    color: #475569;
+    border: none;
+    border-radius: 50%;
+    width: 20px;
+    height: 20px;
+    font-size: 0.85rem;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .btn-clear-search:hover {
+    background: #cbd5e1;
   }
 
   .search-input:focus {
@@ -457,13 +557,13 @@
     cursor: pointer;
   }
 
-  .btn-auto {
+  .btn-clear-notes {
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
-    background: #f8fafc;
-    color: #4f46e5;
-    border: 1px solid #c7d2fe;
+    background: #fff;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
     border-radius: 8px;
     padding: 0.55rem 1rem;
     font-size: 0.85rem;
@@ -472,9 +572,9 @@
     transition: all 0.15s;
   }
 
-  .btn-auto:hover {
-    background: #eef2ff;
-    border-color: #818cf8;
+  .btn-clear-notes:hover:not(:disabled) {
+    background: #fef2f2;
+    border-color: #f87171;
   }
 
   .btn-save {
@@ -497,6 +597,7 @@
     background: #096330;
   }
 
+  .btn-clear-notes:disabled,
   .btn-save:disabled {
     opacity: 0.6;
     cursor: not-allowed;
@@ -506,7 +607,7 @@
     background: white;
     border: 1px solid #e2e8f0;
     border-radius: 12px;
-    overflow: hidden;
+    overflow-x: auto;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
   }
 
@@ -598,11 +699,118 @@
 
   .loading-box,
   .empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.75rem;
     text-align: center;
     padding: 3rem 1rem;
     color: #64748b;
     background: white;
     border-radius: 12px;
     border: 1px dashed #cbd5e1;
+  }
+
+  .btn-reset-filter {
+    background: #0b7c3d;
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    padding: 0.55rem 1.1rem;
+    font-weight: 700;
+    font-size: 0.875rem;
+    cursor: pointer;
+    font-family: inherit;
+  }
+
+  .alert-error {
+    margin-bottom: 1rem;
+    padding: 0.75rem 1rem;
+    border-radius: 8px;
+    font-size: 0.875rem;
+    font-weight: 700;
+    background: #fef2f2;
+    color: #dc2626;
+    border: 1px solid #fecaca;
+  }
+
+  @media (max-width: 768px) {
+    .page-container {
+      padding: 0.75rem;
+    }
+
+    .page-header {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+
+    .top-bar,
+    .action-buttons {
+      flex-direction: column;
+      align-items: stretch;
+      width: 100%;
+    }
+
+    .search-bar,
+    .btn-clear-notes,
+    .btn-save {
+      width: 100%;
+      justify-content: center;
+    }
+
+    .table-container {
+      background: transparent;
+      border: none;
+      box-shadow: none;
+      overflow: visible;
+    }
+
+    .data-table thead {
+      display: none;
+    }
+
+    .data-table,
+    .data-table tbody,
+    .data-table tr,
+    .data-table td {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+    }
+
+    .data-table tr {
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 12px;
+      margin-bottom: 1rem;
+      overflow: hidden;
+      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.04);
+    }
+
+    .data-table td {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      text-align: left !important;
+      padding: 0.75rem 1rem;
+      border-bottom: 1px solid #f1f5f9;
+    }
+
+    .data-table td::before {
+      content: attr(data-label);
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: #64748b;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+
+    .data-table td:last-child {
+      flex-direction: column;
+      align-items: stretch;
+      border-bottom: none;
+      background: #f8fafc;
+    }
   }
 </style>

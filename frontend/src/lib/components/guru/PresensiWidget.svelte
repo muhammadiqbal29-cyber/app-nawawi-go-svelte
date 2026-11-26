@@ -1,7 +1,7 @@
 <script>
-  import { onMount } from 'svelte';
-  import { guruState } from '$lib/guruState.svelte.js';
+  import { onMount, onDestroy } from 'svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import { modalStore } from '$lib/modal.svelte.js';
   
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -9,14 +9,16 @@
   let actionLoading = $state(false);
   let errorMsg = $state('');
   let successMsg = $state('');
+  let showCoords = $state(false);
 
   // Status Hari Ini
   let todayRecord = $state(null);
   let hasCheckedIn = $derived(todayRecord && todayRecord.waktu_masuk);
   let hasCheckedOut = $derived(todayRecord && todayRecord.waktu_pulang);
 
-  let currentJam = $state('00:00:00');
+  let currentJam = $state('--:--:--');
   let currentTanggal = $state('');
+  let clockInterval = null;
 
   // Lokasi Presensi (Konfigurasi)
   let allowedLocations = $state([]);
@@ -27,12 +29,22 @@
     await fetchKonfigurasi();
   });
 
+  onDestroy(() => {
+    if (clockInterval) {
+      clearInterval(clockInterval);
+      clockInterval = null;
+    }
+  });
+
+  function updateClock() {
+    const now = new Date();
+    currentJam = now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    currentTanggal = now.toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  }
+
   function startClock() {
-    setInterval(() => {
-      const now = new Date();
-      currentJam = now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-      currentTanggal = now.toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-    }, 1000);
+    updateClock();
+    clockInterval = setInterval(updateClock, 1000);
   }
 
   async function fetchWithAuth(url, options = {}) {
@@ -100,6 +112,17 @@
   }
 
   async function handleAbsen(type) {
+    if (type === 'pulang') {
+      const confirmed = await modalStore.show({
+        title: 'Konfirmasi Absen Pulang',
+        message: 'Catat absen pulang sekarang? Setelah absen pulang tercatat, presensi hari ini dianggap selesai.',
+        confirmText: 'Ya, Absen Pulang',
+        cancelText: 'Batal',
+        variant: 'warning'
+      });
+      if (!confirmed) return;
+    }
+
     errorMsg = '';
     successMsg = '';
     actionLoading = true;
@@ -232,6 +255,7 @@
           </div>
         {:else}
           <button 
+            type="button"
             class="btn-absen {hasCheckedIn ? 'btn-pulang' : 'btn-masuk'}" 
             disabled={actionLoading}
             onclick={() => handleAbsen(hasCheckedIn ? 'pulang' : 'masuk')}
@@ -240,7 +264,7 @@
               <Icon name="refreshCw" size={24} class="spin" /> Memproses GPS...
             {:else}
               <Icon name={hasCheckedIn ? 'logOut' : 'logIn'} size={24} />
-              {hasCheckedIn ? 'KLIK UNTUK ABSEN PULANG' : 'KLIK UNTUK ABSEN MASUK'}
+              {hasCheckedIn ? 'Catat Absen Pulang' : 'Catat Absen Masuk'}
             {/if}
           </button>
         {/if}
@@ -250,12 +274,21 @@
 
   {#if allowedLocations.length > 0}
     <div class="location-info">
-      <h3 style="margin-top: 0; display:flex; align-items:center; gap:0.5rem;"><Icon name="mapPin" size={18} /> Lokasi yang Diizinkan</h3>
-      <p style="margin-bottom: 0.25rem;">Anda harus berada dalam radius <strong>{allowedLocations[0].radius_meter} meter</strong> dari pusat sekolah:</p>
-      <ul style="margin: 0; padding-left: 1.5rem; color: #64748b;">
-        <li>Latitude: {allowedLocations[0].latitude}</li>
-        <li>Longitude: {allowedLocations[0].longitude}</li>
-      </ul>
+      <div class="location-head">
+        <div>
+          <h3 style="margin: 0 0 0.25rem; display:flex; align-items:center; gap:0.5rem;"><Icon name="mapPin" size={18} /> Area Presensi Aktif</h3>
+          <p style="margin: 0;">Radius izin: <strong>{allowedLocations[0].radius_meter} meter</strong> dari titik sekolah.</p>
+        </div>
+        <button type="button" class="coord-toggle" onclick={() => (showCoords = !showCoords)}>
+          {showCoords ? 'Sembunyikan Koordinat' : 'Lihat Koordinat'}
+        </button>
+      </div>
+      {#if showCoords}
+        <ul style="margin: 0.75rem 0 0; padding-left: 1.5rem; color: #64748b; font-size: 0.82rem;">
+          <li>Latitude: {allowedLocations[0].latitude}</li>
+          <li>Longitude: {allowedLocations[0].longitude}</li>
+        </ul>
+      {/if}
     </div>
   {/if}
 </div>
@@ -422,14 +455,31 @@
 
   .location-info {
     margin-top: 2rem;
-    padding: 1.5rem;
+    padding: 1.25rem 1.5rem;
     background: var(--color-bg-body, #f8fafc);
     border: 1px solid var(--color-border, #e2e8f0);
     border-radius: 1rem;
     font-size: 0.9rem;
   }
+  .location-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+  .coord-toggle {
+    background: white;
+    border: 1px solid #cbd5e1;
+    color: #475569;
+    padding: 0.35rem 0.7rem;
+    border-radius: 0.5rem;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
 
-  .spin {
+  :global(.spin) {
     animation: spin 1s linear infinite;
   }
   @keyframes spin {

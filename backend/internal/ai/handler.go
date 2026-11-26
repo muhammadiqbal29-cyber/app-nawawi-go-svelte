@@ -4,11 +4,26 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gorilla/mux"
 	"siakad-nawawi-be/internal/response"
 	"siakad-nawawi-be/internal/tahunajaran"
 )
+
+func respondAIError(w http.ResponseWriter, err error) {
+	msg := err.Error()
+	switch {
+	case msg == "Sekolah tidak melanggan paket Diniyah":
+		response.Error(w, http.StatusForbidden, msg, err)
+	case strings.Contains(msg, "Gemini API Error (503)"):
+		response.Error(w, http.StatusServiceUnavailable, "Layanan Google Gemini sedang padat (503). Silakan klik ulang tombol evaluasi beberapa detik lagi.", err)
+	case strings.Contains(msg, "Gemini API Error (429)"):
+		response.Error(w, http.StatusTooManyRequests, "Batas permintaan Google Gemini sementara tercapai (429). Silakan tunggu sebentar lalu coba lagi.", err)
+	default:
+		response.Error(w, http.StatusInternalServerError, msg, err)
+	}
+}
 
 // AnalitikSiswaDiniyahHandler memproses request HTTP untuk mendapatkan AI Analitik Diniyah Siswa
 func AnalitikSiswaDiniyahHandler(w http.ResponseWriter, r *http.Request) {
@@ -33,11 +48,7 @@ func AnalitikSiswaDiniyahHandler(w http.ResponseWriter, r *http.Request) {
 	// Panggil Service Diniyah AI
 	aiHTML, err := GenerateAnalitikSiswaDiniyah(siswaID, sekolahID, taID, semID, forceRefresh)
 	if err != nil {
-		if err.Error() == "Sekolah tidak melanggan paket Diniyah" {
-			response.Error(w, http.StatusForbidden, err.Error(), err)
-			return
-		}
-		response.Error(w, http.StatusInternalServerError, err.Error(), err)
+		respondAIError(w, err)
 		return
 	}
 
@@ -60,6 +71,19 @@ type MesoRequest struct {
 
 // AnalitikKelasDiniyahHandler memproses request HTTP untuk mendapatkan AI Analitik Diniyah tingkat Kelas (Meso)
 func AnalitikKelasDiniyahHandler(w http.ResponseWriter, r *http.Request) {
+	vars := mux.Vars(r)
+	sekolahID, err := strconv.Atoi(vars["sekolah_id"])
+	if err != nil || sekolahID <= 0 {
+		response.Error(w, http.StatusBadRequest, "ID Sekolah tidak valid", err)
+		return
+	}
+
+	taID, semID, err := tahunajaran.ResolveActivePeriod(r)
+	if err != nil {
+		response.Error(w, http.StatusBadRequest, err.Error(), err)
+		return
+	}
+
 	var payload MesoRequest
 	importJson := json.NewDecoder(r.Body)
 	if err := importJson.Decode(&payload); err != nil {
@@ -70,15 +94,16 @@ func AnalitikKelasDiniyahHandler(w http.ResponseWriter, r *http.Request) {
 	forceRefresh := r.URL.Query().Get("force") == "true"
 
 	// Panggil Service Diniyah AI tingkat kelas
-	aiHTML, err := GenerateAnalitikKelasDiniyah(payload, forceRefresh)
+	aiHTML, err := GenerateAnalitikKelasDiniyah(sekolahID, taID, semID, payload, forceRefresh)
 	if err != nil {
-		response.Error(w, http.StatusInternalServerError, err.Error(), err)
+		respondAIError(w, err)
 		return
 	}
 
 	// Return data json
 	response.JSON(w, http.StatusOK, map[string]interface{}{
-		"ai_html":  aiHTML,
+		"sekolah_id": sekolahID,
+		"ai_html":    aiHTML,
 	})
 }
 

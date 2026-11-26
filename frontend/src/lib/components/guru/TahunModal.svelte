@@ -5,6 +5,16 @@
   import { goto } from '$app/navigation';
   import { get } from 'svelte/store';
 
+  function closeModal() {
+    guruState.showTahunModal = false;
+  }
+
+  function handleKeydown(e) {
+    if (e.key === 'Escape' && guruState.showTahunModal) {
+      closeModal();
+    }
+  }
+
   function selectTahunSemester(ta, sem) {
     guruState.activeTahunId = ta.id;
     guruState.activeSemesterId = sem.id;
@@ -28,16 +38,16 @@
   }
 </script>
 
+<svelte:window onkeydown={handleKeydown} />
+
 {#if guruState.showTahunModal}
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="modal-backdrop" onclick={(e) => { if (e.target === e.currentTarget) guruState.showTahunModal = false; }}>
-    <div class="modal-card">
+  <div class="modal-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) closeModal(); }}>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="tahun-modal-title">
       <div class="modal-header">
         <div class="icon-circle">
           <Icon name="calendar" size={24} />
         </div>
-        <h2>Pilih Tahun Ajaran</h2>
+        <h2 id="tahun-modal-title">Pilih Tahun Ajaran</h2>
         <p>Silakan pilih tahun ajaran dan semester yang ingin Anda kelola saat ini.</p>
       </div>
 
@@ -53,20 +63,25 @@
                 <div class="ta-header">
                   <span class="ta-name">{ta.nama_tahun}</span>
                   {#if ta.status === 'Active'}
-                    <span class="badge-active">Aktif</span>
+                    <span class="badge-active">Tahun Aktif</span>
                   {/if}
                 </div>
                 
                 <div class="sem-list">
                   {#each ta.semesters || [] as sem (sem.id)}
+                    {@const isSelected = guruState.activeTahunId === ta.id && guruState.activeSemesterId === sem.id}
                     <button
-                      class="sem-card {guruState.activeTahunId === ta.id && guruState.activeSemesterId === sem.id ? 'active' : ''}"
+                      type="button"
+                      class="sem-card {isSelected ? 'active' : ''}"
                       onclick={() => selectTahunSemester(ta, sem)}
                     >
                       <div class="sem-info">
                         <span class="sem-name">Semester {sem.tipe_semester}</span>
+                        {#if sem.status === 'Active'}
+                          <span class="badge-sem-active">Aktif</span>
+                        {/if}
                       </div>
-                      {#if guruState.activeTahunId === ta.id && guruState.activeSemesterId === sem.id}
+                      {#if isSelected}
                         <div class="check-icon">
                           <Icon name="check" size={16} />
                         </div>
@@ -81,7 +96,7 @@
       </div>
 
       <div class="modal-footer">
-        <button class="btn-tutup" onclick={() => (guruState.showTahunModal = false)}>
+        <button type="button" class="btn-tutup" onclick={closeModal}>
           Batal
         </button>
       </div>
@@ -213,6 +228,20 @@
     border-color: #10b981;
     background: #ecfdf5;
     box-shadow: 0 4px 6px -1px rgba(16, 185, 129, 0.1);
+  }
+  .sem-info {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .badge-sem-active {
+    background-color: #dbeafe;
+    color: #1d4ed8;
+    padding: 0.12rem 0.45rem;
+    border-radius: 999px;
+    font-size: 0.68rem;
+    font-weight: 700;
   }
   .sem-name {
     font-weight: 600;

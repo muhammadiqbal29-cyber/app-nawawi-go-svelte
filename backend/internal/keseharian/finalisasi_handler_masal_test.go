@@ -1,6 +1,7 @@
 package keseharian
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,7 +15,7 @@ func TestGetRaporKeseharianMasalHandler(t *testing.T) {
 	database.SetupTestDB()
 	
 	// Create required models
-	ta := models.TahunAjaran{TahunAwal: 2026, TahunAkhir: 2027, Status: "Active"}
+	ta := models.TahunAjaran{NamaTahun: "2026/2027", TahunAwal: 2026, TahunAkhir: 2027, Status: "Active"}
 	database.DB.Create(&ta)
 	sem := models.Semester{TipeSemester: "Ganjil", StatusAktif: true, TahunAjaranID: ta.ID}
 	database.DB.Create(&sem)
@@ -40,6 +41,31 @@ func TestGetRaporKeseharianMasalHandler(t *testing.T) {
 
 	if rr.Code != http.StatusOK {
 		t.Errorf("status code: mendapat %d, diharapkan %d", rr.Code, http.StatusOK)
+	}
+
+	var results []struct {
+		Kelas       models.Kelas        `json:"kelas"`
+		Riwayat     models.RiwayatKelas `json:"riwayat"`
+		Semester    models.Semester     `json:"semester"`
+		TahunAjaran models.TahunAjaran  `json:"tahun_ajaran"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &results); err != nil {
+		t.Fatalf("gagal decode response masal: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("diharapkan 1 rapor, mendapat %d", len(results))
+	}
+	if results[0].Kelas.NamaKelas != "1A" {
+		t.Errorf("kelas.nama_kelas: mendapat %q, diharapkan '1A'", results[0].Kelas.NamaKelas)
+	}
+	if results[0].Riwayat.Rombel != "A" {
+		t.Errorf("riwayat.rombel: mendapat %q, diharapkan 'A'", results[0].Riwayat.Rombel)
+	}
+	if results[0].Semester.TipeSemester != "Ganjil" {
+		t.Errorf("semester.tipe_semester: mendapat %q, diharapkan 'Ganjil'", results[0].Semester.TipeSemester)
+	}
+	if results[0].TahunAjaran.NamaTahun != "2026/2027" {
+		t.Errorf("tahun_ajaran.nama_tahun: mendapat %q, diharapkan '2026/2027'", results[0].TahunAjaran.NamaTahun)
 	}
 }
 

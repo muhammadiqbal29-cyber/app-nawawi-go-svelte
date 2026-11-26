@@ -127,7 +127,7 @@ func GetNilaiTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			response.JSON(w, http.StatusOK, map[string]interface{}{
+			resp := map[string]interface{}{
 				"nilai":           nil,
 				"details":         []models.NilaiTasmiDetail{},
 				"siswa_id":        scope.SiswaID,
@@ -137,14 +137,16 @@ func GetNilaiTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 				"jenis_penilaian": scope.JenisPenilaian,
 				"mata_pelajaran":  scope.MataPelajaran,
 				"tahap":           scope.Tahap,
-			})
+			}
+			applyRaporStudentContext(resp, scope.SiswaID, scope.TahunAjaranID, scope.SemesterID)
+			response.JSON(w, http.StatusOK, resp)
 			return
 		}
 		response.Error(w, http.StatusInternalServerError, "Gagal mengambil nilai tasmi", err)
 		return
 	}
 
-	response.JSON(w, http.StatusOK, map[string]interface{}{
+	resp := map[string]interface{}{
 		"nilai":           header,
 		"details":         header.Details,
 		"siswa_id":        scope.SiswaID,
@@ -154,7 +156,9 @@ func GetNilaiTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		"jenis_penilaian": scope.JenisPenilaian,
 		"mata_pelajaran":  scope.MataPelajaran,
 		"tahap":           scope.Tahap,
-	})
+	}
+	applyRaporStudentContext(resp, scope.SiswaID, scope.TahunAjaranID, scope.SemesterID)
+	response.JSON(w, http.StatusOK, resp)
 }
 
 func AutosaveNilaiTasmiDetailHandler(w http.ResponseWriter, r *http.Request) {
@@ -422,7 +426,7 @@ func recalculateAndSaveNilaiTasmiHeader(tx *gorm.DB, header *models.NilaiTasmi) 
 		}).Error
 }
 
-// GetRiwayatTasmiBySiswaHandler retrieves the entire tasmi history of a student regardless of active semester
+// GetRiwayatTasmiBySiswaHandler retrieves the tasmi history of a student (optionally filtered by active period)
 func GetRiwayatTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 	siswaID, err := siswaIDFromRequest(r)
 	if err != nil {
@@ -439,13 +443,29 @@ func GetRiwayatTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var headers []models.NilaiTasmi
-	err = database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
+	jenisPenilaian := strings.TrimSpace(r.URL.Query().Get("jenis_penilaian"))
+	if jenisPenilaian == "" {
+		jenisPenilaian = "semester"
+	} else {
+		jenisPenilaian = normalizeJenisPenilaian(jenisPenilaian)
+	}
+
+	query := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
 		return db.Order("urutan ASC, id ASC")
 	}).Where(
 		"siswa_id = ? AND sekolah_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
-		siswaID, sekolahID, "semester", "Ujian Tasmi",
-	).Order("tahun_ajaran_id DESC, semester_id DESC, tahap DESC").Find(&headers).Error
+		siswaID, sekolahID, jenisPenilaian, "Ujian Tasmi",
+	)
+
+	if taID, _ := strconv.Atoi(r.URL.Query().Get("tahun_ajaran_id")); taID > 0 {
+		query = query.Where("tahun_ajaran_id = ?", taID)
+	}
+	if semID, _ := strconv.Atoi(r.URL.Query().Get("semester_id")); semID > 0 {
+		query = query.Where("semester_id = ?", semID)
+	}
+
+	var headers []models.NilaiTasmi
+	err = query.Order("tahun_ajaran_id DESC, semester_id DESC, tahap DESC").Find(&headers).Error
 
 	if err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal mengambil riwayat tasmi", err)
@@ -456,7 +476,7 @@ func GetRiwayatTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// GetRiwayatTasmiV2BySiswaHandler retrieves the entire tasmi V2 history of a student regardless of active semester
+// GetRiwayatTasmiV2BySiswaHandler retrieves the tasmi V2 history of a student (optionally filtered by active period)
 func GetRiwayatTasmiV2BySiswaHandler(w http.ResponseWriter, r *http.Request) {
 	siswaID, err := siswaIDFromRequest(r)
 	if err != nil {
@@ -473,13 +493,29 @@ func GetRiwayatTasmiV2BySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var headers []models.NilaiTasmiV2
-	err = database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
+	jenisPenilaian := strings.TrimSpace(r.URL.Query().Get("jenis_penilaian"))
+	if jenisPenilaian == "" {
+		jenisPenilaian = "semester"
+	} else {
+		jenisPenilaian = normalizeJenisPenilaian(jenisPenilaian)
+	}
+
+	query := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
 		return db.Order("urutan ASC, id ASC")
 	}).Where(
 		"siswa_id = ? AND sekolah_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
-		siswaID, sekolahID, "semester", "Ujian Tasmi",
-	).Order("tahun_ajaran_id DESC, semester_id DESC, tahap DESC").Find(&headers).Error
+		siswaID, sekolahID, jenisPenilaian, "Ujian Tasmi",
+	)
+
+	if taID, _ := strconv.Atoi(r.URL.Query().Get("tahun_ajaran_id")); taID > 0 {
+		query = query.Where("tahun_ajaran_id = ?", taID)
+	}
+	if semID, _ := strconv.Atoi(r.URL.Query().Get("semester_id")); semID > 0 {
+		query = query.Where("semester_id = ?", semID)
+	}
+
+	var headers []models.NilaiTasmiV2
+	err = query.Order("tahun_ajaran_id DESC, semester_id DESC, tahap DESC").Find(&headers).Error
 
 	if err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal mengambil riwayat tasmi", err)

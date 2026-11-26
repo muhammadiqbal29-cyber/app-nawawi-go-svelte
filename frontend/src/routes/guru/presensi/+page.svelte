@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
-  import { auth } from '$lib/auth.svelte.js';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import { toastStore } from '$lib/toast.svelte.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -9,6 +9,7 @@
   let loadingRiwayat = $state(true);
   let loadingIzin = $state(true);
   let errorMsg = $state('');
+  let modalError = $state('');
 
   let riwayatList = $state([]);
   let izinList = $state([]);
@@ -57,15 +58,27 @@
     fetchIzin();
   });
 
+  function openIzinModal() {
+    modalError = '';
+    showIzinModal = true;
+  }
+
+  function handleWindowKeydown(e) {
+    if (e.key === 'Escape' && showIzinModal && !isSubmitting) {
+      showIzinModal = false;
+    }
+  }
+
   async function submitIzin(e) {
     e.preventDefault();
-    if (!formTanggalMulai || !formTanggalSelesai || !formJenis || !formAlasan) {
-      alert("Mohon lengkapi semua field yang diwajibkan.");
+    modalError = '';
+    if (!formTanggalMulai || !formTanggalSelesai || !formJenis || !formAlasan.trim()) {
+      modalError = 'Mohon lengkapi semua field yang diwajibkan.';
       return;
     }
 
     if (new Date(formTanggalSelesai) < new Date(formTanggalMulai)) {
-      alert("Tanggal selesai tidak boleh sebelum tanggal mulai.");
+      modalError = 'Tanggal selesai tidak boleh sebelum tanggal mulai.';
       return;
     }
 
@@ -81,12 +94,12 @@
           tanggal_mulai: formTanggalMulai,
           tanggal_selesai: formTanggalSelesai,
           jenis: formJenis,
-          alasan: formAlasan
+          alasan: formAlasan.trim()
         })
       });
 
       if (!res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         throw new Error(data.message || 'Gagal mengajukan izin');
       }
 
@@ -96,11 +109,11 @@
       formJenis = 'Izin';
       formAlasan = '';
       
-      alert("Pengajuan izin berhasil dibuat. Menunggu persetujuan admin.");
+      toastStore.show('Pengajuan izin berhasil dibuat. Menunggu persetujuan admin.', 'success');
       fetchIzin();
 
     } catch (e) {
-      alert(e.message);
+      modalError = e.message || 'Gagal mengirim pengajuan izin.';
     } finally {
       isSubmitting = false;
     }
@@ -121,17 +134,19 @@
   }
 </script>
 
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <div class="page-container">
   <div class="header">
     <h1 class="page-title">Presensi & Kehadiran</h1>
     <p class="page-subtitle">Pantau riwayat kehadiran Anda atau ajukan permohonan izin/sakit.</p>
   </div>
 
-  <div class="tabs">
-    <button class="tab {activeTab === 'riwayat' ? 'active' : ''}" onclick={() => activeTab = 'riwayat'}>
+  <div class="tabs" role="tablist" aria-label="Menu presensi guru">
+    <button type="button" role="tab" aria-selected={activeTab === 'riwayat'} class="tab {activeTab === 'riwayat' ? 'active' : ''}" onclick={() => activeTab = 'riwayat'}>
       <Icon name="clock" size={18} /> Riwayat Kehadiran
     </button>
-    <button class="tab {activeTab === 'izin' ? 'active' : ''}" onclick={() => activeTab = 'izin'}>
+    <button type="button" role="tab" aria-selected={activeTab === 'izin'} class="tab {activeTab === 'izin' ? 'active' : ''}" onclick={() => activeTab = 'izin'}>
       <Icon name="fileText" size={18} /> Pengajuan Izin
     </button>
   </div>
@@ -187,7 +202,7 @@
       <div class="tab-content">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 1rem;">
           <h3 style="margin: 0;">Daftar Pengajuan Saya</h3>
-          <button class="btn btn-primary" onclick={() => showIzinModal = true}>
+          <button type="button" class="btn btn-primary" onclick={openIzinModal}>
             <Icon name="plus" size={16} /> Ajukan Izin Baru
           </button>
         </div>
@@ -242,14 +257,18 @@
 </div>
 
 {#if showIzinModal}
-  <div class="modal-backdrop">
-    <div class="modal card">
+  <div class="modal-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !isSubmitting) showIzinModal = false; }}>
+    <div class="modal card" role="dialog" aria-modal="true" aria-labelledby="modal-izin-title">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem;">
-        <h3 style="margin: 0;">Ajukan Permohonan</h3>
-        <button class="btn-icon" onclick={() => showIzinModal = false} style="border:none; background:none; cursor:pointer;">
+        <h3 id="modal-izin-title" style="margin: 0;">Ajukan Permohonan</h3>
+        <button type="button" class="btn-icon" aria-label="Tutup modal" onclick={() => showIzinModal = false} style="border:none; background:none; cursor:pointer;" disabled={isSubmitting}>
           <Icon name="x" size={20} />
         </button>
       </div>
+
+      {#if modalError}
+        <div class="alert alert-error" style="margin-bottom: 1rem;">{modalError}</div>
+      {/if}
 
       <form onsubmit={submitIzin}>
         <div class="form-row">
@@ -296,7 +315,9 @@
   .page-title { font-size: 1.5rem; font-weight: 700; margin: 0 0 0.25rem 0; color: #1e293b; }
   .page-subtitle { color: #64748b; margin: 0; }
 
-  .tabs { display: flex; gap: 1rem; border-bottom: 2px solid #e2e8f0; margin-bottom: 0.5rem; }
+  .alert { padding: 0.75rem 1rem; border-radius: 8px; font-size: 0.9rem; font-weight: 500; }
+  .alert-error { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
+  .tabs { display: flex; gap: 0.5rem; border-bottom: 2px solid #e2e8f0; margin-bottom: 0.5rem; overflow-x: auto; }
   .tab { 
     background: none; border: none; padding: 0.75rem 1.5rem; font-size: 1rem; font-weight: 600;
     color: #64748b; cursor: pointer; display: flex; align-items: center; gap: 0.5rem;
@@ -326,16 +347,16 @@
   .form-row { display: flex; gap: 1rem; }
   .form-group { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1rem;}
   .form-group label { font-size: 0.875rem; font-weight: 500; color: #64748b; }
-  .form-input { padding: 0.75rem 1rem; border: 1px solid #e2e8f0; border-radius: 8px; font-family: inherit; font-size:0.95rem;}
+  .form-input { padding: 0.75rem 1rem; border: 1px solid #e2e8f0; border-radius: 8px; font-family: inherit; font-size:0.95rem; width: 100%; box-sizing: border-box; }
 
   .modal-backdrop { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; z-index: 1000; padding: 1rem; }
   .modal { width: 100%; max-width: 500px; background: white; max-height: 90vh; overflow-y: auto;}
   
   .empty-state { text-align: center; padding: 3rem 1rem; color: #64748b; }
-  .empty-icon { color: #cbd5e1; margin-bottom: 1rem; }
+  :global(.empty-icon) { color: #cbd5e1; margin-bottom: 1rem; }
   .loading-state { text-align: center; padding: 2rem; color: #64748b; }
   
-  .spin { animation: spin 1s linear infinite; }
+  :global(.spin) { animation: spin 1s linear infinite; }
   @keyframes spin { 100% { transform: rotate(360deg); } }
 
   @media (max-width: 640px) {

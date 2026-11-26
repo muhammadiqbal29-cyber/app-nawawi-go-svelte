@@ -68,7 +68,7 @@
 
   $effect(() => {
     if (typeof window !== 'undefined' && allRows.length > 0) {
-      const cacheKey = `siakad_offline_nilai_tahfiz_v1_rows_${siswaId}_${jenisPenilaian}`;
+      const cacheKey = `siakad_offline_nilai_tahfiz_v1_rows_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
       localStorage.setItem(
         cacheKey,
         JSON.stringify({
@@ -134,7 +134,7 @@
 
     // 0. OFFLINE-FIRST UX (Stale-While-Revalidate)
     if (typeof window !== 'undefined') {
-      const cachedRows = localStorage.getItem(`siakad_offline_nilai_tahfiz_v1_rows_${siswaId}_${jenisPenilaian}`);
+      const cachedRows = localStorage.getItem(`siakad_offline_nilai_tahfiz_v1_rows_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`);
       if (cachedRows) {
         try {
           const data = JSON.parse(cachedRows);
@@ -253,13 +253,13 @@
       const body = await res.json();
 
       if (typeof window !== 'undefined') {
-        localStorage.setItem(`siakad_offline_nilai_tahfiz_${siswaId}_${jenisPenilaian}`, JSON.stringify(body));
+        localStorage.setItem(`siakad_offline_nilai_tahfiz_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`, JSON.stringify(body));
       }
 
       applyNilaiTahfiz(body);
     } catch (err) {
       if (typeof window !== 'undefined') {
-        const cachedRows = localStorage.getItem(`siakad_offline_nilai_tahfiz_v1_rows_${siswaId}_${jenisPenilaian}`);
+        const cachedRows = localStorage.getItem(`siakad_offline_nilai_tahfiz_v1_rows_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`);
         if (cachedRows) {
           try {
             const data = JSON.parse(cachedRows);
@@ -275,7 +275,7 @@
           } catch (e) {}
         }
 
-        const cached = localStorage.getItem(`siakad_offline_nilai_tahfiz_${siswaId}_${jenisPenilaian}`);
+        const cached = localStorage.getItem(`siakad_offline_nilai_tahfiz_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`);
         if (cached) {
           try {
             const body = JSON.parse(cached);
@@ -738,7 +738,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each displayedRowsWithIndex as { row, originalIndex: index } (row.namaMateri)}
+          {#each displayedRowsWithIndex as { row, originalIndex: index }, visualIdx (row.namaMateri)}
             <tr>
               <td class="locked text-center">{index + 1}</td>
               <td class="locked">{row.namaMateri}</td>
@@ -748,10 +748,10 @@
                   type="number"
                   min="0"
                   max="5"
-                  data-cell={`${index}-0`}
+                  data-cell={`${visualIdx}-0`}
                   bind:value={row.hafalan}
                   oninput={(e) => handleScoreInput(e, index, 'hafalan')}
-                  onkeydown={(event) => moveCell(event, index, 0)}
+                  onkeydown={(event) => moveCell(event, visualIdx, 0)}
                 />
               </td>
               <td>
@@ -759,10 +759,10 @@
                   type="number"
                   min="0"
                   max="5"
-                  data-cell={`${index}-1`}
+                  data-cell={`${visualIdx}-1`}
                   bind:value={row.kelancaran}
                   oninput={(e) => handleScoreInput(e, index, 'kelancaran')}
-                  onkeydown={(event) => moveCell(event, index, 1)}
+                  onkeydown={(event) => moveCell(event, visualIdx, 1)}
                 />
               </td>
               <td>
@@ -770,10 +770,10 @@
                   type="number"
                   min="0"
                   max="5"
-                  data-cell={`${index}-2`}
+                  data-cell={`${visualIdx}-2`}
                   bind:value={row.mad}
                   oninput={(e) => handleScoreInput(e, index, 'mad')}
-                  onkeydown={(event) => moveCell(event, index, 2)}
+                  onkeydown={(event) => moveCell(event, visualIdx, 2)}
                 />
               </td>
               <td>
@@ -781,10 +781,10 @@
                   type="number"
                   min="0"
                   max="5"
-                  data-cell={`${index}-3`}
+                  data-cell={`${visualIdx}-3`}
                   bind:value={row.tajwid}
                   oninput={(e) => handleScoreInput(e, index, 'tajwid')}
-                  onkeydown={(event) => moveCell(event, index, 3)}
+                  onkeydown={(event) => moveCell(event, visualIdx, 3)}
                 />
               </td>
               <td>
@@ -792,10 +792,10 @@
                   type="number"
                   min="0"
                   max="5"
-                  data-cell={`${index}-4`}
+                  data-cell={`${visualIdx}-4`}
                   bind:value={row.makharijulHuruf}
                   oninput={(e) => handleScoreInput(e, index, 'makharijulHuruf')}
-                  onkeydown={(event) => moveCell(event, index, 4)}
+                  onkeydown={(event) => moveCell(event, visualIdx, 4)}
                 />
               </td>
               <td class="locked total-cell text-center">
@@ -862,8 +862,8 @@
                 <div class="footer-total">
                   <span class="total-num" data-total>{total(row) !== '' ? total(row) : 0}</span>
                   <span class="total-tag" style:opacity={row.saveStatus === 'Menunggu...' || row.saveStatus === 'Menyimpan...' ? '0.35' : '1'}>
-                    {#if row.saveStatus === 'Tersimpan'}
-                      <svg viewBox="0 0 12 12" fill="none"><path d="M2.5 6.2L4.8 8.5L9.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg> Tersimpan
+                    {#if row.saveStatus === 'Tersimpan' || row.saveStatus === 'Tersimpan (Auto)'}
+                      <svg viewBox="0 0 12 12" fill="none"><path d="M2.5 6.2L4.8 8.5L9.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg> {row.saveStatus}
                     {:else if row.saveStatus}
                       {row.saveStatus}
                     {/if}
@@ -880,10 +880,8 @@
 <style>
 
   .desktop-only { display: block; }
-  .mobile-only { display: none !important; }
   @media (max-width: 768px) {
     .desktop-only { display: none !important; }
-    .mobile-only { display: block !important; }
   }
 
   :global(body) {

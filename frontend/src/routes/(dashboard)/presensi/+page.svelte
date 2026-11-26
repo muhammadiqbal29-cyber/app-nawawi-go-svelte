@@ -2,6 +2,8 @@
   import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import { toastStore } from '$lib/toast.svelte.js';
+  import { modalStore } from '$lib/modal.svelte.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -12,6 +14,10 @@
   let loading = $state(true);
   let saving = $state(false);
   let showModal = $state(false);
+  let modalConfigError = $state('');
+  let sekolahInfo = $state(null);
+  let pdfRows = $state([]);
+  let downloadingTemplate = $state(false);
 
   let currentTab = $state('lokasi'); // 'lokasi' | 'riwayat'
   let riwayatList = $state([]);
@@ -33,6 +39,7 @@
   let showManualModal = $state(false);
   let savingManual = $state(false);
   let isEditingManual = $state(false);
+  let modalManualError = $state('');
   let guruList = $state([]);
   let manualForm = $state({
     guru_id: 0,
@@ -60,8 +67,29 @@
   onMount(() => {
     loadConfig();
     loadRiwayat();
-    loadGuru(); // MUHAMMAD IQBAL: THIS WAS MISSING!
+    loadGuru();
+    loadSekolahInfo();
   });
+
+  function handleWindowKeydown(e) {
+    if (e.key !== 'Escape') return;
+    if (showExportModal && !isExporting) showExportModal = false;
+    else if (showManualModal && !savingManual) showManualModal = false;
+    else if (showModal && !saving) closeModal();
+  }
+
+  async function loadSekolahInfo() {
+    try {
+      const res = await fetchWithTimeout(`${apiUrl}/api/sekolah?limit=1`, { credentials: 'include' });
+      if (res.ok) {
+        const payload = await res.json();
+        const rows = Array.isArray(payload) ? payload : (payload.data || []);
+        if (rows.length > 0) sekolahInfo = rows[0];
+      }
+    } catch {
+      // Optional header metadata for PDF export
+    }
+  }
 
   function changeTab(tab) {
     currentTab = tab;
@@ -99,8 +127,31 @@
     }
   }
 
-  function handleDownloadTemplate() {
-    window.location.href = `${apiUrl}/api/presensi/template-import`;
+  async function handleDownloadTemplate() {
+    downloadingTemplate = true;
+    try {
+      const res = await fetchWithTimeout(`${apiUrl}/api/presensi/template-import`, {
+        credentials: 'include'
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.message || 'Gagal mengunduh template presensi.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'template_import_presensi_guru.xlsx';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      toastStore.show('Template import berhasil diunduh.', 'success');
+    } catch (err) {
+      toastStore.show(err.message || 'Gagal mengunduh template.', 'error');
+    } finally {
+      downloadingTemplate = false;
+    }
   }
 
   async function handleImportExcel(event) {
@@ -122,10 +173,11 @@
       if (!res.ok) {
         throw new Error(data.message || 'Gagal melakukan import');
       }
-      alert(data.message || 'Import berhasil');
+      toastStore.show(data.message || 'Import berhasil.', 'success');
       await loadRiwayat();
     } catch (err) {
       errorRiwayat = err.message;
+      toastStore.show(err.message || 'Gagal melakukan import.', 'error');
     } finally {
       loadingImport = false;
       if (fileInputPresensi) {
@@ -160,12 +212,13 @@
   }
 
   function openManualModal(riwayat = null) {
+    modalManualError = '';
     if (riwayat) {
       isEditingManual = true;
       manualForm = {
         guru_id: riwayat.guru_id,
         nama_lengkap: riwayat.nama_lengkap,
-        tanggal: riwayat.tanggal.split('T')[0], // format YYYY-MM-DD
+        tanggal: (riwayat.tanggal || '').split('T')[0], // format YYYY-MM-DD
         waktu_masuk: riwayat.waktu_masuk || '',
         waktu_pulang: riwayat.waktu_pulang || '',
         status: riwayat.status || 'Hadir'
@@ -188,8 +241,13 @@
   }
 
   async function handleSaveManual() {
-    if (manualForm.guru_id == 0) {
-      alert("Silakan pilih guru terlebih dahulu");
+    modalManualError = '';
+    if (!manualForm.guru_id || manualForm.guru_id == 0) {
+      modalManualError = 'Silakan pilih guru terlebih dahulu.';
+      return;
+    }
+    if (!manualForm.tanggal) {
+      modalManualError = 'Tanggal presensi wajib diisi.';
       return;
     }
     savingManual = true;
@@ -210,25 +268,31 @@
       const data = await res.json();
       if (res.ok) {
         showManualModal = false;
-        alert('Presensi berhasil diperbarui.');
+        toastStore.show('Presensi berhasil diperbarui.', 'success');
         loadRiwayat();
       } else {
-        alert(data.message || 'Gagal menyimpan presensi manual.');
+        modalManualError = data.message || 'Gagal menyimpan presensi manual.';
       }
     } catch (err) {
-      alert('Terjadi kesalahan koneksi.');
+      modalManualError = 'Terjadi kesalahan koneksi.';
     } finally {
       savingManual = false;
     }
   }
 
   async function generateAcak() {
-    const isConfirm = confirm(`Generate presensi acak HARI INI untuk semua guru aktif?\nCatatan: Ini akan me-replace data hari ini.`);
+    const isConfirm = await modalStore.show({
+      title: 'Generate Presensi Acak Hari Ini',
+      message: 'Generate presensi acak HARI INI untuk semua guru aktif?\nCatatan: Data presensi hari ini yang sudah tercatat akan ditimpa.',
+      confirmText: 'Ya, Generate',
+      variant: 'warning'
+    });
     if (!isConfirm) return;
 
     loadingRiwayat = true;
     errorRiwayat = '';
-    const hariIni = new Date().toISOString().split('T')[0];
+    const d = new Date();
+    const hariIni = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
     try {
       const res = await fetchWithTimeout(`${apiUrl}/api/presensi/generate-acak`, {
@@ -238,14 +302,14 @@
         credentials: 'include'
       });
       if (res.ok) {
-        alert('Berhasil men-generate presensi acak hari ini.');
+        toastStore.show('Berhasil men-generate presensi acak hari ini.', 'success');
         loadRiwayat();
       } else {
         const body = await res.json().catch(() => ({}));
-        alert(body.message || 'Gagal men-generate presensi.');
+        toastStore.show(body.message || 'Gagal men-generate presensi.', 'error');
       }
     } catch (err) {
-      alert('Terjadi kesalahan koneksi.');
+      toastStore.show('Terjadi kesalahan koneksi.', 'error');
     } finally {
       loadingRiwayat = false;
     }
@@ -259,17 +323,25 @@
   let showExportModal = $state(false);
   let exportStartDate = $state('');
   let exportEndDate = $state('');
+  let modalExportError = $state('');
 
   function openExportModal() {
-    const today = new Date().toISOString().split('T')[0];
+    const d = new Date();
+    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     exportStartDate = today;
     exportEndDate = today;
+    modalExportError = '';
     showExportModal = true;
   }
 
   async function eksporExcel() {
+    modalExportError = '';
     if (!exportStartDate || !exportEndDate) {
-      alert("Harap pilih rentang tanggal");
+      modalExportError = 'Harap pilih rentang tanggal.';
+      return;
+    }
+    if (exportStartDate > exportEndDate) {
+      modalExportError = 'Tanggal mulai tidak boleh melebihi tanggal akhir.';
       return;
     }
     
@@ -278,20 +350,19 @@
       const res = await fetchWithTimeout(`${apiUrl}/api/presensi/riwayat?start_date=${exportStartDate}&end_date=${exportEndDate}&limit=all`, {
         credentials: 'include'
       });
-      if (!res.ok) throw new Error("Gagal mengambil data");
+      if (!res.ok) throw new Error('Gagal mengambil data.');
       const data = await res.json();
       const list = data.data || [];
       
       if (list.length === 0) {
-        alert("Tidak ada data pada rentang tanggal tersebut");
-        isExporting = false;
+        modalExportError = 'Tidak ada data pada rentang tanggal tersebut.';
         return;
       }
 
       const headers = ["Tanggal", "Nama Lengkap", "Waktu Masuk", "Waktu Pulang", "Status Kehadiran"];
       const rows = list.map(r => {
         const tanggal = new Date(r.tanggal).toLocaleDateString('id-ID');
-        const nama = `"${r.nama_lengkap || ''}"`;
+        const nama = `"${String(r.nama_lengkap || '').replace(/"/g, '""')}"`;
         const masuk = r.waktu_masuk || '-';
         const pulang = r.waktu_pulang || '-';
         const status = r.is_suspicious ? `${r.status} (Suspicious)` : r.status;
@@ -307,9 +378,11 @@
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      URL.revokeObjectURL(url);
       showExportModal = false;
+      toastStore.show(`Berhasil mengekspor ${list.length} baris presensi.`, 'success');
     } catch (err) {
-      alert("Terjadi kesalahan saat mengekspor: " + err.message);
+      modalExportError = 'Terjadi kesalahan saat mengekspor: ' + (err.message || 'koneksi gagal');
     } finally {
       isExporting = false;
     }
@@ -318,8 +391,26 @@
   async function eksporPDF() {
     isExporting = true;
     try {
+      const res = await fetchWithTimeout(
+        `${apiUrl}/api/presensi/riwayat?month=${filterMonth}&year=${filterYear}&limit=all`,
+        { credentials: 'include' }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        pdfRows = data.data || [];
+      } else {
+        pdfRows = riwayatList;
+      }
+
+      if (pdfRows.length === 0) {
+        toastStore.show('Tidak ada data presensi pada bulan/tahun tersebut untuk dicetak.', 'warning');
+        return;
+      }
+
       const html2pdf = (await import('html2pdf.js')).default;
+      await new Promise((resolve) => setTimeout(resolve, 0));
       const element = document.getElementById('kop-surat-tabel');
+      if (!element) throw new Error('Elemen laporan PDF tidak ditemukan.');
       
       // Munculkan sementara div laporan
       element.style.display = 'block';
@@ -333,11 +424,12 @@
       };
 
       await html2pdf().set(opt).from(element).save();
+      toastStore.show('Laporan PDF berhasil diunduh.', 'success');
     } catch (err) {
-      alert('Gagal mengekspor PDF: ' + err.message);
+      toastStore.show('Gagal mengekspor PDF: ' + (err.message || 'Terjadi kesalahan'), 'error');
     } finally {
       const element = document.getElementById('kop-surat-tabel');
-      if(element) element.style.display = 'none';
+      if (element) element.style.display = 'none';
       isExporting = false;
     }
   }
@@ -447,6 +539,7 @@
       longitude: currentConfig.longitude,
       radius_meter: currentConfig.radius_meter ?? 50
     };
+    modalConfigError = '';
     errorMsg = '';
     successMsg = '';
     showModal = true;
@@ -454,6 +547,7 @@
   }
 
   function closeModal() {
+    modalConfigError = '';
     showModal = false;
     if (window._modalMap) {
       window._modalMap.remove();
@@ -491,6 +585,15 @@
   }
 
   async function handleSave() {
+    modalConfigError = '';
+    if (!form.jam_masuk || !form.jam_pulang) {
+      modalConfigError = 'Jam masuk dan jam pulang wajib diisi.';
+      return;
+    }
+    if (form.jam_masuk >= form.jam_pulang) {
+      modalConfigError = 'Jam pulang harus lebih akhir dari jam masuk.';
+      return;
+    }
     saving = true;
     errorMsg = '';
     successMsg = '';
@@ -504,13 +607,14 @@
       const data = await res.json();
       if (res.ok) {
         successMsg = data.message;
+        toastStore.show(data.message || 'Konfigurasi presensi berhasil disimpan.', 'success');
         closeModal();
         await loadConfig();
       } else {
-        errorMsg = data.message || 'Gagal menyimpan.';
+        modalConfigError = data.message || 'Gagal menyimpan.';
       }
     } catch {
-      errorMsg = 'Terjadi kesalahan sistem.';
+      modalConfigError = 'Terjadi kesalahan sistem.';
     } finally {
       saving = false;
     }
@@ -527,6 +631,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <svelte:head>
   <title>Presensi - SIAKAD Nawawi</title>
@@ -545,8 +651,11 @@
       </div>
     </div>
 
-    <div class="card-tabs">
+    <div class="card-tabs" role="tablist" aria-label="Menu presensi">
       <button
+        type="button"
+        role="tab"
+        aria-selected={currentTab === 'lokasi'}
         class="tab-btn"
         class:active={currentTab === 'lokasi'}
         onclick={() => changeTab('lokasi')}
@@ -554,6 +663,9 @@
         Atur Lokasi
       </button>
       <button
+        type="button"
+        role="tab"
+        aria-selected={currentTab === 'riwayat'}
         class="tab-btn"
         class:active={currentTab === 'riwayat'}
         onclick={() => changeTab('riwayat')}
@@ -626,51 +738,58 @@
             <h3 style="margin: 0; font-size: 1.1rem;">Riwayat Presensi Guru</h3>
             <p class="page-subtitle">Data presensi seluruh guru terbaru.</p>
           </div>
-          <div style="display: flex; gap: 8px;">
-            <button class="btn-primary" onclick={() => openManualModal(null)}>
-              <Icon name="plus" size={16} /> Tambah Manual
-            </button>
-            <button class="btn-secondary" style="background: #eab308; color: white; border: none;" onclick={generateAcak} disabled={loadingRiwayat}>
-              <Icon name="zap" size={16} /> Generate Acak Harian
-            </button>
-            <button class="btn-secondary" style="background: #a855f7; color: white; border: none;" onclick={goToGenerateBulan} disabled={loadingRiwayat}>
-              <Icon name="calendar" size={16} /> Generate 1 Bulan
-            </button>
-            <button class="btn-secondary" style="background: #10b981; color: white; border: none;" onclick={openExportModal} disabled={loadingRiwayat}>
-              <Icon name="download" size={16} /> Ekspor Excel
-            </button>
-            <button class="btn-secondary" style="background: #ef4444; color: white; border: none;" onclick={eksporPDF} disabled={isExporting}>
-              <Icon name="printer" size={16} /> {isExporting ? 'Mengekspor...' : 'Ekspor PDF'}
-            </button>
-            <button class="btn-secondary" onclick={handleDownloadTemplate}>
-              <Icon name="download" size={16} /> Template
-            </button>
-            <button
-              class="btn-secondary"
-              title="Mendukung template Siakad & file export dari Finjer Online"
-              onclick={() => fileInputPresensi.click()}
-              disabled={loadingImport}
-            >
-              <Icon name="import" size={16} />
-              {loadingImport ? 'Mengimport...' : 'Import Excel'}
-            </button>
-            <input
-              type="file"
-              accept=".xlsx"
-              bind:this={fileInputPresensi}
-              onchange={handleImportExcel}
-              style="display: none;"
-            />
-            <button class="btn-secondary" onclick={loadRiwayat} disabled={loadingRiwayat}>
-              <Icon name="refreshCw" size={16} /> Segarkan
-            </button>
+          <div class="riwayat-toolbar">
+            <div class="toolbar-group">
+              <button type="button" class="btn-primary" onclick={() => openManualModal(null)}>
+                <Icon name="plus" size={16} /> Tambah Manual
+              </button>
+              <button type="button" class="btn-secondary btn-amber" onclick={generateAcak} disabled={loadingRiwayat}>
+                <Icon name="zap" size={16} /> Generate Acak Harian
+              </button>
+              <button type="button" class="btn-secondary btn-purple" onclick={goToGenerateBulan} disabled={loadingRiwayat}>
+                <Icon name="calendar" size={16} /> Generate 1 Bulan
+              </button>
+            </div>
+            <div class="toolbar-group">
+              <button type="button" class="btn-secondary btn-emerald" onclick={openExportModal} disabled={loadingRiwayat}>
+                <Icon name="download" size={16} /> Ekspor Excel
+              </button>
+              <button type="button" class="btn-secondary btn-danger-solid" onclick={eksporPDF} disabled={isExporting}>
+                <Icon name="printer" size={16} /> {isExporting ? 'Mengekspor...' : 'Ekspor PDF'}
+              </button>
+              <button type="button" class="btn-secondary" onclick={handleDownloadTemplate} disabled={downloadingTemplate}>
+                <Icon name="download" size={16} /> {downloadingTemplate ? 'Mengunduh...' : 'Template'}
+              </button>
+              <button
+                type="button"
+                class="btn-secondary"
+                title="Mendukung template Siakad & file export dari Finjer Online"
+                onclick={() => fileInputPresensi.click()}
+                disabled={loadingImport}
+              >
+                <Icon name="import" size={16} />
+                {loadingImport ? 'Mengimport...' : 'Import Excel'}
+              </button>
+              <input
+                type="file"
+                accept=".xlsx"
+                bind:this={fileInputPresensi}
+                onchange={handleImportExcel}
+                aria-label="Pilih file Excel presensi"
+                style="display: none;"
+              />
+              <button type="button" class="btn-secondary" onclick={loadRiwayat} disabled={loadingRiwayat}>
+                <Icon name="refreshCw" size={16} /> Segarkan
+              </button>
+            </div>
           </div>
         </div>
 
         <!-- FILTER -->
         <div class="card-tabs" style="display:flex; align-items:center; gap: 1rem; flex-wrap:wrap">
           <div class="form-group" style="margin: 0;">
-            <select class="form-input" style="padding: 0.4rem; font-size:0.9rem;" bind:value={filterMonth} onchange={() => {riwayatPage=1; loadRiwayat();}}>
+            <label for="filter-month-presensi" class="sr-only">Bulan</label>
+            <select id="filter-month-presensi" class="form-input" style="padding: 0.4rem; font-size:0.9rem;" bind:value={filterMonth} onchange={() => {riwayatPage=1; loadRiwayat();}}>
               <option value="01">Januari</option>
               <option value="02">Februari</option>
               <option value="03">Maret</option>
@@ -686,7 +805,8 @@
             </select>
           </div>
           <div class="form-group" style="margin: 0;">
-            <input type="number" class="form-input" style="padding: 0.4rem; font-size:0.9rem; width: 100px;" bind:value={filterYear} onchange={() => {riwayatPage=1; loadRiwayat();}} placeholder="Tahun" />
+            <label for="filter-year-presensi" class="sr-only">Tahun</label>
+            <input id="filter-year-presensi" type="number" class="form-input" style="padding: 0.4rem; font-size:0.9rem; width: 100px;" bind:value={filterYear} onchange={() => {riwayatPage=1; loadRiwayat();}} placeholder="Tahun" />
           </div>
           <span class="text-sm text-muted">Halaman {riwayatPage} dari {riwayatTotalPages}</span>
         </div>
@@ -709,13 +829,9 @@
             </thead>
             <tbody>
               {#if loadingRiwayat && riwayatList.length === 0}
-                <tr><td colspan="5" class="text-center text-muted">Memuat data...</td></tr>
+                <tr><td colspan="6" class="text-center text-muted">Memuat data...</td></tr>
               {:else if riwayatList.length === 0}
-                <tr
-                  ><td colspan="5" class="text-center text-muted"
-                    >Belum ada data riwayat presensi.</td
-                  ></tr
-                >
+                <tr><td colspan="6" class="text-center text-muted">Belum ada data riwayat presensi.</td></tr>
               {:else}
                 {#each riwayatList as r, index (r.id || index)}
                   <tr>
@@ -740,7 +856,7 @@
                       {/if}
                     </td>
                     <td>
-                      <button class="btn-secondary" style="padding: 0.3rem 0.6rem; font-size: 0.8rem;" onclick={() => openManualModal(r)}>
+                      <button type="button" class="btn-secondary" style="padding: 0.3rem 0.6rem; font-size: 0.8rem;" onclick={() => openManualModal(r)}>
                         Edit
                       </button>
                     </td>
@@ -754,6 +870,7 @@
         <!-- PAGINATION CONTROLS -->
         <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 1rem;">
           <button 
+            type="button"
             class="btn-secondary" 
             disabled={riwayatPage <= 1} 
             onclick={() => { riwayatPage--; loadRiwayat(); }}
@@ -762,6 +879,7 @@
           </button>
           <span class="text-muted text-sm">Hal {riwayatPage} / {riwayatTotalPages}</span>
           <button 
+            type="button"
             class="btn-secondary" 
             disabled={riwayatPage >= riwayatTotalPages} 
             onclick={() => { riwayatPage++; loadRiwayat(); }}
@@ -778,37 +896,42 @@
 {#if showModal}
   <div
     class="modal-overlay"
-    role="button"
-    tabindex="-1"
+    role="presentation"
     onclick={(e) => {
-      if (e.target === e.currentTarget) closeModal();
+      if (e.target === e.currentTarget && !saving) closeModal();
     }}
   >
-    <div class="modal-content">
+    <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="modal-config-title">
       <div class="modal-header">
-        <h3>Atur Konfigurasi Presensi</h3>
-        <button class="btn-close" onclick={closeModal}>
+        <h3 id="modal-config-title">Atur Konfigurasi Presensi</h3>
+        <button type="button" class="btn-close" aria-label="Tutup modal" onclick={closeModal}>
           <Icon name="x" size={20} />
         </button>
       </div>
       <div class="modal-body">
+        {#if modalConfigError}
+          <div class="alert-error">{modalConfigError}</div>
+        {/if}
         <div class="form-grid">
           <div class="form-group">
-            <label>Jam Masuk</label><input
+            <label for="cfg-jam-masuk">Jam Masuk</label><input
+              id="cfg-jam-masuk"
               type="time"
               class="form-input"
               bind:value={form.jam_masuk}
             />
           </div>
           <div class="form-group">
-            <label>Jam Pulang</label><input
+            <label for="cfg-jam-pulang">Jam Pulang</label><input
+              id="cfg-jam-pulang"
               type="time"
               class="form-input"
               bind:value={form.jam_pulang}
             />
           </div>
           <div class="form-group">
-            <label>Batas Telat (menit)</label><input
+            <label for="cfg-batas-telat">Batas Telat (menit)</label><input
+              id="cfg-batas-telat"
               type="number"
               class="form-input"
               bind:value={form.batas_telat}
@@ -817,7 +940,8 @@
             />
           </div>
           <div class="form-group">
-            <label>Radius (meter)</label><input
+            <label for="cfg-radius-meter">Radius (meter)</label><input
+              id="cfg-radius-meter"
               type="number"
               class="form-input"
               bind:value={form.radius_meter}
@@ -827,13 +951,14 @@
           </div>
         </div>
         <div class="form-group" style="margin-top:1.5rem">
-          <label>Pilih Titik Lokasi atau Masukkan Manual</label>
+          <p class="field-hint-label">Pilih Titik Lokasi atau Masukkan Manual</p>
           <div id="modal-map" class="modal-map"></div>
 
           <div class="form-grid" style="margin-top: 1rem;">
             <div class="form-group">
-              <label>Latitude</label>
+              <label for="cfg-lat">Latitude</label>
               <input
+                id="cfg-lat"
                 type="number"
                 step="any"
                 class="form-input"
@@ -842,8 +967,9 @@
               />
             </div>
             <div class="form-group">
-              <label>Longitude</label>
+              <label for="cfg-lng">Longitude</label>
               <input
+                id="cfg-lng"
                 type="number"
                 step="any"
                 class="form-input"
@@ -855,8 +981,8 @@
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn-secondary" onclick={closeModal}>Batal</button>
-        <button class="btn-primary" onclick={handleSave} disabled={saving}
+        <button type="button" class="btn-secondary" onclick={closeModal} disabled={saving}>Batal</button>
+        <button type="button" class="btn-primary" onclick={handleSave} disabled={saving}
           >{saving ? 'Menyimpan...' : 'Simpan'}</button
         >
       </div>
@@ -866,21 +992,25 @@
 
 <!-- MODAL MANUAL UPSERT -->
 {#if showManualModal}
-  <div class="modal-overlay" role="button" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) showManualModal = false; }}>
-    <div class="modal-content" style="max-width: 400px;">
+  <div class="modal-overlay" role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !savingManual) showManualModal = false; }}>
+    <div class="modal-content" style="max-width: 400px;" role="dialog" aria-modal="true" aria-labelledby="modal-manual-title">
       <div class="modal-header">
-        <h3>{isEditingManual ? 'Edit Presensi' : 'Tambah Presensi Manual'}</h3>
-        <button class="btn-close" onclick={() => showManualModal = false}>
+        <h3 id="modal-manual-title">{isEditingManual ? 'Edit Presensi' : 'Tambah Presensi Manual'}</h3>
+        <button type="button" class="btn-close" aria-label="Tutup modal" onclick={() => showManualModal = false}>
           <Icon name="x" size={20} />
         </button>
       </div>
       <div class="modal-body">
+        {#if modalManualError}
+          <div class="alert-error">{modalManualError}</div>
+        {/if}
         <div class="form-group" style="margin-bottom: 1rem;">
-          <label>Guru</label>
+          <label for="manual-guru">Guru</label>
           {#if isEditingManual}
-            <input type="text" class="form-input" disabled value={manualForm.nama_lengkap} />
+            <input id="manual-guru" type="text" class="form-input" disabled value={manualForm.nama_lengkap} />
           {:else}
-            <select class="form-input" bind:value={manualForm.guru_id}>
+            <select id="manual-guru" class="form-input" bind:value={manualForm.guru_id}>
+              <option value={0}>-- Pilih Guru --</option>
               {#each guruList as g}
                 <option value={g.id}>{g.nama_lengkap}</option>
               {/each}
@@ -888,20 +1018,20 @@
           {/if}
         </div>
         <div class="form-group" style="margin-bottom: 1rem;">
-          <label>Tanggal</label>
-          <input type="date" class="form-input" disabled={isEditingManual} bind:value={manualForm.tanggal} />
+          <label for="manual-tanggal">Tanggal</label>
+          <input id="manual-tanggal" type="date" class="form-input" disabled={isEditingManual} bind:value={manualForm.tanggal} />
         </div>
         <div class="form-group" style="margin-bottom: 1rem;">
-          <label>Jam Masuk</label>
-          <input type="time" class="form-input" bind:value={manualForm.waktu_masuk} />
+          <label for="manual-jam-masuk">Jam Masuk</label>
+          <input id="manual-jam-masuk" type="time" class="form-input" bind:value={manualForm.waktu_masuk} />
         </div>
         <div class="form-group" style="margin-bottom: 1rem;">
-          <label>Jam Pulang</label>
-          <input type="time" class="form-input" bind:value={manualForm.waktu_pulang} />
+          <label for="manual-jam-pulang">Jam Pulang</label>
+          <input id="manual-jam-pulang" type="time" class="form-input" bind:value={manualForm.waktu_pulang} />
         </div>
         <div class="form-group" style="margin-bottom: 1rem;">
-          <label>Status</label>
-          <select class="form-input" bind:value={manualForm.status}>
+          <label for="manual-status">Status</label>
+          <select id="manual-status" class="form-input" bind:value={manualForm.status}>
             <option value="Hadir">Hadir</option>
             <option value="Terlambat">Terlambat</option>
             <option value="Izin">Izin</option>
@@ -911,8 +1041,8 @@
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn-secondary" onclick={() => showManualModal = false}>Batal</button>
-        <button class="btn-primary" onclick={handleSaveManual} disabled={savingManual}>
+        <button type="button" class="btn-secondary" onclick={() => showManualModal = false} disabled={savingManual}>Batal</button>
+        <button type="button" class="btn-primary" onclick={handleSaveManual} disabled={savingManual}>
           {savingManual ? 'Menyimpan...' : 'Simpan'}
         </button>
       </div>
@@ -924,15 +1054,20 @@
   <div id="kop-surat-tabel" style="display: none; background: white; padding: 20px; color: black; width: 100%;">
     <div style="display: flex; align-items: center; border-bottom: 3px solid black; padding-bottom: 10px; margin-bottom: 20px;">
       <div style="flex: 1; text-align: center;">
-        <h2 style="margin: 0; font-size: 24px; text-transform: uppercase;">YAYASAN PENDIDIKAN ISLAM NAWAWI</h2>
-        <h1 style="margin: 5px 0; font-size: 28px; font-weight: bold;">SIAKAD NAWAWI</h1>
-        <p style="margin: 0; font-size: 14px;">Jl. Raya Pendidikan No. 1, Kota Pelajar, Provinsi Ilmu Pengetahuan</p>
-        <p style="margin: 0; font-size: 14px;">Telp: (021) 1234567 | Email: info@siakadnawawi.sch.id | Web: www.siakadnawawi.sch.id</p>
+        <h2 style="margin: 0; font-size: 20px; text-transform: uppercase;">{sekolahInfo?.nama_sekolah || 'SIAKAD NAWAWI'}</h2>
+        {#if sekolahInfo?.alamat}
+          <p style="margin: 4px 0 0; font-size: 13px;">{sekolahInfo.alamat}{sekolahInfo.kode_pos ? ` (${sekolahInfo.kode_pos})` : ''}</p>
+        {/if}
+        {#if sekolahInfo?.email || sekolahInfo?.website}
+          <p style="margin: 2px 0 0; font-size: 12px;">
+            {[sekolahInfo.email ? `Email: ${sekolahInfo.email}` : '', sekolahInfo.website ? `Web: ${sekolahInfo.website}` : ''].filter(Boolean).join(' | ')}
+          </p>
+        {/if}
       </div>
     </div>
     <div style="text-align: center; margin-bottom: 20px;">
       <h3 style="margin: 0; font-size: 18px; text-decoration: underline;">LAPORAN PRESENSI GURU</h3>
-      <p style="margin: 5px 0 0 0; font-size: 14px;">Periode: {filterMonth}/{filterYear}</p>
+      <p style="margin: 5px 0 0 0; font-size: 14px;">Periode: {filterMonth}/{filterYear} (Total {pdfRows.length} catatan)</p>
     </div>
     
     <table style="width: 100%; border-collapse: collapse; font-size: 12px;">
@@ -946,7 +1081,7 @@
         </tr>
       </thead>
       <tbody>
-        {#each riwayatList as r}
+        {#each pdfRows as r, idx (`${r.tanggal}-${r.nama_lengkap}-${idx}`)}
           <tr>
             <td style="border: 1px solid black; padding: 8px;">{new Date(r.tanggal).toLocaleDateString('id-ID')}</td>
             <td style="border: 1px solid black; padding: 8px;">{r.nama_lengkap}</td>
@@ -963,10 +1098,9 @@
       </tbody>
     </table>
     
-    <div style="margin-top: 50px; text-align: right; font-size: 14px; padding-right: 50px;">
-      <p style="margin-bottom: 60px;">Kepala Sekolah,</p>
-      <p style="font-weight: bold; text-decoration: underline; margin: 0;">( ......................................... )</p>
-      <p style="margin: 0;">NIP. ....................................</p>
+    <div style="margin-top: 40px; text-align: right; font-size: 14px; padding-right: 40px;">
+      <p style="margin-bottom: 55px;">Mengetahui,</p>
+      <p style="font-weight: bold; text-decoration: underline; margin: 0;">{sekolahInfo?.kepala_sekolah || 'Kepala Sekolah'}</p>
     </div>
   </div>
 
@@ -976,35 +1110,37 @@
 {#if showExportModal}
   <div
     class="modal-overlay"
-    role="button"
-    tabindex="-1"
+    role="presentation"
     onclick={(e) => {
-      if (e.target === e.currentTarget) showExportModal = false;
+      if (e.target === e.currentTarget && !isExporting) showExportModal = false;
     }}
   >
-    <div class="modal-content" style="max-width: 400px;">
+    <div class="modal-content" style="max-width: 400px;" role="dialog" aria-modal="true" aria-labelledby="modal-export-title">
       <div class="modal-header">
-        <h3>Ekspor Riwayat Absensi</h3>
-        <button class="btn-close" onclick={() => showExportModal = false}>
+        <h3 id="modal-export-title">Ekspor Riwayat Absensi</h3>
+        <button type="button" class="btn-close" aria-label="Tutup modal" onclick={() => showExportModal = false}>
           <Icon name="x" size={20} />
         </button>
       </div>
       <div class="modal-body">
+        {#if modalExportError}
+          <div class="alert-error">{modalExportError}</div>
+        {/if}
         <p class="text-sm text-muted" style="margin-bottom: 1rem;">
           Pilih rentang tanggal riwayat absensi yang ingin Anda unduh (format Excel / CSV).
         </p>
         <div class="form-group">
-          <label>Dari Tanggal</label>
-          <input type="date" class="form-input" bind:value={exportStartDate} />
+          <label for="export-start-date">Dari Tanggal</label>
+          <input id="export-start-date" type="date" class="form-input" bind:value={exportStartDate} />
         </div>
         <div class="form-group">
-          <label>Sampai Tanggal</label>
-          <input type="date" class="form-input" bind:value={exportEndDate} />
+          <label for="export-end-date">Sampai Tanggal</label>
+          <input id="export-end-date" type="date" class="form-input" bind:value={exportEndDate} />
         </div>
         
         <div style="display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 1.5rem;">
-          <button class="btn-secondary" onclick={() => showExportModal = false}>Batal</button>
-          <button class="btn-primary" onclick={eksporExcel} disabled={isExporting}>
+          <button type="button" class="btn-secondary" onclick={() => showExportModal = false} disabled={isExporting}>Batal</button>
+          <button type="button" class="btn-primary" onclick={eksporExcel} disabled={isExporting}>
             {isExporting ? 'Mengekspor...' : 'Unduh File'}
           </button>
         </div>
@@ -1280,15 +1416,60 @@
       max-width: 95vw;
     }
   }
-  .form-group label {
+  .form-group label,
+  .field-hint-label {
     display: block;
     font-size: 0.85rem;
     font-weight: 600;
     color: var(--color-text-main, #1e293b);
-    margin-bottom: 0.4rem;
+    margin: 0 0 0.4rem;
+  }
+  .riwayat-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+  }
+  .toolbar-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+  }
+  .btn-amber {
+    background: #d97706 !important;
+    color: white !important;
+    border-color: #d97706 !important;
+  }
+  .btn-purple {
+    background: #9333ea !important;
+    color: white !important;
+    border-color: #9333ea !important;
+  }
+  .btn-emerald {
+    background: #059669 !important;
+    color: white !important;
+    border-color: #059669 !important;
+  }
+  .btn-danger-solid {
+    background: #dc2626 !important;
+    color: white !important;
+    border-color: #dc2626 !important;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
   .form-input {
     width: 100%;
+    box-sizing: border-box;
     padding: 0.65rem 0.85rem;
     border: 1px solid var(--color-border, #e2e8f0);
     border-radius: 8px;

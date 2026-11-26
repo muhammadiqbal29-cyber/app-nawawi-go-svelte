@@ -117,17 +117,15 @@ body {
   -webkit-font-smoothing: antialiased;
   font-family: 'Poppins', 'Inter', sans-serif;
   
-  /* PWA Enhancements: Mencegah perilaku native browser */
-  -webkit-touch-callout: none; /* Nonaktifkan context menu iOS saat long press */
-  -webkit-user-select: none; /* Nonaktifkan text selection untuk Safari */
-  user-select: none; /* Nonaktifkan text selection secara global */
+  /* Izinkan seleksi teks agar nama santri, NISN, dan pesan error mudah disalin */
+  -webkit-user-select: text;
+  user-select: text;
   -webkit-tap-highlight-color: transparent; /* Hilangkan highlight biru saat tap di HP */
 }
 
 a {
   text-decoration: none;
   color: inherit;
-  -webkit-touch-callout: none !important; /* Blokir link preview di iOS */
   -webkit-user-drag: none;
   touch-action: manipulation; /* Hilangkan delay 300ms saat disentuh */
 }
@@ -137,8 +135,10 @@ button {
   border: none;
   background: none;
   font-family: inherit;
-  -webkit-touch-callout: none !important;
+  -webkit-touch-callout: none;
   -webkit-user-drag: none;
+  -webkit-user-select: none;
+  user-select: none;
   touch-action: manipulation; /* Hilangkan delay 300ms saat disentuh */
 }
 

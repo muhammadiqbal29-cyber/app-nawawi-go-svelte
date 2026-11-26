@@ -1,19 +1,30 @@
 <script>
   import Icon from '$lib/components/ui/Icon.svelte';
   import { guruState } from '$lib/guruState.svelte.js';
+  import { replaceState } from '$app/navigation';
+  import { page } from '$app/stores';
+  import { untrack, onMount } from 'svelte';
+  import { SvelteURLSearchParams } from 'svelte/reactivity';
 
   let { sekolahId = 1, isV2 = false, isTasmi = false, initialTab = '' } = $props();
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
-  let currentTab = $state(initialTab || (isTasmi ? 'tasmi' : 'tahfiz'));
+  const validTabs = ['tahfiz', 'tahsin', 'tasmi', 'kelulusan'];
+  let currentTab = $state(untrack(() => initialTab || (isTasmi ? 'tasmi' : 'tahfiz')));
   let kelasList = $state([]);
   let loadingKelas = $state(false);
   let error = $state('');
 
+  onMount(() => {
+    const tabParam = $page.url.searchParams.get('tab');
+    if (tabParam && validTabs.includes(tabParam) && tabParam !== currentTab) {
+      currentTab = tabParam;
+    }
+  });
+
   // Watch for changes in sekolahId or guruState year/semester
   // We must read these values synchronously so Svelte 5 can track them
-  import { untrack } from 'svelte';
   $effect(() => {
     const taId = guruState.activeTahunId;
     const semId = guruState.activeSemesterId;
@@ -26,17 +37,21 @@
   // OFFLINE-FIRST: Simpan ke localStorage saat ada data
   $effect(() => {
     if (typeof window !== 'undefined' && kelasList.length > 0 && sekolahId) {
-      const cacheKey = `siakad_offline_kelas_${sekolahId}_${guruState.activeTahunId}_${guruState.activeSemesterId}_${currentTab}`;
+      const cacheKey = `siakad_offline_kelas_${sekolahId}_${guruState.activeTahunId}_${guruState.activeSemesterId}_${currentTab}_${isV2 ? 'v2' : 'v1'}`;
       localStorage.setItem(cacheKey, JSON.stringify(kelasList));
     }
   });
 
-
+  let loadToken = 0;
 
   async function loadKelas(jenisPenilaian = selectedJenisPenilaian(), taId = guruState.activeTahunId, semId = guruState.activeSemesterId) {
+    const reqToken = ++loadToken;
+    const versi = isV2 ? 'v2' : 'v1';
+    kelasList = [];
+
     // 0. OFFLINE-FIRST UX (Stale-While-Revalidate)
     if (typeof window !== 'undefined' && sekolahId) {
-      const cacheKey = `siakad_offline_kelas_${sekolahId}_${taId}_${semId}_${currentTab}`;
+      const cacheKey = `siakad_offline_kelas_${sekolahId}_${taId}_${semId}_${currentTab}_${versi}`;
       const cached = localStorage.getItem(cacheKey);
       if (cached) {
         try {
@@ -45,7 +60,9 @@
             kelasList = parsed;
             loadingKelas = false;
           }
-        } catch (e) {}
+        } catch {
+          // Abaikan cache korup
+        }
       }
     }
 
@@ -54,7 +71,7 @@
     }
     error = '';
     try {
-      const params = new URLSearchParams({ jenis_penilaian: jenisPenilaian });
+      const params = new SvelteURLSearchParams({ jenis_penilaian: jenisPenilaian, versi });
       if (taId) params.append('tahun_ajaran_id', taId);
       if (semId) params.append('semester_id', semId);
       const mapelName = currentTab === 'tasmi' ? 'Ujian Tasmi' : (currentTab === 'tahsin' ? 'Tahsin' : 'Tahfiz');
@@ -70,27 +87,33 @@
         throw new Error(body.message || 'Gagal memuat data kelas.');
       }
       const data = await res.json();
+      if (reqToken !== loadToken) return;
       kelasList = Array.isArray(data) ? data : [];
-      await hydrateJumlahSiswa(jenisPenilaian, taId, semId);
+      await hydrateJumlahSiswa(jenisPenilaian, taId, semId, reqToken);
     } catch (err) {
-      if (kelasList.length === 0) {
+      if (reqToken === loadToken && kelasList.length === 0) {
         error = err.message || 'Gagal memuat data kelas.';
       }
     } finally {
-      loadingKelas = false;
+      if (reqToken === loadToken) {
+        loadingKelas = false;
+      }
     }
   }
 
-  async function hydrateJumlahSiswa(jenisPenilaian = selectedJenisPenilaian(), taId = guruState.activeTahunId, semId = guruState.activeSemesterId) {
+  async function hydrateJumlahSiswa(jenisPenilaian = selectedJenisPenilaian(), taId = guruState.activeTahunId, semId = guruState.activeSemesterId, reqToken = loadToken) {
+    const versi = isV2 ? 'v2' : 'v1';
     for (const kelas of kelasList) {
+      if (reqToken !== loadToken) return;
       if (Number(kelas.jumlah_siswa || 0) > 0) continue;
 
       try {
         const checkMapel = currentTab === 'tasmi' ? 'Ujian Tasmi' : (currentTab === 'tahsin' ? 'Tahsin' : 'Tahfiz');
-        const params = new URLSearchParams({
+        const params = new SvelteURLSearchParams({
           mata_pelajaran: checkMapel,
           jenis_penilaian: jenisPenilaian,
-          rombel: kelas.rombel || '__kosong__'
+          rombel: kelas.rombel || '__kosong__',
+          versi
         });
         if (taId) params.append('tahun_ajaran_id', taId);
         if (semId) params.append('semester_id', semId);
@@ -100,7 +123,7 @@
           { credentials: 'include' }
         );
         
-        if (!res.ok) continue;
+        if (!res.ok || reqToken !== loadToken) continue;
 
         const body = await res.json();
         const jumlahSiswa = (body.siswa || []).length;
@@ -121,9 +144,12 @@
 
   function changeTab(tab) {
     currentTab = tab;
-    if (tab === 'tahfiz' || tab === 'kelulusan' || tab === 'tasmi' || tab === 'tahsin') {
-      loadKelas(tab === 'kelulusan' ? 'kelulusan' : 'semester');
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', tab);
+      replaceState(url, {});
     }
+    loadKelas(tab === 'kelulusan' ? 'kelulusan' : 'semester');
   }
 
   function selectedJenisPenilaian() {
@@ -151,7 +177,7 @@
   }
 
   function cardHref(kelas) {
-    const params = new URLSearchParams({
+    const params = new SvelteURLSearchParams({
       kelas: kelasLabel(kelas),
       rombel: kelas.rombel || '__kosong__',
       sekolah_id: String(sekolahId),
@@ -177,10 +203,12 @@
       <div>
         <h1 class="page-title">
           {currentTab === 'tasmi'
-            ? 'Input Nilai Tasmi'
+            ? "Input Nilai Tasmi'"
             : currentTab === 'tahsin'
               ? 'Input Nilai Tahsin'
-              : (isV2 ? 'Input Nilai Tahfiz' : 'Input Nilai')}
+              : currentTab === 'kelulusan'
+                ? 'Input Nilai Lulus Sekolah'
+                : 'Input Nilai Tahfiz'}
         </h1>
       </div>
     </div>
@@ -189,8 +217,11 @@
       <div class="alert-error">{error}</div>
     {/if}
 
-    <div class="tabs-header card-tabs">
+    <div class="tabs-header card-tabs" role="tablist" aria-label="Jenis ujian Al-Qur'an">
       <button
+        type="button"
+        role="tab"
+        aria-selected={currentTab === 'tahfiz'}
         class="tab-btn"
         class:active={currentTab === 'tahfiz'}
         onclick={() => changeTab('tahfiz')}
@@ -198,6 +229,9 @@
         Ujian Tahfiz
       </button>
       <button
+        type="button"
+        role="tab"
+        aria-selected={currentTab === 'tahsin'}
         class="tab-btn"
         class:active={currentTab === 'tahsin'}
         onclick={() => changeTab('tahsin')}
@@ -205,6 +239,9 @@
         Ujian Tahsin
       </button>
       <button
+        type="button"
+        role="tab"
+        aria-selected={currentTab === 'tasmi'}
         class="tab-btn"
         class:active={currentTab === 'tasmi'}
         onclick={() => changeTab('tasmi')}
@@ -212,6 +249,9 @@
         Ujian Tasmi'
       </button>
       <button
+        type="button"
+        role="tab"
+        aria-selected={currentTab === 'kelulusan'}
         class="tab-btn"
         class:active={currentTab === 'kelulusan'}
         onclick={() => changeTab('kelulusan')}
@@ -221,9 +261,6 @@
     </div>
   </div>
 
-
-
-  {#if currentTab === 'tahfiz' || currentTab === 'kelulusan' || currentTab === 'tasmi' || currentTab === 'tahsin'}
     <div class="kelas-section">
       <div class="section-heading">
         <div>
@@ -254,13 +291,12 @@
                   <span class="kelas-rombel">{rombelLabel(kelas.rombel)}</span>
                 </div>
                 
-                <!-- BAR PROGRESS KHUSUS TAHFIZ (DAN KELULUSAN) -->
-                {#if currentTab === 'tahfiz' || currentTab === 'kelulusan'}
+                {#if typeof kelas.jumlah_dinilai === 'number' || currentTab === 'tahfiz' || currentTab === 'kelulusan' || currentTab === 'tahsin' || currentTab === 'tasmi'}
                   <div class="kelas-progress-box">
                     <div class="progress-bar-track">
                       <div
                         class="progress-bar-fill"
-                        class:fill-done={prog.percent === 100}
+                        class:fill-done={prog.percent === 100 && prog.total > 0}
                         style="width: {prog.percent}%"
                       ></div>
                     </div>
@@ -268,7 +304,7 @@
                       <span class="progress-ratio">
                         <strong>{prog.dinilai}</strong>/{prog.total} siswa dinilai
                       </span>
-                      <span class="progress-percent-badge" class:badge-done={prog.percent === 100}>
+                      <span class="progress-percent-badge" class:badge-done={prog.percent === 100 && prog.total > 0}>
                         {prog.percent}%
                       </span>
                     </div>
@@ -289,16 +325,6 @@
         </div>
       {/if}
     </div>
-  {:else}
-    <div class="empty-state-feature">
-      <Icon name="info" size={48} />
-      <h3>Fitur Dalam Pengembangan</h3>
-      <p>
-        Mohon maaf, fitur {currentTab === 'tahsin' ? 'Ujian Tahsin' : "Ujian Tasmi'"} sedang dalam
-        tahap pengembangan dan akan segera hadir.
-      </p>
-    </div>
-  {/if}
 </div>
 
 <style>
@@ -333,6 +359,8 @@
   .card-tabs {
     display: inline-flex;
     align-self: flex-start;
+    max-width: 100%;
+    overflow-x: auto;
     background-color: #f1f5f9;
     border-radius: 999px;
     padding: 0.35rem;
@@ -381,12 +409,6 @@
     font-size: 1rem;
     font-weight: 800;
     color: #1e293b;
-  }
-
-  .section-heading p {
-    margin: 0.2rem 0 0;
-    color: #64748b;
-    font-size: 0.85rem;
   }
 
   .selected-info {
@@ -560,25 +582,6 @@
     background: #f8fafc;
   }
 
-  .empty-state-feature {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    min-height: 280px;
-    text-align: center;
-    color: #64748b;
-    background: #fff;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
-    padding: 2rem;
-  }
-
-  .empty-state-feature h3 {
-    margin: 1rem 0 0.35rem;
-    color: #1e293b;
-  }
-
   .alert-error {
     margin-bottom: 1rem;
     padding: 0.75rem 1rem;
@@ -645,37 +648,5 @@
       color: #fff;
       box-shadow: none;
     }
-  }
-
-  .filter-bar {
-    display: flex;
-    gap: 1rem;
-    align-items: center;
-    padding: 0.75rem 1rem;
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
-    border-radius: 10px;
-    margin-bottom: 1.5rem;
-  }
-  .filter-item {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-  .filter-item label {
-    font-size: 0.85rem;
-    font-weight: 600;
-    color: #64748b;
-    white-space: nowrap;
-  }
-  .filter-item select {
-    padding: 0.35rem 0.6rem;
-    border: 1px solid #cbd5e1;
-    border-radius: 6px;
-    font-size: 0.9rem;
-    font-weight: 600;
-    background: white;
-    color: #1e293b;
-    min-width: 150px;
   }
 </style>

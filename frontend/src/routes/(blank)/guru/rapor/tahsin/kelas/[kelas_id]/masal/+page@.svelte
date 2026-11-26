@@ -2,8 +2,26 @@
   import { onMount } from 'svelte';
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
+  import { SvelteURLSearchParams } from 'svelte/reactivity';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import { guruState } from '$lib/guruState.svelte.js';
   import { toastStore } from '$lib/toast.svelte.js';
+  import RaporSignatures from '$lib/components/rapor/RaporSignatures.svelte';
+  import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
+  import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
+  import {
+    fetchTahsinWithVersionFallback,
+    hasTahsinMasalData,
+    resolveTahsinV2Preference
+  } from '$lib/components/rapor/raporBrowserUtils.js';
+  import {
+    extractSekolahKopConfig,
+    fetchPeriodLabels,
+    formatKelasLabel,
+    formatNisNisn,
+    formatSemesterLabel,
+    formatTahunAjaranLabel
+  } from '$lib/components/rapor/raporUtils.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -17,6 +35,7 @@
   let error = $state('');
   let raporList = $state([]);
   let filterOnlyScored = $state(true);
+  let periodFallback = $state({ semesterLabel: '', tahunAjaranLabel: '' });
 
   let currentDate = new Date().toLocaleDateString('id-ID', {
     day: 'numeric',
@@ -31,12 +50,7 @@
   let customGuruPenguji = $state('');
 
   // Kop & Logo
-  let customLogoUrl = $state('');
-  let logoX = $state(600);
-  let logoY = $state(20);
-  let logoSize = $state(80);
-  let kopLines = $state([]);
-  let dividerThickness = $state(3);
+  let kopConfig = $state(extractSekolahKopConfig(null));
 
   // Local Signature Settings
   let ttdKepala = $state('');
@@ -75,6 +89,11 @@
     reader.readAsDataURL(file);
   }
 
+  function clearTtdKepala() {
+    ttdKepala = '';
+    localStorage.removeItem('ttdKepala_global');
+  }
+
   function handleTtdPenguji(e) {
     const file = e.target.files[0];
     if (!file) return;
@@ -86,11 +105,17 @@
     reader.readAsDataURL(file);
   }
 
+  function clearTtdPenguji() {
+    ttdPenguji = '';
+    localStorage.removeItem('ttdPenguji_tahsin_global');
+    localStorage.removeItem('ttdMusyrif_global');
+  }
+
   async function loadData() {
     loading = true;
     error = '';
     try {
-      const params = new URLSearchParams({
+      const params = new SvelteURLSearchParams({
         mata_pelajaran: 'Tahsin',
         jenis_penilaian: 'semester'
       });
@@ -99,23 +124,21 @@
       if (paramTaId) params.append('tahun_ajaran_id', paramTaId);
       if (paramSemId) params.append('semester_id', paramSemId);
 
-      // Coba fetch Tahsin V2 Masal
-      let res = await fetch(`${apiUrl}/api/guru/kelas/${kelasId}/tahsin-v2-masal?${params.toString()}`, {
-        credentials: 'include'
+      const preferV2 = resolveTahsinV2Preference({ sekolahId, state: guruState });
+      const result = await fetchTahsinWithVersionFallback({
+        apiUrl,
+        pathV1: `/api/guru/kelas/${kelasId}/tahsin-masal`,
+        pathV2: `/api/guru/kelas/${kelasId}/tahsin-v2-masal`,
+        queryString: params.toString(),
+        preferV2,
+        hasDataFn: hasTahsinMasalData
       });
 
-      // Fallback ke V1 Masal
-      if (!res.ok) {
-        res = await fetch(`${apiUrl}/api/guru/kelas/${kelasId}/tahsin-masal?${params.toString()}`, {
-          credentials: 'include'
-        });
-      }
-
-      if (!res.ok) {
+      if (!result.ok) {
         throw new Error('Gagal memuat data rapor ujian tahsin masal.');
       }
 
-      const rawData = await res.json();
+      const rawData = result.data;
       const sortedData = (rawData || []).sort((a, b) => {
         const nameA = a.siswa?.nama_lengkap || '';
         const nameB = b.siswa?.nama_lengkap || '';
@@ -123,7 +146,7 @@
       });
 
       // Ambil Catatan Rapor Khusus Tahsin
-      const paramsCatatan = new URLSearchParams({
+      const paramsCatatan = new SvelteURLSearchParams({
         jenis_rapor: 'tahsin'
       });
       if (sekolahId) paramsCatatan.append('sekolah_id', sekolahId);
@@ -150,6 +173,13 @@
           catatan: catMap[item.siswa?.id] || item.catatan || item.nilai?.catatan || ''
         };
       });
+      if (
+        raporList.some(
+          (r) => !r?.tahun_ajaran?.nama_tahun || !(r?.semester?.nama_semester || r?.semester?.tipe_semester)
+        )
+      ) {
+        periodFallback = await fetchPeriodLabels(apiUrl, paramTaId, paramSemId);
+      }
 
       // Ambil metadata kop surat dari item pertama yang punya sekolah
       const firstSekolah = raporList.find((r) => r.sekolah)?.sekolah;
@@ -157,37 +187,20 @@
         if (firstSekolah.kepala_sekolah) {
           customKepalaSekolah = firstSekolah.kepala_sekolah;
         }
-        customLogoUrl = firstSekolah.logo_base64 || '';
-        logoX = firstSekolah.logo_x || 600;
-        logoY = firstSekolah.logo_y || 20;
-        logoSize = firstSekolah.logo_size || 80;
-        dividerThickness = firstSekolah.divider_thickness || 3;
-        let localKop = [];
-        if (firstSekolah.kop_surat) {
-          try {
-            const parsed = JSON.parse(firstSekolah.kop_surat);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              localKop = parsed;
-            }
-          } catch (e) {}
-        }
-        if (localKop.length === 0) {
-          localKop = [
-            {
-              text: firstSekolah.nama_sekolah || 'SMP ISLAM IMAM NAWAWI',
-              color: '#000000',
-              size: 18,
-              bold: true
-            },
-            {
-              text: firstSekolah.alamat || 'Jl. Tjilik Riwut KM 8, Palangka Raya',
-              color: '#000000',
-              size: 12,
-              bold: false
-            }
-          ];
-        }
-        kopLines = localKop;
+        kopConfig = extractSekolahKopConfig(firstSekolah, [
+          {
+            text: firstSekolah.nama_sekolah || 'SMP ISLAM IMAM NAWAWI',
+            color: '#000000',
+            size: 18,
+            bold: true
+          },
+          {
+            text: firstSekolah.alamat || 'Jl. Tjilik Riwut KM 8, Palangka Raya',
+            color: '#000000',
+            size: 12,
+            bold: false
+          }
+        ]);
       }
     } catch (err) {
       error = err.message || 'Gagal memuat data rapor masal';
@@ -243,22 +256,6 @@
     return rapor.nilai?.nilai_akhir || 0;
   }
 
-  function calculatePredikat(score, rapor) {
-    if (score <= 0) return '-';
-    if (score <= 5) {
-      if (score >= 4.5) return 'A (Sangat Baik)';
-      if (score >= 3.5) return 'B (Baik)';
-      if (score >= 2.5) return 'C (Cukup)';
-      if (score >= 1.5) return 'D (Kurang)';
-      return 'E (Perlu Bimbingan)';
-    }
-    if (score >= 90) return 'A (Sangat Baik)';
-    if (score >= 80) return 'B (Baik)';
-    if (score >= 70) return 'C (Cukup)';
-    if (score >= 60) return 'D (Kurang)';
-    return 'E (Perlu Bimbingan)';
-  }
-
   async function downloadSemuaPDF() {
     if (displayedRaporList.length === 0) {
       toastStore.show('Tidak ada data siswa untuk di-download.', 'error');
@@ -280,7 +277,9 @@
           const ta = tas.find((t) => (paramTaId ? t.id == paramTaId : t.status === 'Active'));
           if (ta && ta.nama_tahun) activeTaName = ta.nama_tahun.replace(/\//g, '-');
         }
-      } catch (e) {}
+      } catch {
+        // gunakan label default TA
+      }
 
       const html2pdf = (await import('html2pdf.js')).default;
       const JSZip = (await import('jszip')).default;
@@ -367,31 +366,32 @@
   <title>Cetak Rapor Ujian Tahsin Masal - SIAKAD</title>
 </svelte:head>
 
+<div class="print-wrapper bg-gray-100 py-8 font-sans text-sm text-black min-h-screen">
+  <!-- PRINT ACTIONS -->
+  <div class="print-actions no-print">
+    <button type="button" class="btn-back" onclick={() => goto('/guru/rapor/tahsin')}>
+      <Icon name="chevronLeft" size={18} />
+      Kembali
+    </button>
+    <button type="button" class="btn-print" onclick={() => window.print()} disabled={loading || !!error || displayedRaporList.length === 0}>
+      <Icon name="printer" size={18} />
+      Cetak Semua Rapor (Print)
+    </button>
+    <button type="button" class="btn-download" onclick={downloadSemuaPDF} disabled={loading || !!error || displayedRaporList.length === 0 || isDownloading}>
+      <Icon name="download" size={18} />
+      {isDownloading ? '⏳ Memproses PDF...' : 'Download ZIP PDF'}
+    </button>
+  </div>
+
 {#if loading}
   <div class="flex justify-center items-center p-20 text-gray-500 font-sans">
     <p>Memuat rapor ujian tahsin masal...</p>
   </div>
 {:else if error}
-  <div class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded m-8 font-sans">
+  <div class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded m-8 font-sans" style="max-width: 210mm; margin: 1.5rem auto;">
     <strong>Error:</strong> {error}
   </div>
 {:else}
-  <div class="print-wrapper bg-gray-100 py-8 font-sans text-sm text-black min-h-screen">
-    <!-- PRINT ACTIONS -->
-    <div class="print-actions no-print">
-      <button class="btn-back" onclick={() => goto('/guru/rapor/tahsin')}>
-        <Icon name="chevronLeft" size={18} />
-        Kembali
-      </button>
-      <button class="btn-print" onclick={() => window.print()}>
-        <Icon name="printer" size={18} />
-        Cetak Semua Rapor (Print)
-      </button>
-      <button class="btn-download" onclick={downloadSemuaPDF} disabled={isDownloading}>
-        <Icon name="download" size={18} />
-        {isDownloading ? '⏳ Memproses PDF...' : 'Download ZIP PDF'}
-      </button>
-    </div>
 
     <!-- PENGATURAN CETAK (NO PRINT) -->
     <div class="settings-box no-print">
@@ -427,7 +427,12 @@
         </label>
         <label>
           Ttd Kepala Sekolah (Kanan):
-          <input type="file" class="form-input" accept="image/*" onchange={handleTtdKepala} />
+          <div style="display: flex; gap: 0.4rem; align-items: center;">
+            <input type="file" class="form-input" style="flex: 1; min-width: 0;" accept="image/*" onchange={handleTtdKepala} />
+            {#if ttdKepala}
+              <button type="button" class="btn-clear-ttd" onclick={clearTtdKepala}>Hapus</button>
+            {/if}
+          </div>
         </label>
         <label>
           Ukuran Ttd Kepala ({ttdKepalaSize}%):
@@ -435,7 +440,12 @@
         </label>
         <label>
           Ttd Penguji (Kiri):
-          <input type="file" class="form-input" accept="image/*" onchange={handleTtdPenguji} />
+          <div style="display: flex; gap: 0.4rem; align-items: center;">
+            <input type="file" class="form-input" style="flex: 1; min-width: 0;" accept="image/*" onchange={handleTtdPenguji} />
+            {#if ttdPenguji}
+              <button type="button" class="btn-clear-ttd" onclick={clearTtdPenguji}>Hapus</button>
+            {/if}
+          </div>
         </label>
         <label>
           Ukuran Ttd Penguji ({ttdPengujiSize}%):
@@ -456,14 +466,13 @@
       </div>
     {:else}
       <!-- RENDER EACH STUDENT RAPOR -->
-      {#each displayedRaporList as rapor (rapor.siswa?.id || Math.random())}
+      {#each displayedRaporList as rapor, idx (rapor.siswa?.id ?? idx)}
         {@const activeJilid = getActiveJilid(rapor)}
         {@const indikators = getIndikatorsForStudent(rapor)}
         {@const detailMap = getDetailMap(rapor)}
         {@const totalPoin = calculatePoin(rapor, indikators, detailMap)}
         {@const totalIndikator = indikators.length}
         {@const nilaiAkhir = calculateNilaiAkhir(rapor, totalPoin, totalIndikator)}
-        {@const predikat = calculatePredikat(nilaiAkhir, rapor)}
 
         <div
           class="a4-container mb-8"
@@ -471,29 +480,7 @@
           style="position:relative;"
         >
           <!-- KOP SURAT -->
-          <div class="header-section" style="text-align: center; margin-bottom: 16px;">
-            {#if customLogoUrl}
-              <img
-                src={customLogoUrl}
-                alt="Logo"
-                style="position:absolute; left: {logoX}px; top: {logoY}px; width: {logoSize}px; z-index: 50;"
-              />
-            {/if}
-            {#each kopLines as line}
-              <div
-                style="color: {line.color}; font-size: {line.size}px; font-weight: {line.bold
-                  ? 'bold'
-                  : 'normal'}; margin: {line.bold ? '4px 0' : '0'}; letter-spacing: 1px;"
-              >
-                {line.text}
-              </div>
-            {/each}
-          </div>
-
-          <!-- DOUBLE BORDER LINE -->
-          <div
-            style="border-top: {dividerThickness}px double black; border-bottom: none; height: 0; margin-bottom: 24px;"
-          ></div>
+          <RaporKopHeader {...kopConfig} />
 
           <!-- TITLE SECTION -->
           <div class="title-section">
@@ -502,49 +489,14 @@
           </div>
 
           <!-- STUDENT INFO -->
-          <div class="student-info" style="display: flex; justify-content: space-between;">
-            <table class="info-table" style="width: auto;">
-              <tbody>
-                <tr>
-                  <td class="info-label" style="width: 110px;">NAMA SISWA</td>
-                  <td class="info-sep">:</td>
-                  <td style="font-weight: 700;">{rapor.siswa?.nama_lengkap || '-'}</td>
-                </tr>
-                <tr>
-                  <td class="info-label">NISN</td>
-                  <td class="info-sep">:</td>
-                  <td>{rapor.siswa?.nisn || '-'}</td>
-                </tr>
-                <tr>
-                  <td class="info-label">KELAS</td>
-                  <td class="info-sep">:</td>
-                  <td>
-                    {rapor.kelas?.nama_kelas || rapor.kelas?.tingkat || rapor.riwayat?.kelas_asal || '-'}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-
-            <table class="info-table" style="width: auto;">
-              <tbody>
-                <tr>
-                  <td class="info-label" style="width: 140px;">IQRO DIUJIKAN</td>
-                  <td class="info-sep">:</td>
-                  <td style="font-weight: 700;">Jilid {activeJilid}</td>
-                </tr>
-                <tr>
-                  <td class="info-label">SEMESTER</td>
-                  <td class="info-sep">:</td>
-                  <td>{rapor.semester?.nama_semester || 'Ganjil'}</td>
-                </tr>
-                <tr>
-                  <td class="info-label">TAHUN AJARAN</td>
-                  <td class="info-sep">:</td>
-                  <td>{rapor.tahun_ajaran?.nama_tahun || '2026/2027'}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          <RaporStudentForm
+            nama={rapor.siswa?.nama_lengkap || '-'}
+            nisNisn={formatNisNisn(rapor.siswa)}
+            kelas={formatKelasLabel(rapor)}
+            semester={formatSemesterLabel(rapor.semester, periodFallback.semesterLabel || '-')}
+            tahunAjaran={formatTahunAjaranLabel(rapor.tahun_ajaran, periodFallback.tahunAjaranLabel || '-')}
+            extraFields={[{ label: 'IQRO DIUJIKAN', value: `Jilid ${activeJilid}`, bold: true }]}
+          />
 
           <!-- TABEL INDIKATOR PENILAIAN -->
           <div class="mb-4">
@@ -584,18 +536,10 @@
 
                 <!-- NILAI RATA-RATA -->
                 <tr class="font-bold bg-gray-50 print:bg-transparent">
-                  <td colspan="2" class="text-right pr-4">
-                    NILAI AKHIR (RATA-RATA DIBAGI {totalIndikator} INDIKATOR)
-                  </td>
+                  <td colspan="2" class="text-right pr-4">NILAI RATA-RATA</td>
                   <td class="text-center" style="font-size: 14px; color: black;">
                     {nilaiAkhir}
                   </td>
-                </tr>
-
-                <!-- PREDIKAT -->
-                <tr class="font-bold bg-gray-50 print:bg-transparent">
-                  <td colspan="2" class="text-right pr-4">PREDIKAT</td>
-                  <td class="text-center">{predikat}</td>
                 </tr>
               </tbody>
             </table>
@@ -606,43 +550,38 @@
             <strong style="display: block; margin-bottom: 4px; font-size: 13px;">
               CATATAN / EVALUASI GURU PEMBIMBING:
             </strong>
-            <p style="margin: 0; line-height: 1.5; font-size: 13px; min-height: 40px;">
-              {rapor.catatan || 'Alhamdulillah, siswa telah menyelesaikan ujian tahsin pada jilid ini dengan baik. Terus tingkatkan kelancaran dan ketepatan kaidah tajwid.'}
+            <p style="margin: 0; line-height: 1.5; font-size: 13px; min-height: 40px; white-space: pre-wrap;">
+              {rapor.catatan || '-'}
             </p>
           </div>
 
           <!-- TANDA TANGAN (SIGNATURES) -->
-          <div class="signature-section">
-            <!-- PENGUJI (KIRI) -->
-            <div class="sig-col">
-              <div class="sig-invisible">Tempat, Tanggal</div>
-              <div>Guru Penguji / Pembimbing,</div>
-              <div class="sig-space" style="display: flex; align-items: center; justify-content: center;">
-                {#if ttdPenguji}
-                  <img src={ttdPenguji} alt="Ttd Penguji" style="max-height: 70px; width: {ttdPengujiSize}%;" />
-                {/if}
-              </div>
-              <p class="sig-name">{customGuruPenguji || '( .................................................... )'}</p>
-            </div>
-
-            <!-- KEPALA SEKOLAH (KANAN) -->
-            <div class="sig-col">
-              <div>{customKota}, {customTanggalRapor}</div>
-              <div>Mengetahui,</div>
-              <div style="font-size: 12px; margin-top: -2px;">Kepala Sekolah,</div>
-              <div class="sig-space" style="display: flex; align-items: center; justify-content: center;">
-                {#if ttdKepala}
-                  <img src={ttdKepala} alt="Ttd Kepala Sekolah" style="max-height: 70px; width: {ttdKepalaSize}%;" />
-                {/if}
-              </div>
-              <p class="sig-name">{customKepalaSekolah || 'M. HUSAINI, S.Pd.I.'}</p>
-            </div>
-          </div>
+          <RaporSignatures
+            variant="full"
+            fontSize="13px"
+            paddingX="12px"
+            cellPaddingX="12px"
+            marginTop="24px"
+            sigSpaceHeight="75px"
+            leftTitle="Guru Penguji / Pembimbing,"
+            leftName={customGuruPenguji || '( .................................................... )'}
+            leftTtd={ttdPenguji}
+            leftTtdAlt="Ttd Penguji"
+            leftTtdSize={ttdPengujiSize}
+            rightKota={customKota}
+            rightTanggal={customTanggalRapor}
+            rightPreTitle="Mengetahui,"
+            rightTitle="Kepala Sekolah,"
+            rightName={customKepalaSekolah || 'M. HUSAINI, S.Pd.I.'}
+            rightTtd={ttdKepala}
+            rightTtdAlt="Ttd Kepala Sekolah"
+            rightTtdSize={ttdKepalaSize}
+          />
         </div>
       {/each}
     {/if}
-  </div>
 {/if}
+</div>
 
 <!-- DOWNLOAD PROGRESS OVERLAY -->
 {#if isDownloading}
@@ -685,10 +624,27 @@
   .print-actions {
     display: flex;
     justify-content: center;
+    flex-wrap: wrap;
     gap: 1rem;
     align-items: center;
     max-width: 210mm;
     margin: 0 auto 1.5rem;
+    padding: 0 0.75rem;
+  }
+
+  .btn-clear-ttd {
+    background: #fee2e2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
+    border-radius: 6px;
+    padding: 0.45rem 0.65rem;
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-clear-ttd:hover {
+    background: #fecaca;
   }
 
   .btn-back {
@@ -829,33 +785,6 @@
     letter-spacing: 0.5px;
   }
 
-  .student-info {
-    display: flex;
-    justify-content: space-between;
-    margin-bottom: 16px;
-    font-size: 13px;
-    font-weight: 600;
-  }
-
-  .info-table {
-    border: none;
-    width: auto;
-  }
-
-  .info-table td {
-    border: none;
-    padding: 2px 0;
-    vertical-align: top;
-  }
-
-  .info-label {
-    width: 120px;
-  }
-
-  .info-sep {
-    padding: 2px 8px;
-  }
-
   .rapor-table {
     width: 100%;
     border-collapse: collapse;
@@ -884,36 +813,6 @@
     padding: 8px 12px;
     margin-top: 12px;
     margin-bottom: 20px;
-  }
-
-  .signature-section {
-    display: flex;
-    justify-content: space-between;
-    margin-top: 24px;
-    text-align: center;
-    font-size: 13px;
-    padding: 0 24px;
-  }
-
-  .sig-col {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    min-width: 220px;
-  }
-
-  .sig-invisible {
-    visibility: hidden;
-  }
-
-  .sig-space {
-    height: 75px;
-  }
-
-  .sig-name {
-    font-weight: 700;
-    text-decoration: underline;
-    margin: 0;
   }
 
   /* DOWNLOAD PROGRESS OVERLAY */

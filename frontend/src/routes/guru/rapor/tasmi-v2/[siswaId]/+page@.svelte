@@ -4,6 +4,16 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import RaporSignatures from '$lib/components/rapor/RaporSignatures.svelte';
+  import KriteriaPenilaianBox from '$lib/components/rapor/KriteriaPenilaianBox.svelte';
+  import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
+  import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
+  import {
+    extractSekolahKopConfig,
+    fetchPeriodLabels,
+    formatJuzLabel,
+    resolveSingleRaporFormData
+  } from '$lib/components/rapor/raporUtils.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
   let sekolahId = $derived($page.url.searchParams.get('sekolah_id') || '1');
@@ -12,9 +22,6 @@
 
 
   let siswaId = $derived($page.params.siswaId);
-  let nama = $derived($page.url.searchParams.get('nama') || 'Siswa Tidak Ditemukan');
-  let nisn = $derived($page.url.searchParams.get('nisn') || '-');
-  let kelas = $derived($page.url.searchParams.get('kelas') || '-');
   let customTanggalRapor = $state(
     new Date().toLocaleDateString('id-ID', {
       day: 'numeric',
@@ -29,22 +36,29 @@
 
   let sekolah = $state(null);
   let nilaiHeader = $state(null);
+  let raporMeta = $state(null);
+  let periodFallback = $state({ semesterLabel: '', tahunAjaranLabel: '' });
+  let independentCatatan = $state('');
   let details = $state([]);
   let kriteriaPenilaian = $state([]);
   let loading = $state(true);
   let error = $state('');
   let riwayatList = $state([]);
 
+  let formInfo = $derived(resolveSingleRaporFormData(raporMeta, $page.url.searchParams, periodFallback));
+  let tasmiExtraFields = $derived.by(() => {
+    const juzLabel = formatJuzLabel(nilaiHeader, details);
+    const fields = [{ label: "TAHAP TASMI'", value: `Tahap ${tahap}`, bold: true }];
+    if (juzLabel) fields.push({ label: 'JUZ DIUJIKAN', value: juzLabel, bold: true });
+    return fields;
+  });
+
   // Dynamic Kop & Logo
-  let customLogoUrl = $state('');
-  let logoX = $state(600);
-  let logoY = $state(20);
-  let logoSize = $state(80);
-  let dividerThickness = $state(3);
-  let kopLines = $state([
+  const DEFAULT_KOP_LINES = [
     { text: 'SMP ISLAM IMAM NAWAWI', color: '#000000', size: 18, bold: true },
     { text: 'Alamat Sekolah', color: '#000000', size: 12, bold: false }
-  ]);
+  ];
+  let kopConfig = $state(extractSekolahKopConfig(null, DEFAULT_KOP_LINES));
 
   // Local Signature Settings
   let ttdMusyrif = $state('');
@@ -63,6 +77,11 @@
       localStorage.setItem('ttdMusyrif_global', ttdMusyrif);
     };
     reader.readAsDataURL(file);
+  }
+
+  function clearTtdMusyrif() {
+    ttdMusyrif = '';
+    localStorage.removeItem('ttdMusyrif_global');
   }
 
   onMount(async () => {
@@ -137,24 +156,30 @@
       });
       if (res.ok) {
         sekolah = await res.json();
-        // Parse kop & logo from sekolah
-        if (sekolah.logo_base64) customLogoUrl = sekolah.logo_base64;
-        logoX = sekolah.logo_x || 600;
-        logoY = sekolah.logo_y || 20;
-        logoSize = sekolah.logo_size || 80;
-        dividerThickness = sekolah.divider_thickness || 3;
-        if (sekolah.kop_surat) {
-          try {
-            const parsed = JSON.parse(sekolah.kop_surat);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              kopLines = parsed;
-            }
-          } catch(e) {}
-        }
+        kopConfig = extractSekolahKopConfig(sekolah, DEFAULT_KOP_LINES);
       }
     } catch {
       // Fallback: kop tetap tampil tanpa data
     }
+  }
+
+  async function loadCatatanRapor(taOverride = '', semOverride = '') {
+    independentCatatan = '';
+    try {
+      const params = new URLSearchParams({ jenis_rapor: `tasmi_${tahap}` });
+      if (sekolahId) params.set('sekolah_id', sekolahId);
+      const taVal = taOverride || paramTaId;
+      const semVal = semOverride || paramSemId;
+      if (taVal) params.set('tahun_ajaran_id', String(taVal));
+      if (semVal) params.set('semester_id', String(semVal));
+      const res = await fetch(`${apiUrl}/api/guru/siswa/${siswaId}/catatan-rapor?${params.toString()}`, {
+        credentials: 'include'
+      });
+      if (res.ok) {
+        const body = await res.json();
+        if (body?.catatan) independentCatatan = body.catatan;
+      }
+    } catch {}
   }
 
   async function loadNilaiTasmiV2() {
@@ -172,6 +197,7 @@
         params.set('tahun_ajaran_id', riwayatMatched.tahun_ajaran_id);
         params.set('semester_id', riwayatMatched.semester_id);
       }
+      await loadCatatanRapor(riwayatMatched?.tahun_ajaran_id, riwayatMatched?.semester_id);
       const res = await fetch(
         `${apiUrl}/api/guru/siswa/${siswaId}/nilai-tasmi-v2?${params.toString()}`,
         { credentials: 'include' }
@@ -181,7 +207,15 @@
         throw new Error(body.message || 'Gagal memuat data nilai tasmi v2.');
       }
       const body = await res.json();
+      raporMeta = body;
       nilaiHeader = body.nilai || null;
+      if (!body?.tahun_ajaran?.nama_tahun || !(body?.semester?.nama_semester || body?.semester?.tipe_semester)) {
+        periodFallback = await fetchPeriodLabels(
+          apiUrl,
+          riwayatMatched?.tahun_ajaran_id || paramTaId,
+          riwayatMatched?.semester_id || paramSemId
+        );
+      }
       let rawDetails = body.details || [];
 
       // Fetch materi to show all surahs for the selected juz
@@ -255,6 +289,7 @@
 
   async function handleTahapChange() {
     nilaiHeader = null;
+    independentCatatan = '';
     details = [];
     await loadNilaiTasmiV2();
   }
@@ -265,10 +300,10 @@
 
 
 <div class="no-print controls">
-  <button class="btn-secondary" onclick={goBack}>
+  <button type="button" class="btn-secondary" onclick={goBack}>
     <Icon name="arrowLeft" size={16} /> Kembali ke Daftar Siswa
   </button>
-  <button class="btn-primary" onclick={() => window.print()}>
+  <button type="button" class="btn-primary" onclick={() => window.print()} disabled={loading}>
     <Icon name="printer" size={16} /> Cetak Rapor
   </button>
 </div>
@@ -357,7 +392,12 @@
       style="display: flex; flex-direction: column; font-size: 0.85rem; font-weight: 600; color: #475569; gap: 0.25rem;"
     >
       Ttd Guru Pembimbing:
-      <input type="file" class="form-input" accept="image/*" onchange={handleTtdMusyrif} />
+      <div style="display: flex; gap: 0.4rem; align-items: center;">
+        <input type="file" class="form-input" style="flex: 1; min-width: 0;" accept="image/*" onchange={handleTtdMusyrif} />
+        {#if ttdMusyrif}
+          <button type="button" class="btn-clear-ttd" onclick={clearTtdMusyrif}>Hapus Ttd</button>
+        {/if}
+      </div>
     </label>
     <label
       style="display: flex; flex-direction: column; font-size: 0.85rem; font-weight: 600; color: #475569; gap: 0.25rem;"
@@ -372,22 +412,7 @@
   <div>
     <div class="report-header">
       <!-- Dynamic Header from Konfigurasi -->
-      <div class="header-section" style="position: relative;">
-        {#if customLogoUrl}
-          <img
-            src={customLogoUrl}
-            alt="Logo"
-            style="position: absolute; left: {logoX}px; top: {logoY}px; width: {logoSize}px; z-index: 50;"
-          />
-        {/if}
-        {#each kopLines as line}
-          <div style="color: {line.color}; font-size: {line.size}px; font-weight: {line.bold ? 'bold' : 'normal'}; margin: {line.bold ? '4px 0' : '0'}; letter-spacing: 1px;">
-            {line.text}
-          </div>
-        {/each}
-      </div>
-      <!-- Double Border Line -->
-      <div style="border-top: {dividerThickness}px double black; border-bottom: none; height: 0; margin-bottom: 24px;"></div>
+      <RaporKopHeader {...kopConfig} />
       <div class="report-title">
         <h2>RAPOR UJIAN TASMI'</h2>
         <h3>{customSubJudul}</h3>
@@ -401,32 +426,17 @@
     {#if loading}
       <div class="loading-state">Memuat data rapor...</div>
     {:else}
-      <div class="student-summary">
-        <table id="student-info-table">
-          <tbody>
-            <tr>
-              <td class="label">Nama Siswa</td>
-              <td>:</td>
-              <td id="student-name" class="value">{nama}</td>
-            </tr>
-            <tr>
-              <td class="label">NIS / NISN</td>
-              <td>:</td>
-              <td id="student-nis" class="value">{nisn}</td>
-            </tr>
-            <tr>
-              <td class="label">Kelas</td>
-              <td>:</td>
-              <td id="student-class" class="value">{kelas}</td>
-            </tr>
-          </tbody>
-        </table>
-
-        <div class="predicate-box">
-          <div class="predicate-label">PREDIKAT</div>
-          <div id="predicate-arabic" class="arabic">{getPredicate(averageScore)}</div>
-        </div>
-      </div>
+      <RaporStudentForm
+        useElementIds={true}
+        nama={formInfo.nama}
+        nisNisn={formInfo.nisNisn}
+        kelas={formInfo.kelas}
+        semester={formInfo.semester}
+        tahunAjaran={formInfo.tahunAjaran}
+        extraFields={tasmiExtraFields}
+        showPredicate={true}
+        predicate={getPredicate(averageScore)}
+      />
 
       {#if details.length > 0}
         <table id="tahfiz-table">
@@ -477,49 +487,26 @@
         <!-- Catatan -->
         <div class="catatan-box">
           <p style="font-weight: 700; margin-bottom: 4px;">CATATAN:</p>
-          <p style="white-space: pre-wrap;">{nilaiHeader?.catatan || '-'}</p>
+          <p style="white-space: pre-wrap;">{independentCatatan || nilaiHeader?.catatan || '-'}</p>
         </div>
 
         <div class="report-footer">
-          <div class="note-box">
-            <p class="note-title">Kriteria Penilaian Rapor:</p>
-            <table>
-              <tbody>
-                {#if kriteriaPenilaian && kriteriaPenilaian.length > 0}
-                  {#each kriteriaPenilaian as k (k.id || k.min)}
-                    <tr>
-                      <td>{k.min === 0 ? `< ${k.max + 1}` : `${k.min} - ${k.max}`}</td>
-                      <td>: {k.arab} ({k.indo})</td>
-                    </tr>
-                  {/each}
-                {:else}
-                  <tr><td>90 - 100</td><td>: مُمْتَاز (Istimewa)</td></tr>
-                  <tr><td>80 - 89</td><td>: جَيِّد جِدًّا (Sangat Baik)</td></tr>
-                  <tr><td>70 - 79</td><td>: جَيِّد (Baik)</td></tr>
-                  <tr><td>60 - 69</td><td>: مَقْبُول (Cukup)</td></tr>
-                  <tr><td>&lt; 60</td><td>: رَاسِب (Mengulang)</td></tr>
-                {/if}
-              </tbody>
-            </table>
-          </div>
+          <KriteriaPenilaianBox {kriteriaPenilaian} />
           <div class="signatures">
-            <div>
-              <p class="signature-label">Mengetahui,</p>
-              <p class="signature-title">Orang Tua / Wali Siswa</p>
-              <div class="signature-line">( ____________________ )</div>
-            </div>
-            <div>
-              <p id="print-date">{customKota}, {customTanggalRapor}</p>
-              <p class="signature-title">Guru Pembimbing Tasmi'</p>
-              {#if ttdMusyrif}
-                <div style="height: 3rem; margin-top: 0.5rem; display: flex; justify-content: center; align-items: center;">
-                  <img src={ttdMusyrif} alt="Ttd Musyrif" style="max-height: 100%; max-width: 100%; object-fit: contain; transform: scale({ttdMusyrifSize / 100}); transform-origin: center;" />
-                </div>
-                <div class="signature-line" style="margin-top: 0.5rem;">( {customGuruPembimbing} )</div>
-              {:else}
-                <div class="signature-line">( {customGuruPembimbing} )</div>
-              {/if}
-            </div>
+            <RaporSignatures
+              variant="footer"
+              dateElementId="print-date"
+              leftTopLabel="Mengetahui,"
+              leftTitle="Orang Tua / Wali Siswa"
+              leftName="( ____________________ )"
+              rightKota={customKota}
+              rightTanggal={customTanggalRapor}
+              rightTitle="Guru Pembimbing Tasmi'"
+              rightName={`( ${customGuruPembimbing || '____________________'} )`}
+              rightTtd={ttdMusyrif}
+              rightTtdAlt="Ttd Musyrif"
+              rightTtdSize={ttdMusyrifSize}
+            />
           </div>
         </div>
       </div>
@@ -560,12 +547,29 @@
   }
 
   .controls {
-    position: fixed;
-    top: 1rem;
-    right: 1rem;
+    max-width: 210mm;
+    margin: 1.25rem auto 1rem;
+    padding: 0 0.25rem;
     display: flex;
-    gap: 0.5rem;
-    z-index: 50;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+
+  .btn-clear-ttd {
+    background: #fee2e2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
+    border-radius: 6px;
+    padding: 0.45rem 0.65rem;
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-clear-ttd:hover {
+    background: #fecaca;
   }
 
   .btn-primary,
@@ -643,18 +647,6 @@
     margin-bottom: 1.5rem;
   }
 
-  .header-section {
-    text-align: center;
-    margin-bottom: 16px;
-  }
-
-  .header-line {
-    border-top: 3px double black;
-    border-bottom: none;
-    height: 0;
-    margin-bottom: 24px;
-  }
-
   .report-title {
     margin-bottom: 0.25rem;
   }
@@ -675,67 +667,6 @@
     font-size: 0.95rem;
     font-weight: 600;
     color: #404040;
-  }
-
-  .student-summary {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 1.5rem;
-    margin-bottom: 1.5rem;
-  }
-
-  #student-info-table {
-    width: 55%;
-    border-collapse: collapse;
-    font-size: 0.875rem;
-  }
-
-  #student-info-table td {
-    border: none;
-    padding: 4px 0;
-    vertical-align: top;
-  }
-
-  .label {
-    width: 35%;
-    font-weight: 600;
-    color: #525252;
-  }
-
-  .value {
-    font-weight: 700;
-    color: #111827;
-    border-bottom: 1px solid #d1d5db;
-  }
-
-  .predicate-box {
-    width: 16rem;
-    padding: 0;
-    margin-top: 4px;
-    text-align: center;
-    display: flex;
-    flex-direction: column;
-    justify-content: flex-start;
-    align-items: center;
-  }
-
-  .predicate-label {
-    font-size: 0.75rem;
-    font-weight: 800;
-    letter-spacing: 0.15em;
-    text-transform: uppercase;
-    width: 100%;
-    padding-bottom: 0.25rem;
-  }
-
-  .arabic {
-    font-family: 'Aref Ruqaa', serif;
-    font-size: 3.5rem;
-    font-weight: 700;
-    line-height: 1.3;
-    padding-top: 0;
-    margin-top: -0.5rem;
   }
 
   #tahfiz-table {
@@ -794,17 +725,10 @@
 
   .report-footer {
     display: flex;
-    justify-content: space-between;
-    align-items: flex-end;
-    gap: 1rem;
-    margin-top: 1.5rem;
-  }
-
-  .note-box {
-    width: 41.666667%;
-    border: 1px solid #000;
-    padding: 0.625rem;
-    font-size: 8pt;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 1.25rem;
+    margin-top: 1rem;
   }
 
   .catatan-box {
@@ -819,60 +743,10 @@
     margin: 0;
   }
 
-  .note-title {
-    margin: 0 0 0.5rem;
-    font-weight: 800;
-  }
-
-  .note-box table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 7.5pt;
-  }
-
-  .note-box td {
-    border: none;
-    padding: 1px;
-    text-align: left;
-  }
-
   .signatures {
-    width: 58.333333%;
-    display: flex;
-    justify-content: space-between;
-    padding-left: 2rem;
-    font-size: 0.75rem;
+    width: 100%;
+    font-size: 13.5px;
     text-align: center;
-  }
-
-  .signatures > div {
-    width: 50%;
-  }
-
-  .signature-label,
-  .signature-title {
-    margin: 0;
-  }
-
-  .signature-title {
-    font-weight: 600;
-    margin-top: 0;
-    color: #000;
-  }
-
-  .signature-line {
-    display: inline-block;
-    margin-top: 3rem;
-    border-bottom: 1px solid #000;
-    width: 10rem;
-    padding-bottom: 0.25rem;
-    font-weight: 500;
-    color: #000;
-  }
-
-  .signatures > div:last-child .signature-line {
-    width: 11rem;
-    font-weight: 700;
   }
 
   @media print {

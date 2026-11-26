@@ -6,75 +6,114 @@
   let showInstallButton = $state(false);
 
   onMount(() => {
-    // Listen for the beforeinstallprompt event
-    window.addEventListener('beforeinstallprompt', (e) => {
-      // Prevent the mini-infobar from appearing on mobile
-      e.preventDefault();
-      // Stash the event so it can be triggered later.
-      deferredPrompt = e;
-      // Update UI notify the user they can install the PWA
-      showInstallButton = true;
-    });
+    const isDismissed =
+      typeof sessionStorage !== 'undefined' &&
+      sessionStorage.getItem('pwa_install_dismissed') === '1';
 
-    // Optionally, if it's already installed, don't show the button
-    window.addEventListener('appinstalled', () => {
+    const handleBeforeInstall = (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      if (!isDismissed) {
+        showInstallButton = true;
+      }
+    };
+
+    const handleInstalled = () => {
       showInstallButton = false;
       deferredPrompt = null;
-    });
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+    window.addEventListener('appinstalled', handleInstalled);
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
+      window.removeEventListener('appinstalled', handleInstalled);
+    };
   });
 
   async function installApp() {
-    if (deferredPrompt) {
-      // Show the install prompt
-      deferredPrompt.prompt();
-      // Wait for the user to respond to the prompt
-      const { outcome } = await deferredPrompt.userChoice;
-      if (outcome === 'accepted') {
-        console.log('User accepted the install prompt');
-      } else {
-        console.log('User dismissed the install prompt');
-      }
-      // We've used the prompt, and can't use it again, throw it away
-      deferredPrompt = null;
-      showInstallButton = false;
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    await deferredPrompt.userChoice;
+    deferredPrompt = null;
+    showInstallButton = false;
+  }
+
+  function dismissInstall() {
+    showInstallButton = false;
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem('pwa_install_dismissed', '1');
     }
   }
 </script>
 
 {#if showInstallButton}
-  <button class="pwa-install-btn" onclick={installApp} aria-label="Install Aplikasi">
-    <Icon name="download" size={20} />
-    <span>Install Aplikasi</span>
-  </button>
+  <div class="pwa-install-pill">
+    <button type="button" class="pwa-install-btn" onclick={installApp} aria-label="Install Aplikasi">
+      <Icon name="download" size={18} />
+      <span>Install App</span>
+    </button>
+    <button
+      type="button"
+      class="pwa-dismiss-btn"
+      onclick={dismissInstall}
+      aria-label="Tutup tawaran install aplikasi"
+      title="Sembunyikan"
+    >
+      <Icon name="x" size={15} />
+    </button>
+  </div>
 {/if}
 
 <style>
-  .pwa-install-btn {
+  .pwa-install-pill {
     position: fixed;
-    bottom: 80px; /* di atas bottom nav jika ada */
+    bottom: 20px;
     right: 20px;
-    z-index: 9999;
-    background: linear-gradient(135deg, #0ea5e9, #3b82f6);
+    z-index: 9900;
+    background: linear-gradient(135deg, #0284c7, #2563eb);
     color: white;
-    border: none;
-    border-radius: 50px;
-    padding: 0.75rem 1.25rem;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    box-shadow: 0 6px 20px rgba(37, 99, 235, 0.35);
+    overflow: hidden;
+  }
+
+  .pwa-install-btn {
+    color: white;
+    padding: 0.65rem 0.9rem 0.65rem 1.1rem;
     font-weight: 700;
-    font-size: 0.875rem;
+    font-size: 0.85rem;
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    box-shadow: 0 4px 15px rgba(14, 165, 233, 0.4);
-    cursor: pointer;
-    transition: transform 0.2s, box-shadow 0.2s;
+    gap: 0.45rem;
+    transition: background 0.2s;
   }
+
   .pwa-install-btn:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 6px 20px rgba(14, 165, 233, 0.6);
+    background: rgba(255, 255, 255, 0.12);
   }
+
+  .pwa-dismiss-btn {
+    color: rgba(255, 255, 255, 0.85);
+    padding: 0.65rem 0.85rem 0.65rem 0.5rem;
+    border-left: 1px solid rgba(255, 255, 255, 0.22);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .pwa-dismiss-btn:hover {
+    background: rgba(255, 255, 255, 0.15);
+    color: #ffffff;
+  }
+
   @media (max-width: 768px) {
-    .pwa-install-btn {
-      bottom: 90px;
+    .pwa-install-pill {
+      bottom: 88px;
+      right: 16px;
     }
   }
 </style>

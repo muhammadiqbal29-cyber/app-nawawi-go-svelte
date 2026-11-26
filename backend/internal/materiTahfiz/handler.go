@@ -3,6 +3,7 @@ package materiTahfiz
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -170,11 +171,19 @@ func UpdateMateriTahfizHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var payload materiPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	bodyBytes, err := io.ReadAll(r.Body)
+	if err != nil {
 		response.Error(w, http.StatusBadRequest, "Data tidak valid", err)
 		return
 	}
+
+	var payload materiPayload
+	if err := json.Unmarshal(bodyBytes, &payload); err != nil {
+		response.Error(w, http.StatusBadRequest, "Data tidak valid", err)
+		return
+	}
+	var rawFields map[string]json.RawMessage
+	_ = json.Unmarshal(bodyBytes, &rawFields)
 
 	if err := utils.ValidateStruct(&payload); err != nil {
 		response.Error(w, http.StatusBadRequest, err.Error(), nil)
@@ -198,7 +207,7 @@ func UpdateMateriTahfizHandler(w http.ResponseWriter, r *http.Request) {
 		existing.NamaMateri = payload.NamaMateri
 		newName = payload.NamaMateri
 	}
-	if payload.Juz >= 0 {
+	if _, hasJuz := rawFields["juz"]; hasJuz && payload.Juz >= 0 {
 		existing.Juz = payload.Juz
 	}
 	if payload.Urutan > 0 {

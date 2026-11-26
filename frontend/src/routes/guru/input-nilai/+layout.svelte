@@ -22,6 +22,13 @@
       fiturGuru.includes('input_tahsin_v2')
   );
   let isV2 = $derived.by(() => {
+    if (
+      fiturGuru.includes('input_tahfiz_v2') ||
+      fiturGuru.includes('input_tasmi_v2') ||
+      fiturGuru.includes('input_tahsin_v2')
+    ) {
+      return true;
+    }
     const sekolah = guruState.sekolahList.find(s => s.id == guruState.activeSekolahId);
     if (!sekolah || !sekolah.fitur) return false;
     try {
@@ -58,12 +65,11 @@
   );
 
   function isTabActive(tabId) {
-    if (tabId === 'alquran' || tabId === 'tahfiz' || tabId === 'tahfiz-v2') {
+    if (tabId === 'alquran') {
       return (
         currentPath.startsWith('/guru/input-nilai/tahfiz') ||
         currentPath.startsWith('/guru/input-nilai/tahsin') ||
         currentPath.startsWith('/guru/input-nilai/tasmi') ||
-        currentPath.startsWith('/guru/input-nilai/kelulusan') ||
         currentPath === '/guru/input-nilai'
       );
     }

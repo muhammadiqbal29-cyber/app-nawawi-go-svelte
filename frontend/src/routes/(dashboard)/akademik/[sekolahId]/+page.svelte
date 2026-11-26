@@ -35,21 +35,21 @@
   <!-- Workspace Header -->
   <div class="workspace-header">
     <div class="breadcrumb">
-      <button class="btn-text" onclick={() => goto('/akademik')}>
+      <button type="button" class="btn-text" onclick={() => goto('/akademik')}>
         <Icon name="arrowLeft" size={16} /> Portal Akademik
       </button>
       <span class="separator">/</span>
       <span class="current-unit">{sekolah ? sekolah.nama_sekolah : 'Memuat...'}</span>
     </div>
 
-    <div class="tabs">
-      <button class="tab" class:active={activeTab === 'siswa'} onclick={() => setTab('siswa')}>
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" aria-selected={activeTab === 'siswa'} class="tab" class:active={activeTab === 'siswa'} onclick={() => setTab('siswa')}>
         <Icon name="users" size={18} /> Data Siswa
       </button>
-      <button class="tab" class:active={activeTab === 'kelas'} onclick={() => setTab('kelas')}>
+      <button type="button" role="tab" aria-selected={activeTab === 'kelas'} class="tab" class:active={activeTab === 'kelas'} onclick={() => setTab('kelas')}>
         <Icon name="layout" size={18} /> Master Kelas
       </button>
-      <button class="tab" class:active={activeTab === 'rombel'} onclick={() => setTab('rombel')}>
+      <button type="button" role="tab" aria-selected={activeTab === 'rombel'} class="tab" class:active={activeTab === 'rombel'} onclick={() => setTab('rombel')}>
         <Icon name="archive" size={18} /> Rombongan Belajar
       </button>
     </div>
@@ -77,21 +77,22 @@
   .workspace {
     display: flex;
     flex-direction: column;
-    height: calc(100vh - 70px); /* minus main header height */
+    min-height: calc(100vh - 110px);
     background: #f8fafc;
   }
 
   .workspace-header {
     background: white;
     border-bottom: 1px solid #e2e8f0;
-    padding: 1.5rem 2rem 0 2rem;
+    padding: 1.25rem 1.5rem 0;
   }
 
   .breadcrumb {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 0.5rem;
-    margin-bottom: 1.5rem;
+    margin-bottom: 1rem;
   }
 
   .btn-text {
@@ -120,20 +121,27 @@
 
   .tabs {
     display: flex;
-    gap: 2rem;
+    gap: 1.25rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tabs::-webkit-scrollbar {
+    display: none;
   }
 
   .tab {
     background: none;
     border: none;
     padding: 0.75rem 0;
-    font-size: 1rem;
+    font-size: 0.95rem;
     font-weight: 600;
     color: #64748b;
     cursor: pointer;
     display: flex;
     align-items: center;
     gap: 0.5rem;
+    white-space: nowrap;
+    flex-shrink: 0;
     border-bottom: 3px solid transparent;
     transition: all 0.2s;
   }

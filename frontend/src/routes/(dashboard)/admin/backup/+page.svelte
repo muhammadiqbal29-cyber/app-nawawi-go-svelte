@@ -1,4 +1,5 @@
 <script>
+  import { onDestroy } from 'svelte';
   import { modalStore } from '$lib/modal.svelte.js';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { toastStore } from '$lib/toast.svelte.js';
@@ -14,6 +15,14 @@
   let restoreError = $state('');
 
   let fileInput;
+  let pollInterval = null;
+
+  onDestroy(() => {
+    if (pollInterval) {
+      clearInterval(pollInterval);
+      pollInterval = null;
+    }
+  });
 
   async function handleTriggerBackup() {
     if (
@@ -101,8 +110,10 @@
 
     if (
       !(await modalStore.show({
-        message:
-          'PERINGATAN BAHAYA: Merestore database akan MENIMPA semua data yang ada di sistem saat ini dengan data dari file backup. Pastikan ini adalah tindakan yang benar. Lanjutkan?'
+        title: 'PERINGATAN: Restore Database?',
+        message: `Merestore "${file.name}" akan MENIMPA semua data yang ada di sistem saat ini. Tindakan ini tidak bisa dibatalkan. Lanjutkan?`,
+        confirmText: 'Ya, Timpa & Restore',
+        variant: 'danger'
       }))
     ) {
       fileInput.value = '';
@@ -112,9 +123,8 @@
     isRestoring = true;
     restoreMessage = '';
     restoreError = '';
-    
-    // Tampilkan Toast Melayang (60 detik)
-    toastStore.show('Memulihkan database di background. Mohon tunggu...', 'info', 60000);
+
+    toastStore.show('Memulihkan database di background. Mohon tunggu...', 'info', 8000);
 
     const formData = new FormData();
     formData.append('backup_file', file);
@@ -129,13 +139,14 @@
 
       if (!res.ok) {
         restoreError = data.message || 'Gagal merestore database.';
+        toastStore.show(restoreError, 'error');
         isRestoring = false;
         if (fileInput) fileInput.value = '';
         return;
       }
 
-      // Mulai polling status
-      const pollInterval = setInterval(async () => {
+      if (pollInterval) clearInterval(pollInterval);
+      pollInterval = setInterval(async () => {
         try {
           const statusRes = await fetch(`${apiUrl}/api/backup/status`, {
             credentials: 'include'
@@ -144,20 +155,24 @@
             const statusData = await statusRes.json();
             if (!statusData.is_restoring) {
               clearInterval(pollInterval);
+              pollInterval = null;
               isRestoring = false;
               if (fileInput) fileInput.value = '';
-              
+
               if (statusData.error) {
                 restoreError = `Gagal merestore database: ${statusData.error}`;
+                toastStore.show(restoreError, 'error');
               } else {
-                restoreMessage = 'Proses Restore Selesai! Database telah dipulihkan. Halaman akan dimuat ulang...';
+                restoreMessage =
+                  'Proses Restore Selesai! Database telah dipulihkan. Halaman akan dimuat ulang...';
+                toastStore.show('Restore database selesai!', 'success');
                 setTimeout(() => {
                   window.location.reload();
                 }, 2000);
               }
             }
           }
-        } catch (e) {
+        } catch {
           // Abaikan error polling sementara
         }
       }, 3000);
@@ -207,9 +222,10 @@
 
         <div class="button-group">
           <button
+            type="button"
             class="btn-primary"
             onclick={handleTriggerBackup}
-            disabled={isTriggering || isDownloading}
+            disabled={isTriggering || isDownloading || isRestoring}
           >
             {#if isTriggering}
               <Icon name="loader" size={18} class="spin" />
@@ -220,9 +236,10 @@
             {/if}
           </button>
           <button
+            type="button"
             class="btn-secondary"
             onclick={handleDownloadBackup}
-            disabled={isTriggering || isDownloading}
+            disabled={isTriggering || isDownloading || isRestoring}
           >
             {#if isDownloading}
               <Icon name="loader" size={18} class="spin" />
@@ -265,18 +282,16 @@
           <div class="alert alert-error">{restoreError}</div>
         {/if}
 
-        <div
+        <button
+          type="button"
           class="upload-area"
           onclick={() => !isRestoring && fileInput.click()}
-          class:disabled={isRestoring}
-          role="button"
-          tabindex="0"
-          onkeypress={(e) => e.key === 'Enter' && !isRestoring && fileInput.click()}
+          disabled={isRestoring}
         >
           <Icon name="uploadCloud" size={32} class="upload-icon" />
           <span class="upload-title">Klik untuk Mengunggah File Backup</span>
           <span class="upload-subtitle">Hanya ekstensi .enc didukung</span>
-        </div>
+        </button>
         <input
           type="file"
           accept=".enc"
@@ -424,6 +439,7 @@
 
   .button-group {
     display: flex;
+    flex-wrap: wrap;
     gap: 1rem;
     margin-top: auto;
   }
@@ -473,6 +489,7 @@
   }
 
   .upload-area {
+    width: 100%;
     border: 2px dashed #cbd5e1;
     border-radius: 1rem;
     padding: 2rem;
@@ -486,20 +503,20 @@
     gap: 0.5rem;
     margin-top: auto;
   }
-  .upload-area:hover:not(.disabled) {
+  .upload-area:hover:not(:disabled) {
     border-color: #ef4444;
     background: #fef2f2;
   }
-  .upload-area.disabled {
+  .upload-area:disabled {
     opacity: 0.6;
     cursor: not-allowed;
   }
-  .upload-icon {
+  :global(.upload-area .upload-icon) {
     color: #94a3b8;
     margin-bottom: 0.5rem;
     transition: color 0.2s;
   }
-  .upload-area:hover:not(.disabled) .upload-icon {
+  .upload-area:hover:not(:disabled) :global(.upload-icon) {
     color: #ef4444;
   }
   .upload-title {

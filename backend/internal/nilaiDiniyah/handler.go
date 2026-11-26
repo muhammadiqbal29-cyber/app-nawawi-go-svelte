@@ -545,13 +545,17 @@ func buildRaporDiniyahData(
 		}
 	}
 
+	var tahunAjaran models.TahunAjaran
+	database.DB.First(&tahunAjaran, taID)
+
 	return map[string]interface{}{
-		"siswa":       siswa,
-		"kelas":       kelas,
-		"rombel":      riwayat.Rombel,
-		"sekolah":     sekolah,
-		"semester":    semester,
-		"mapel_nilai": result,
+		"siswa":        siswa,
+		"kelas":        kelas,
+		"rombel":       riwayat.Rombel,
+		"sekolah":      sekolah,
+		"semester":     semester,
+		"tahun_ajaran": tahunAjaran,
+		"mapel_nilai":  result,
 	}, nil
 }
 

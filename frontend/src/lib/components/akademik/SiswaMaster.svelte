@@ -1,7 +1,7 @@
 <script>
   import { toastStore } from '$lib/toast.svelte.js';
   import { modalStore } from '$lib/modal.svelte.js';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import Icon from '$lib/components/ui/Icon.svelte';
 
@@ -36,6 +36,10 @@
   // Form states
   let showModalForm = $state(false);
   let saving = $state(false);
+  let checkingNis = $state(false);
+  let deletingId = $state(null);
+  let bulkDeleting = $state(false);
+  let modalError = $state('');
   let magicPullMode = $state(false);
 
   let form = $state({
@@ -52,7 +56,7 @@
     nama_ibu: '',
     telepon_ortu: '',
     status: 'Aktif',
-    sekolah_id: Number(sekolahId),
+    sekolah_id: untrack(() => Number(sekolahId)),
     kelas_id: null
   });
 
@@ -147,19 +151,28 @@
       sekolah_id: Number(sekolahId),
       kelas_id: null
     };
+    modalError = '';
     magicPullMode = false;
   }
 
   async function checkNIS() {
-    if (!form.nis || form.nis.length < 2) return;
+    if (!form.nis || form.nis.trim().length < 2) {
+      toastStore.show('Masukkan NIS minimal 2 karakter terlebih dahulu.', 'warning');
+      return;
+    }
+    checkingNis = true;
+    modalError = '';
     try {
-      const res = await fetch(`${apiUrl}/api/siswa/check/${form.nis}`, { credentials: 'include' });
+      const res = await fetch(`${apiUrl}/api/siswa/check/${encodeURIComponent(form.nis.trim())}`, {
+        credentials: 'include'
+      });
       if (res.ok) {
         const data = await res.json();
-        // Magic Pull!
         if (
           await modalStore.show({
-            message: `Data ditemukan: ${data.nama_lengkap} (Status saat ini: ${data.status}). Apakah Anda ingin menarik data biodatanya?`
+            title: 'Data Siswa Ditemukan',
+            message: `Ditemukan biodata: ${data.nama_lengkap} (Status: ${data.status}). Tarik biodata siswa ini untuk mutasi/pendaftaran?`,
+            confirmText: 'Ya, Tarik Biodata'
           })
         ) {
           form.nisn = data.nisn || '';
@@ -172,33 +185,36 @@
           form.nama_ayah = data.nama_ayah;
           form.nama_ibu = data.nama_ibu;
           form.telepon_ortu = data.telepon_ortu;
-          // Note: Kita membiarkan ID-nya 0 agar server membuat record baru (atau mengupdate, tergantung arsitektur).
-          // Karena kita pakai Option 1 (Single Identity), kita seharusnya melakukan UPDATE (Mutasi) pada data lama tersebut.
-          // Untuk versi ini, kita asumsikan server menggunakan UpdateSiswaHandler jika form.id != 0
           form.id = data.id;
           magicPullMode = true;
         }
       } else if (res.status === 404) {
         toastStore.show('NIS belum terdaftar. Silakan isi biodata baru.', 'info');
-        magicPullMode = true; // Buka sisa form
+        magicPullMode = true;
+      } else {
+        modalError = 'Gagal mengecek NIS. Silakan isi biodata secara manual.';
+        magicPullMode = true;
       }
     } catch (err) {
       console.error(err);
+      toastStore.show('Koneksi gagal saat mengecek NIS. Form dibuka untuk pengisian manual.', 'warning');
+      magicPullMode = true;
+    } finally {
+      checkingNis = false;
     }
   }
 
   async function saveSiswa() {
     saving = true;
+    modalError = '';
     try {
       let url = `${apiUrl}/api/siswa`;
       let method = 'POST';
 
       if (magicPullMode && form.id > 0) {
-        // Ini adalah Mutasi Lintas Sekolah
         url = `${apiUrl}/api/siswa/mutasi`;
         method = 'POST';
       } else if (form.id > 0) {
-        // Edit biasa (dalam sekolah yang sama)
         url = `${apiUrl}/api/siswa/${form.id}`;
         method = 'PUT';
       }
@@ -207,7 +223,7 @@
         method: method,
         headers: {
           'Content-Type': 'application/json',
-          'X-Sekolah-ID': sekolahId.toString() // Wajib disisipkan untuk tenant isolation
+          'X-Sekolah-ID': sekolahId.toString()
         },
         body: JSON.stringify(form),
         credentials: 'include'
@@ -215,26 +231,33 @@
 
       if (res.ok) {
         showModalForm = false;
-        toastStore.show('Data berhasil disimpan!', 'info');
+        toastStore.show('Data siswa berhasil disimpan!', 'success');
         loadData();
       } else {
-        const errBody = await res.json();
-        toastStore.show(errBody.message || 'Gagal menyimpan', 'info');
+        const errBody = await res.json().catch(() => ({}));
+        modalError = errBody.message || 'Gagal menyimpan data siswa.';
+        toastStore.show(modalError, 'error');
       }
     } catch (err) {
-      toastStore.show(`Error: ${err.message}`, 'info');
+      modalError = `Error: ${err.message}`;
+      toastStore.show(modalError, 'error');
     } finally {
       saving = false;
     }
   }
 
   async function deleteSiswa(id, nama) {
+    if (deletingId || bulkDeleting) return;
     if (
       !(await modalStore.show({
-        message: `Apakah Anda yakin ingin menghapus siswa "${nama}"? (Data akan dipindahkan ke bak sampah)`
+        title: 'Hapus Siswa?',
+        message: `Apakah Anda yakin ingin menghapus siswa "${nama}"? (Data dipindahkan ke bak sampah)`,
+        confirmText: 'Ya, Hapus',
+        variant: 'danger'
       }))
     )
       return;
+    deletingId = id;
     try {
       const res = await fetch(`${apiUrl}/api/siswa/${id}`, {
         method: 'DELETE',
@@ -242,32 +265,37 @@
         credentials: 'include'
       });
       if (res.ok) {
-        toastStore.show('Siswa berhasil dipindahkan ke bak sampah', 'info');
-        // Remove from selection if exists
-        selectedSiswa = selectedSiswa.filter(sId => sId !== id);
+        toastStore.show('Siswa berhasil dipindahkan ke bak sampah', 'success');
+        selectedSiswa = selectedSiswa.filter((sId) => sId !== id);
         loadData();
       } else {
-        const body = await res.json();
-        toastStore.show(body.message || 'Gagal menghapus siswa', 'info');
+        const body = await res.json().catch(() => ({}));
+        toastStore.show(body.message || 'Gagal menghapus siswa', 'error');
       }
     } catch (err) {
-      toastStore.show(`Error: ${err.message}`, 'info');
+      toastStore.show(`Error: ${err.message}`, 'error');
+    } finally {
+      deletingId = null;
     }
   }
 
   async function bulkDeleteSiswa() {
-    if (selectedSiswa.length === 0) return;
+    if (selectedSiswa.length === 0 || bulkDeleting) return;
     if (
       !(await modalStore.show({
-        message: `Apakah Anda yakin ingin menghapus ${selectedSiswa.length} siswa terpilih? (Data akan dipindahkan ke bak sampah)`
+        title: 'Hapus Siswa Terpilih?',
+        message: `Apakah Anda yakin ingin menghapus ${selectedSiswa.length} siswa terpilih? (Data dipindahkan ke bak sampah)`,
+        confirmText: 'Ya, Hapus Semua',
+        variant: 'danger'
       }))
     )
       return;
-    
+
+    bulkDeleting = true;
     try {
       const res = await fetch(`${apiUrl}/api/siswa/bulk`, {
         method: 'DELETE',
-        headers: { 
+        headers: {
           'X-Sekolah-ID': sekolahId.toString(),
           'Content-Type': 'application/json'
         },
@@ -275,15 +303,17 @@
         credentials: 'include'
       });
       if (res.ok) {
-        toastStore.show('Siswa terpilih berhasil dipindahkan ke bak sampah', 'info');
+        toastStore.show(`${selectedSiswa.length} siswa dipindahkan ke bak sampah`, 'success');
         selectedSiswa = [];
         loadData();
       } else {
-        const body = await res.json();
-        toastStore.show(body.message || 'Gagal menghapus siswa secara masal', 'info');
+        const body = await res.json().catch(() => ({}));
+        toastStore.show(body.message || 'Gagal menghapus siswa secara masal', 'error');
       }
     } catch (err) {
-      toastStore.show(`Error: ${err.message}`, 'info');
+      toastStore.show(`Error: ${err.message}`, 'error');
+    } finally {
+      bulkDeleting = false;
     }
   }
 
@@ -294,7 +324,7 @@
 
   async function handleImport() {
     if (!importFile) {
-      toastStore.show('Pilih file Excel terlebih dahulu', 'info');
+      toastStore.show('Pilih file Excel terlebih dahulu', 'warning');
       return;
     }
     importing = true;
@@ -307,20 +337,21 @@
         body: formData,
         credentials: 'include'
       });
-      const body = await res.json();
+      const body = await res.json().catch(() => ({}));
       if (res.ok) {
         toastStore.show(
           `${body.data.message}\nBerhasil masuk: ${body.data.berhasil} anak\nMutasi otomatis: ${body.data.dimutasi} anak\nDilewati (Duplikat): ${body.data.dilewati} anak`,
-          'info'
+          'success',
+          6000
         );
         showModalImport = false;
         importFile = null;
         loadData();
       } else {
-        toastStore.show(body.message || 'Gagal mengimport Excel', 'info');
+        toastStore.show(body.message || 'Gagal mengimport Excel', 'error');
       }
     } catch (err) {
-      toastStore.show(`Error: ${err.message}`, 'info');
+      toastStore.show(`Error: ${err.message}`, 'error');
     } finally {
       importing = false;
     }
@@ -331,6 +362,7 @@
   <div class="header-action">
     <div>
       <button
+        type="button"
         class="btn-secondary"
         onclick={() => goto('/akademik')}
         style="margin-bottom: 0.5rem; display: inline-flex; align-items: center; gap: 0.5rem;"
@@ -341,39 +373,71 @@
       <p class="page-subtitle">Kelola data peserta didik, profil, dan mutasi.</p>
     </div>
 
-    <div style="display: flex; gap: 1rem; align-items: center;">
+    <div class="toolbar-actions">
       {#if selectedSiswa.length > 0}
-        <button class="btn-primary" style="background-color: var(--color-error, #ef4444);" onclick={bulkDeleteSiswa}>
-          <Icon name="trash" size={16} /> Hapus {selectedSiswa.length} Terpilih
+        <button type="button" class="btn-primary" style="background-color: var(--color-error, #ef4444);" onclick={bulkDeleteSiswa} disabled={bulkDeleting}>
+          <Icon name="trash" size={16} /> {bulkDeleting ? 'Menghapus...' : `Hapus ${selectedSiswa.length} Terpilih`}
         </button>
       {/if}
       <select
         bind:value={statusFilter}
+        aria-label="Filter status siswa"
         onchange={() => {
           page = 1;
           selectedSiswa = [];
           loadData();
         }}
         class="form-input"
-        style="width: 150px;"
+        style="width: auto; min-width: 140px;"
       >
         <option value="Aktif">Aktif</option>
         <option value="Lulus">Lulus / Alumni</option>
         <option value="Pindah">Pindah</option>
       </select>
-      <input
-        type="text"
-        class="form-input"
-        placeholder="Cari nama / NISN..."
-        bind:value={search}
-        onkeydown={(e) => {
-          if (e.key === 'Enter') {
+      <div class="search-action-group">
+        <input
+          type="text"
+          class="form-input search-field"
+          placeholder="Cari nama / NISN..."
+          bind:value={search}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') {
+              page = 1;
+              selectedSiswa = [];
+              loadData();
+            }
+          }}
+        />
+        {#if search}
+          <button
+            type="button"
+            class="btn-secondary btn-compact"
+            aria-label="Reset pencarian"
+            onclick={() => {
+              search = '';
+              page = 1;
+              selectedSiswa = [];
+              loadData();
+            }}
+          >
+            <Icon name="x" size={15} />
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="btn-secondary btn-compact"
+          aria-label="Cari siswa"
+          onclick={() => {
             page = 1;
+            selectedSiswa = [];
             loadData();
-          }
-        }}
-      />
+          }}
+        >
+          <Icon name="search" size={15} /> Cari
+        </button>
+      </div>
       <button
+        type="button"
         class="btn-secondary"
         onclick={() => {
           importFile = null;
@@ -383,6 +447,7 @@
         Import Excel
       </button>
       <button
+        type="button"
         class="btn-primary"
         onclick={() => {
           resetForm();
@@ -433,6 +498,7 @@
               <td>{s.tahun_ajaran || '-'}</td>
               <td>
                 <button
+                  type="button"
                   class="btn-icon text-blue"
                   title="Profil Lengkap"
                   onclick={() => {
@@ -443,11 +509,13 @@
                   <Icon name="user" size={16} /> Profil
                 </button>
                 <button
+                  type="button"
                   class="btn-icon text-yellow"
                   title="Edit"
                   onclick={() => {
                     form = { ...s };
                     form.tanggal_lahir = form.tanggal_lahir ? form.tanggal_lahir.split('T')[0] : '';
+                    modalError = '';
                     magicPullMode = false;
                     showModalForm = true;
                   }}
@@ -455,17 +523,19 @@
                   <Icon name="edit" size={16} /> Edit
                 </button>
                 <button
+                  type="button"
                   class="btn-icon text-red"
                   title="Hapus"
+                  disabled={deletingId === s.id || bulkDeleting}
                   onclick={() => deleteSiswa(s.id, s.nama_lengkap)}
                 >
-                  <Icon name="trash" size={16} /> Hapus
+                  <Icon name="trash" size={16} /> {deletingId === s.id ? 'Proses...' : 'Hapus'}
                 </button>
               </td>
             </tr>
           {/each}
           {#if siswaData.length === 0}
-            <tr><td colspan="5" style="text-align: center;">Tidak ada siswa.</td></tr>
+            <tr><td colspan="7" style="text-align: center; padding: 2rem; color: #64748b;">Tidak ada siswa.</td></tr>
           {/if}
         </tbody>
       </table>
@@ -474,15 +544,18 @@
     {#if siswaMeta && siswaMeta.total_pages > 1}
       <div class="pagination">
         <button
+          type="button"
           class="btn-secondary"
           disabled={siswaMeta.page <= 1}
           onclick={() => {
             page--;
+            selectedSiswa = [];
             loadData();
           }}>Sebelumnya</button
         >
         <span>Hal {siswaMeta.page} / {siswaMeta.total_pages}</span>
         <button
+          type="button"
           class="btn-secondary"
           disabled={siswaMeta.page >= siswaMeta.total_pages}
           onclick={() => {
@@ -498,19 +571,25 @@
 
 <!-- Modal Form Siswa -->
 {#if showModalForm}
-  <div class="modal-backdrop">
-    <div class="modal" style="max-width: 600px;">
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" onclick={(e) => { if (e.target === e.currentTarget && !saving) showModalForm = false; }}>
+    <div class="modal" style="max-width: 600px;" role="dialog" aria-modal="true">
       <div class="modal-header">
         <h3>{form.id === 0 ? 'Pendaftaran Siswa Baru' : 'Edit Biodata Siswa'}</h3>
-        <button class="close-btn" onclick={() => (showModalForm = false)}
+        <button type="button" class="close-btn" aria-label="Tutup modal" onclick={() => (showModalForm = false)}
           ><Icon name="x" size={20} /></button
         >
       </div>
       <div class="modal-body" style="max-height: 70vh; overflow-y: auto;">
-        <div class="form-group" style="display: flex; gap: 1rem; align-items: flex-end;">
-          <div style="flex: 1;">
-            <label>NIS (Sekolah) *</label>
+        {#if modalError}
+          <div class="error-message" style="padding: 0.75rem 1rem; margin-bottom: 1rem; text-align: left;" role="alert">{modalError}</div>
+        {/if}
+        <div class="form-group" style="display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end;">
+          <div style="flex: 1; min-width: 180px;">
+            <label for="siswa-nis">NIS (Sekolah) *</label>
             <input
+              id="siswa-nis"
               type="text"
               class="form-input"
               bind:value={form.nis}
@@ -519,24 +598,29 @@
             />
           </div>
           {#if form.id === 0 && !magicPullMode}
-            <button class="btn-primary" onclick={checkNIS} type="button">Cek Data</button>
+            <button class="btn-primary" onclick={checkNIS} disabled={checkingNis} type="button">
+              {checkingNis ? 'Mengecek...' : 'Cek Data'}
+            </button>
+            <button class="btn-secondary" onclick={() => (magicPullMode = true)} type="button">
+              Isi Manual
+            </button>
           {/if}
         </div>
 
         {#if magicPullMode || form.id > 0}
           <div class="form-group" style="margin-top: 1rem;">
-            <label>Nama Lengkap *</label>
-            <input type="text" class="form-input" bind:value={form.nama_lengkap} required />
+            <label for="siswa-nama">Nama Lengkap *</label>
+            <input id="siswa-nama" type="text" class="form-input" bind:value={form.nama_lengkap} required />
           </div>
 
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+          <div class="form-two-col">
             <div class="form-group">
-              <label>NISN</label>
-              <input type="text" class="form-input" bind:value={form.nisn} maxlength="10" />
+              <label for="siswa-nisn">NISN</label>
+              <input id="siswa-nisn" type="text" class="form-input" bind:value={form.nisn} maxlength="10" />
             </div>
             <div class="form-group">
-              <label>Jenis Kelamin</label>
-              <select class="form-input" bind:value={form.jenis_kelamin}>
+              <label for="siswa-jk">Jenis Kelamin</label>
+              <select id="siswa-jk" class="form-input" bind:value={form.jenis_kelamin}>
                 <option value="L">Laki-laki</option>
                 <option value="P">Perempuan</option>
               </select>
@@ -544,9 +628,10 @@
           </div>
 
           <div class="form-group">
-            <label>Tempat, Tanggal Lahir</label>
-            <div style="display: flex; gap: 1rem;">
+            <label for="siswa-kota">Tempat, Tanggal Lahir</label>
+            <div class="form-two-col">
               <input
+                id="siswa-kota"
                 type="text"
                 class="form-input"
                 bind:value={form.tempat_lahir}
@@ -555,6 +640,7 @@
               <input
                 type="text"
                 class="form-input"
+                aria-label="Tanggal lahir DD/MM/YYYY"
                 placeholder="DD/MM/YYYY"
                 bind:value={displayTanggalLahir}
                 oninput={() => (form.tanggal_lahir = parseDate(displayTanggalLahir))}
@@ -565,23 +651,23 @@
           <hr style="margin: 1.5rem 0;" />
           <h4 style="margin-bottom: 1rem;">Data Orang Tua</h4>
           <div class="form-group">
-            <label>Nama Ayah</label>
-            <input type="text" class="form-input" bind:value={form.nama_ayah} />
+            <label for="siswa-ayah">Nama Ayah</label>
+            <input id="siswa-ayah" type="text" class="form-input" bind:value={form.nama_ayah} />
           </div>
           <div class="form-group">
-            <label>Nama Ibu</label>
-            <input type="text" class="form-input" bind:value={form.nama_ibu} />
+            <label for="siswa-ibu">Nama Ibu</label>
+            <input id="siswa-ibu" type="text" class="form-input" bind:value={form.nama_ibu} />
           </div>
           <div class="form-group">
-            <label>No. HP Orang Tua / Wali</label>
-            <input type="text" class="form-input" bind:value={form.telepon_ortu} />
+            <label for="siswa-telp">No. HP Orang Tua / Wali</label>
+            <input id="siswa-telp" type="text" class="form-input" bind:value={form.telepon_ortu} />
           </div>
         {/if}
       </div>
       <div class="modal-footer">
-        <button class="btn-secondary" onclick={() => (showModalForm = false)}>Batal</button>
+        <button type="button" class="btn-secondary" onclick={() => (showModalForm = false)}>Batal</button>
         {#if magicPullMode || form.id > 0}
-          <button class="btn-primary" disabled={saving} onclick={saveSiswa}>
+          <button type="button" class="btn-primary" disabled={saving} onclick={saveSiswa}>
             {saving ? 'Menyimpan...' : 'Simpan Data Siswa'}
           </button>
         {/if}
@@ -592,11 +678,13 @@
 
 <!-- Drawer Profil -->
 {#if showProfile && currentSiswa}
-  <div class="modal-backdrop" style="justify-content: center;">
-    <div class="modal" style="width: 400px; display: flex; flex-direction: column;">
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" style="justify-content: center;" onclick={(e) => { if (e.target === e.currentTarget) showProfile = false; }}>
+    <div class="modal" style="width: 400px; max-width: 95vw; display: flex; flex-direction: column;" role="dialog" aria-modal="true">
       <div class="modal-header" style="background: var(--color-primary, #22c55e); color: white;">
         <h3>Profil Siswa</h3>
-        <button class="close-btn" style="color: white;" onclick={() => (showProfile = false)}
+        <button type="button" class="close-btn" style="color: white;" aria-label="Tutup profil" onclick={() => (showProfile = false)}
           ><Icon name="x" size={20} /></button
         >
       </div>
@@ -663,7 +751,7 @@
     <div class="modal" style="max-width: 500px;">
       <div class="modal-header">
         <h3>Import Data Siswa (Excel)</h3>
-        <button class="close-btn" onclick={() => (showModalImport = false)}
+        <button type="button" class="close-btn" aria-label="Tutup modal" onclick={() => (showModalImport = false)}
           ><Icon name="x" size={20} /></button
         >
       </div>
@@ -678,15 +766,16 @@
             href="/Template_Import_Siswa.xlsx"
             download="Template_Import_Siswa.xlsx"
             class="btn-secondary"
-            style="width: 100%; justify-content: center; display:flex; text-decoration: none;"
+            style="width: 100%; justify-content: center; display:flex; align-items: center; gap: 0.4rem; text-decoration: none;"
           >
-            ⬇️ Download Template Excel
+            <Icon name="download" size={16} /> Download Template Excel
           </a>
         </div>
 
         <div class="form-group">
-          <label>File Excel (.xlsx)</label>
+          <label for="siswa-import-file">File Excel (.xlsx)</label>
           <input
+            id="siswa-import-file"
             type="file"
             accept=".xlsx"
             class="form-input"
@@ -695,8 +784,8 @@
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn-secondary" onclick={() => (showModalImport = false)}>Batal</button>
-        <button class="btn-primary" disabled={!importFile || importing} onclick={handleImport}>
+        <button type="button" class="btn-secondary" onclick={() => (showModalImport = false)}>Batal</button>
+        <button type="button" class="btn-primary" disabled={!importFile || importing} onclick={handleImport}>
           {importing ? 'Memproses...' : 'Mulai Import'}
         </button>
       </div>
@@ -717,6 +806,36 @@
     margin-bottom: 2rem;
     flex-wrap: wrap;
     gap: 1rem;
+  }
+  .toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    align-items: center;
+  }
+  .search-action-group {
+    display: flex;
+    gap: 0.4rem;
+    align-items: center;
+  }
+  .search-field {
+    min-width: 180px;
+  }
+  .btn-compact {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.6rem 0.8rem !important;
+  }
+  .form-two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+  }
+  @media (max-width: 640px) {
+    .form-two-col {
+      grid-template-columns: 1fr;
+    }
   }
   .page-title {
     font-size: 1.5rem;

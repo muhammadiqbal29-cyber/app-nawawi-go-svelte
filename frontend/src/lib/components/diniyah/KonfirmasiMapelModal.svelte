@@ -38,8 +38,8 @@
 <svelte:window onkeydown={isOpen ? handleKeydown : null} />
 
 {#if isOpen && mapel}
-  <!-- svelte-ignore a11y-click-events-have-key-events -->
-  <!-- svelte-ignore a11y-no-static-element-interactions -->
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="modal-backdrop"
     onclick={handleBackdropClick}
@@ -50,7 +50,9 @@
       role="dialog"
       aria-modal="true"
       aria-labelledby="konfirmasi-title"
+      tabindex="-1"
       transition:scale={{ duration: 220, easing: cubicOut, start: 0.92 }}
+      onclick={(e) => e.stopPropagation()}
     >
       <!-- Icon peringatan -->
       <div class="modal-icon-wrap">
@@ -65,14 +67,13 @@
 
       <!-- Konten -->
       <div class="modal-content">
-        <h3 id="konfirmasi-title" class="modal-title">Mapel Ini Sudah Ada Pengampunya</h3>
+        <h3 id="konfirmasi-title" class="modal-title">Mapel Ini Sudah Diklaim</h3>
         <p class="modal-desc">
-          Mapel <strong>{mapel.nama_mapel}</strong> sudah diklaim oleh
+          Mapel <strong>{mapel.nama_mapel}</strong> diklaim oleh
           <strong class="guru-nama">{mapel.guru_pengampu_nama || 'Guru Lain'}</strong>.
         </p>
         <p class="modal-desc-sub">
-          Kamu yakin mau masuk dan input nilai di sini? Nilai yang kamu simpan
-          akan menimpa data yang ada.
+          Jika Anda melanjutkan, lembar ini akan terbuka dalam mode <strong>hanya lihat (read-only)</strong> agar tidak menimpa data guru pengampu.
         </p>
       </div>
 
@@ -92,7 +93,7 @@
           class="btn-lanjut"
           onclick={handleLanjutkan}
         >
-          Ya, Lanjutkan
+          Ya, Lihat Nilai
         </button>
       </div>
     </div>

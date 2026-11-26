@@ -5,11 +5,17 @@
 
   onMount(() => {
     if (typeof window !== 'undefined') {
-      sessionStorage.removeItem('rapor_ujian_tahfiz_kelas');
-      sessionStorage.removeItem('rapor_ujian_tahfiz_v2_kelas');
-      sessionStorage.removeItem('rapor_diniyah_kelas');
-      sessionStorage.removeItem('rapor_keseharian_kelas');
-      sessionStorage.removeItem('rapor_tahsin_kelas');
+      [
+        'rapor_ujian_tahfiz_kelas',
+        'rapor_ujian_tahfiz_v2_kelas',
+        'rapor_kelulusan_kelas',
+        'rapor_kelulusan_v2_kelas',
+        'rapor_tasmi_kelas',
+        'rapor_tasmi_v2_kelas',
+        'rapor_diniyah_kelas',
+        'rapor_keseharian_kelas',
+        'rapor_tahsin_kelas'
+      ].forEach((k) => sessionStorage.removeItem(k));
     }
   });
   import { guruState } from '$lib/guruState.svelte.js';
@@ -21,7 +27,9 @@
   let hasPaketAlquran = $derived(
     fiturGuru.includes('paket_alquran') ||
       fiturGuru.includes('input_tahfiz') ||
-      fiturGuru.includes('input_tahfiz_v2')
+      fiturGuru.includes('input_tahfiz_v2') ||
+      fiturGuru.includes('input_tasmi') ||
+      fiturGuru.includes('input_tasmi_v2')
   );
   let hasTahsin = $derived(
     hasPaketAlquran ||
@@ -103,18 +111,6 @@
         abbr: 'ULS',
         gradient: 'linear-gradient(155deg,#FFB25E,#F2942A)',
         shadow: 'rgba(242,148,42,.4)'
-      },
-      {
-        title: 'Lainnya',
-        fullTitle: 'Lainnya',
-        description: 'Menu rapor tambahan.',
-        href: '#',
-        icon: 'plus',
-        abbr: '+',
-        gradient: 'var(--bg, #F6F8F7)',
-        shadow: 'transparent',
-        border: '1.5px dashed #C7CFC9',
-        textColor: 'var(--muted, #7C8681)'
       }
     ].filter(Boolean)
   );
@@ -125,23 +121,38 @@
     <div>
       <p class="eyebrow">Rapor</p>
       <h1>Jenis Rapor</h1>
+      <p class="subtitle">Pilih jenis rapor yang ingin dilihat, dikelola catatannya, atau dicetak.</p>
     </div>
   </div>
 
-  <div class="report-grid-desktop">
-    {#each reportCards as card (card.href)}
-      {#if card.title !== 'Lainnya'}
-      <a class="report-card-desktop" href={card.href}>
-        <div class="card-icon-desktop">
-          <Icon name={card.icon} size={28} />
-        </div>
-        <div class="card-content-desktop">
-          <h2>{card.fullTitle}</h2>
-        </div>
-      </a>
-      {/if}
-    {/each}
-  </div>
+  {#if !guruState.activeSekolahId}
+    <div class="empty-rapor">
+      <Icon name="grid" size={40} />
+      <p>Silakan pilih jenjang sekolah terlebih dahulu.</p>
+      <button type="button" class="btn-pick-jenjang" onclick={() => (guruState.showJenjangModal = true)}>
+        Pilih Jenjang
+      </button>
+    </div>
+  {:else if reportCards.length === 0}
+    <div class="empty-rapor">
+      <Icon name="info" size={40} />
+      <p>Belum ada fitur rapor yang aktif pada hak akses jenjang ini.</p>
+    </div>
+  {:else}
+    <div class="report-grid-desktop">
+      {#each reportCards as card (card.href)}
+        <a class="report-card-desktop" href={card.href}>
+          <div class="card-icon-desktop">
+            <Icon name={card.icon} size={28} />
+          </div>
+          <div class="card-content-desktop">
+            <h2>{card.fullTitle}</h2>
+            <p>{card.description}</p>
+          </div>
+        </a>
+      {/each}
+    </div>
+  {/if}
 </div>
 
 <main class="sheet-page mobile-app-ui" style="padding-top: 0 !important;">
@@ -149,16 +160,29 @@
     <h1 class="page-title">Jenis Rapor</h1>
   </div>
 
-  <div class="menu-grid">
-    {#each reportCards as card (card.href)}
-      <a class="menu-item" href={card.href}>
-        <div class="menu-icon" style="background: {card.gradient}; --sh: {card.shadow}; {card.border ? `border: ${card.border};` : ''}">
-          <span style="color: {card.border ? '#9AA39D' : 'white'}; font-weight: 800; font-size: 26px; font-family: 'Plus Jakarta Sans', sans-serif;">{card.abbr}</span>
-        </div>
-        <div class="menu-label" style="{card.textColor ? `color: ${card.textColor};` : ''}">{card.title}</div>
-      </a>
-    {/each}
-  </div>
+  {#if !guruState.activeSekolahId}
+    <div class="empty-rapor-mobile">
+      <p>Pilih jenjang sekolah terlebih dahulu untuk melihat daftar rapor.</p>
+      <button type="button" class="btn-pick-jenjang" onclick={() => (guruState.showJenjangModal = true)}>
+        Pilih Jenjang
+      </button>
+    </div>
+  {:else if reportCards.length === 0}
+    <div class="empty-rapor-mobile">
+      <p>Belum ada fitur rapor yang aktif pada hak akses Anda di jenjang ini.</p>
+    </div>
+  {:else}
+    <div class="menu-grid">
+      {#each reportCards as card (card.href)}
+        <a class="menu-item" href={card.href}>
+          <div class="menu-icon" style="background: {card.gradient}; --sh: {card.shadow};">
+            <span style="color: white; font-weight: 800; font-size: 26px; font-family: 'Plus Jakarta Sans', sans-serif;">{card.abbr}</span>
+          </div>
+          <div class="menu-label">{card.title}</div>
+        </a>
+      {/each}
+    </div>
+  {/if}
 </main>
 
 <style>
@@ -258,6 +282,43 @@
     color: #64748b;
     line-height: 1.7;
     font-size: 0.95rem;
+  }
+
+  .empty-rapor,
+  .empty-rapor-mobile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 0.85rem;
+    padding: 3rem 1.5rem;
+    background: #ffffff;
+    border: 1px dashed #cbd5e1;
+    border-radius: 1rem;
+    color: #64748b;
+  }
+
+  .empty-rapor p,
+  .empty-rapor-mobile p {
+    margin: 0;
+    max-width: 420px;
+    line-height: 1.5;
+  }
+
+  .btn-pick-jenjang {
+    background: #12A150;
+    color: #ffffff;
+    border: none;
+    border-radius: 0.65rem;
+    padding: 0.65rem 1.25rem;
+    font-weight: 700;
+    font-size: 0.9rem;
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .btn-pick-jenjang:hover {
+    background: #0e8a43;
   }
 
   /* Mobile Styles (App Launcher Grid) */

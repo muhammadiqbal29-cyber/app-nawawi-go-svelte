@@ -46,48 +46,52 @@
   }
 </script>
 
-<button
-  type="button"
+<div
   class="mapel-card"
   class:selected={isSelected}
   class:my-mapel={isMyMapel}
   class:others-mapel={isOthersMapel}
-  onclick={() => onSelect(mapel)}
-  aria-pressed={isSelected}
 >
-  <!-- Ikon kategori -->
-  <div class="card-icon" class:icon-tulis={mapel.kategori === 'tes_tulis'} class:icon-lisan={mapel.kategori === 'tes_lisan'}>
-    {#if mapel.kategori === 'tes_lisan'}
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-      </svg>
-    {:else}
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
-        <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
-      </svg>
-    {/if}
-  </div>
+  <button
+    type="button"
+    class="mapel-select-btn"
+    onclick={() => onSelect(mapel)}
+    aria-pressed={isSelected}
+  >
+    <!-- Ikon kategori -->
+    <div class="card-icon" class:icon-tulis={mapel.kategori === 'tes_tulis'} class:icon-lisan={mapel.kategori === 'tes_lisan'}>
+      {#if mapel.kategori === 'tes_lisan'}
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+        </svg>
+      {:else}
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
+          <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
+        </svg>
+      {/if}
+    </div>
 
-  <!-- Nama mapel -->
-  <div class="card-body">
-    <span class="mapel-nama">{mapel.nama_mapel}</span>
-    {#if mapel.nama_mapel_arab}
-      <span class="mapel-arab">{mapel.nama_mapel_arab}</span>
-    {/if}
+    <!-- Nama mapel -->
+    <div class="card-body">
+      <span class="mapel-nama">{mapel.nama_mapel}</span>
+      {#if mapel.nama_mapel_arab}
+        <span class="mapel-arab">{mapel.nama_mapel_arab}</span>
+      {/if}
 
-    <!-- Badge status klaim -->
-    {#if isMyMapel}
-      <span class="badge badge-mine">✓ Mapelmu</span>
-    {:else if isOthersMapel}
-      <span class="badge badge-others">🔒 {mapel.guru_pengampu_nama || 'Guru Lain'}</span>
-    {:else}
-      <span class="badge badge-free">Belum diklaim</span>
-    {/if}
-  </div>
+      <!-- Badge status klaim -->
+      {#if isMyMapel}
+        <span class="badge badge-mine">✓ Mapelmu</span>
+      {:else if isOthersMapel}
+        <span class="badge badge-others">🔒 {mapel.guru_pengampu_nama || 'Guru Lain'}</span>
+      {:else}
+        <span class="badge badge-free">Belum diklaim</span>
+      {/if}
+    </div>
+  </button>
 
   <!-- Tombol klaim/lepas -->
-  <div class="card-actions" onclick={(e) => e.stopPropagation()}>
+  <div class="card-actions">
     {#if isMyMapel}
       <button
         type="button"
@@ -115,25 +119,36 @@
   {#if isSelected}
     <div class="selected-dot" aria-hidden="true"></div>
   {/if}
-</button>
+</div>
 
 <style>
   .mapel-card {
     position: relative;
-    display: grid;
-    grid-template-columns: 44px 1fr auto;
+    display: flex;
     align-items: center;
-    gap: 0.75rem;
+    gap: 0.5rem;
     width: 100%;
-    padding: 0.85rem 1rem;
+    padding: 0;
     border: 2px solid #e2e8f0;
     border-radius: 12px;
     background: #fff;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+    overflow: hidden;
+  }
+  .mapel-select-btn {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: 44px 1fr;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.85rem 0.25rem 0.85rem 1rem;
+    border: none;
+    background: transparent;
     cursor: pointer;
     text-align: left;
     font-family: inherit;
-    transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
-    overflow: hidden;
+    color: inherit;
   }
 
   .mapel-card:hover {
@@ -249,6 +264,7 @@
   /* Action buttons */
   .card-actions {
     flex-shrink: 0;
+    padding-right: 0.9rem;
   }
 
   .btn-klaim {

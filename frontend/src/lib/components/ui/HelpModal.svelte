@@ -1,77 +1,148 @@
 <script>
   import { fade, fly } from 'svelte/transition';
   import Icon from '$lib/components/ui/Icon.svelte';
-  
+
   let { isOpen = $bindable(false), currentPath = '' } = $props();
 
   let activeAccordion = $state(0);
 
   function toggleAccordion(index) {
-    if (activeAccordion === index) {
-      activeAccordion = -1;
-    } else {
-      activeAccordion = index;
-    }
+    activeAccordion = activeAccordion === index ? -1 : index;
   }
 
-  // Konten Bantuan Kontekstual Berdasarkan Halaman
   let helpContent = $derived.by(() => {
-    // 1. INPUT NILAI (List Kelas atau Detail Siswa)
-    if (currentPath.includes('/guru/input-nilai') || currentPath.includes('/guru/input-diniyah')) {
+    if (
+      currentPath.includes('/guru/input-nilai') ||
+      currentPath.includes('/guru/input-diniyah')
+    ) {
       return {
         title: 'Bantuan: Input Nilai',
         icon: 'edit',
         items: [
           {
-            title: 'Sistem Anti-Mati Lampu (Offline)',
-            content: 'Anda dapat terus mengetik nilai meskipun internet mati. Data akan diamankan sementara di Brankas Lokal HP/Laptop Anda dan dikirim otomatis saat internet kembali.'
+            title: 'Urutan Mengisi Nilai',
+            text: "Pilih bidang penilaian di tab atas (Al-Qur'an, Diniyah, atau Keseharian), pilih Kelas & Rombel, lalu ketik atau pilih nilai siswa. Perubahan tersimpan otomatis."
           },
           {
-            title: 'Arti Ikon Awan',
-            content: '<ul><li>🟢 <strong>Awan Hijau:</strong> Nilai aman di server.</li><li>🟡 <strong>Awan Kuning:</strong> Nilai sedang antre (internet lemah/putus). Biarkan saja.</li><li>⚪ <strong>Awan Abu:</strong> Belum ada nilai yang diubah.</li></ul>'
+            title: 'Mode Offline ("Anti-Mati Lampu")',
+            text: "Jika sinyal melemah atau putus saat menginput nilai (Tahfiz, Tasmi', Diniyah, Keseharian), nilai disimpan sementara di perangkat dan dikirim otomatis saat koneksi kembali."
           },
           {
-            title: 'Peringatan: Nilai Timpa-Menimpa',
-            content: '<span style="color:#eab308;font-weight:600;">PENTING:</span> Pastikan hanya 1 GURU yang bertugas memasukkan nilai untuk kelas dan mapel yang sama. Jika 2 guru memasukkan nilai untuk anak yang sama saat offline, nilai yang terkirim belakangan akan menimpa nilai sebelumnya.'
+            title: 'Arti Indikator Status Sinkronisasi',
+            bullets: [
+              { label: 'Tidak ada badge:', desc: 'Semua nilai sudah aman tersinkron ke server.' },
+              {
+                label: '🟡 Badge Kuning (N antrean):',
+                desc: 'Nilai menunggu giliran kirim. Ketuk untuk sinkron manual.'
+              },
+              { label: '🔵 Biru Berputar:', desc: 'Sedang mengirim antrean ke server.' },
+              {
+                label: '🔴 Offline / Sesi Berakhir:',
+                desc: 'Data aman di perangkat. Jika sesi habis, ketuk badge merah tersebut untuk Login Tab Baru lalu tekan Coba Sinkronkan.'
+              }
+            ]
+          },
+          {
+            title: 'Peringatan: Hindari Input Ganda Bersamaan',
+            highlight: 'PENTING:',
+            text: 'Pastikan hanya 1 guru yang menginput kelas dan mata pelajaran yang sama secara bersamaan agar nilai yang tersinkron belakangan tidak menimpa nilai guru lain.'
           }
         ]
       };
     }
-    
-    // 2. RAPOR & KELULUSAN
+
     if (currentPath.includes('/guru/rapor')) {
       return {
         title: 'Bantuan: Pengelolaan Rapor',
         icon: 'fileText',
         items: [
           {
-            title: 'Penghitungan Otomatis',
-            content: 'Sistem akan secara otomatis mengakumulasi nilai dari input harian/semester. Anda hanya perlu memberikan Catatan Wali Kelas jika diperlukan.'
+            title: 'Cek Status & Saring Siswa',
+            text: 'Pilih jenis rapor lalu kelas/rombel. Kartu dengan badge warna menandakan nilai siswa sudah masuk; centang "Hanya tampilkan siswa yang telah dinilai" untuk menyaring cepat.'
           },
           {
-            title: 'Fitur Catatan Massal',
-            content: 'Gunakan tombol "Catatan Massal" untuk memberikan catatan rapor dengan cepat ke banyak murid sekaligus tanpa membuka profil mereka satu-satu.'
+            title: 'Isi Catatan Masal & Cetak Rapor Masal',
+            text: 'Gunakan tombol "Isi Catatan Masal" untuk mengisi catatan banyak siswa sekaligus, lalu klik kartu nama siswa untuk mencetak satuan atau tombol hijau "Cetak Rapor Masal" untuk mencetak sekelas / mengunduh arsip ZIP PDF.'
           }
         ]
       };
     }
 
-    // 3. DEFAULT (Dashboard dll)
+    if (currentPath.includes('/guru/konfigurasi')) {
+      return {
+        title: 'Bantuan: Konfigurasi Materi & Penilaian',
+        icon: 'settings',
+        items: [
+          {
+            title: 'Pengaturan Per Jenjang & Tahun',
+            text: 'Pastikan Jenjang dan Tahun Ajaran di header atas sudah sesuai sebelum mengubah target Juz Kelulusan, Indikator Tahsin, Mapel Diniyah, Poin Keseharian, atau Kop & Logo Rapor.'
+          },
+          {
+            title: 'Tombol Simpan di Setiap Sub-Bagian',
+            text: 'Setelah mengubah pengaturan, tekan tombol Simpan dan pastikan muncul notifikasi berhasil sebelum berpindah tab.'
+          }
+        ]
+      };
+    }
+
+    if (
+      currentPath.startsWith('/presensi') ||
+      currentPath.startsWith('/guru/presensi') ||
+      currentPath.startsWith('/guru/kelola-presensi')
+    ) {
+      return {
+        title: 'Bantuan: Presensi & Kehadiran',
+        icon: 'clock',
+        items: [
+          {
+            title: 'Absensi Harian & Perizinan',
+            text: 'Pastikan izin lokasi/GPS browser aktif saat melakukan absen masuk dan pulang. Pengajuan izin/sakit dapat dipantau status persetujuannya pada halaman Riwayat & Izin.'
+          },
+          {
+            title: 'Generate Presensi Massal (Admin/Manajer)',
+            text: 'Periksa kembali guru target, bulan, dan opsi "Timpa data yang sudah ada" sebelum menjalankan generate agar data kehadiran yang sudah benar tidak tertimpa.'
+          }
+        ]
+      };
+    }
+
+    if (
+      currentPath.startsWith('/institusi') ||
+      currentPath.startsWith('/akademik') ||
+      currentPath.startsWith('/admin') ||
+      currentPath.startsWith('/kenaikan-kelas')
+    ) {
+      return {
+        title: 'Panduan Panel Admin',
+        icon: 'shield',
+        items: [
+          {
+            title: 'Urutan Setup Akademik',
+            text: 'Atur unit sekolah & aktifkan Tahun Ajaran/Semester di menu Institusi, lalu kelola kelas/siswa/rombel di Akademik, dan atur hak akses fitur di menu Guru.'
+          },
+          {
+            title: 'Kenaikan Kelas & Bak Sampah',
+            text: 'Periksa pratinjau kenaikan kelas dengan teliti sebelum mengeksekusi promosi massal. Data terhapus sementara masih dapat dipulihkan melalui Bak Sampah sebelum dihapus permanen.'
+          }
+        ]
+      };
+    }
+
     return {
       title: 'Panduan Umum Aplikasi',
       icon: 'info',
       items: [
         {
-          title: 'Navigasi Jenjang & Tahun',
-          content: 'Anda dapat berpindah Jenjang (SD/SMP/SMA) atau merubah Tahun Ajaran melalui menu dropdown di Bilah Atas (Header).'
+          title: '1. Cek Jenjang & Tahun Ajaran',
+          text: 'Sebelum bekerja, pastikan pil Jenjang Sekolah dan Tahun Ajaran / Semester di bagian atas (Header) sudah sesuai. Anda bisa mengetuk pil tersebut untuk berpindah unit atau periode.'
         },
         {
-          title: 'Background Auto-Sync (Sinkronisasi Awal)',
-          content: 'Setiap Anda login atau berpindah jenjang saat sedang online, sistem secara cerdas akan mengunduh seluruh data siswa ke HP Anda agar siap digunakan secara offline kapan saja.'
+          title: '2. Alur Harian & Semester Guru',
+          text: 'Catat absen harian langsung dari Beranda, atur materi di Konfigurasi (awal semester), isi nilai siswa di Input Nilai, lalu kelola catatan & cetak lewat Rapor. Baca penjelasan lengkap pada menu Panduan di sidebar.'
         },
         {
-          title: 'Peringatan: Hindari Tombol Refresh (F5)',
-          content: '<span style="color:#eab308;font-weight:600;">TIPS KUOTA:</span> Jangan menekan tombol Refresh/F5 di browser jika tidak mendesak. Menekan Refresh akan memaksa sistem mengunduh ulang seluruh data dari awal (boros kuota internet). Cukup gunakan menu di sebelah kiri untuk berpindah halaman.'
+          title: '3. Sinkronisasi & Tips Kuota',
+          text: 'Saat online di Portal Guru, data kelas otomatis di-cache agar nilai tetap bisa dibuka saat sinyal lemah. Hindari menekan Refresh (F5) berulang kali agar sistem tidak mengunduh ulang cache dari awal.'
         }
       ]
     };
@@ -80,39 +151,75 @@
   function close() {
     isOpen = false;
   }
+
+  function handleKeydown(e) {
+    if (isOpen && e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    }
+  }
 </script>
 
+<svelte:window onkeydown={handleKeydown} />
+
 {#if isOpen}
-  <!-- svelte-ignore a11y-click-events-have-key-events -->
-  <!-- svelte-ignore a11y-no-static-element-interactions -->
-  <div class="modal-backdrop" transition:fade={{duration: 200}} onclick={close}>
-    <div class="modal-content" transition:fly={{y: 50, duration: 300}} onclick={(e) => e.stopPropagation()}>
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" transition:fade={{ duration: 200 }} onclick={close}>
+    <div
+      class="modal-content"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="help-modal-title"
+      tabindex="-1"
+      transition:fly={{ y: 40, duration: 250 }}
+      onclick={(e) => e.stopPropagation()}
+    >
       <div class="modal-header">
         <div class="modal-title">
           <div class="icon-wrap">
             <Icon name={helpContent.icon} size={20} />
           </div>
-          <h2>{helpContent.title}</h2>
+          <h2 id="help-modal-title">{helpContent.title}</h2>
         </div>
-        <button class="close-btn" onclick={close}>
+        <button type="button" class="close-btn" onclick={close} aria-label="Tutup bantuan">
           <Icon name="x" size={20} />
         </button>
       </div>
 
       <div class="modal-body">
         <div class="accordion-list">
-          {#each helpContent.items as item, i}
+          {#each helpContent.items as item, i (item.title)}
             <div class="accordion-item" class:active={activeAccordion === i}>
-              <button class="accordion-header" onclick={() => toggleAccordion(i)}>
-                <h3>{item.title}</h3>
+              <button
+                type="button"
+                class="accordion-header"
+                onclick={() => toggleAccordion(i)}
+                aria-expanded={activeAccordion === i}
+              >
+                <span class="accordion-title">{item.title}</span>
                 <div class="chevron">
                   <Icon name="chevronDown" size={16} />
                 </div>
               </button>
               {#if activeAccordion === i}
-                <div class="accordion-body" transition:fade={{duration: 150}}>
+                <div class="accordion-body" transition:fade={{ duration: 150 }}>
                   <div class="accordion-inner">
-                    {@html item.content}
+                    {#if item.text}
+                      <p style="margin: 0;">
+                        {#if item.highlight}
+                          <span style="color:#b45309;font-weight:600;margin-right:4px;">{item.highlight}</span>
+                        {/if}
+                        {item.text}
+                      </p>
+                    {/if}
+                    {#if item.bullets}
+                      <ul>
+                        {#each item.bullets as bullet (bullet.label)}
+                          <li><strong>{bullet.label}</strong> {bullet.desc}</li>
+                        {/each}
+                      </ul>
+                    {/if}
                   </div>
                 </div>
               {/if}
@@ -127,10 +234,7 @@
 <style>
   .modal-backdrop {
     position: fixed;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
+    inset: 0;
     background: rgba(15, 23, 42, 0.6);
     backdrop-filter: blur(4px);
     z-index: 99999;
@@ -171,11 +275,12 @@
     width: 36px;
     height: 36px;
     background: #eff6ff;
-    color: #3b82f6;
+    color: #2563eb;
     border-radius: 10px;
     display: flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
   }
 
   .modal-title h2 {
@@ -237,9 +342,10 @@
     border: none;
     cursor: pointer;
     text-align: left;
+    gap: 12px;
   }
 
-  .accordion-header h3 {
+  .accordion-title {
     margin: 0;
     font-size: 15px;
     font-weight: 600;
@@ -250,11 +356,12 @@
     color: #64748b;
     transition: transform 0.3s ease;
     display: flex;
+    flex-shrink: 0;
   }
 
   .accordion-item.active .chevron {
     transform: rotate(180deg);
-    color: #3b82f6;
+    color: #2563eb;
   }
 
   .accordion-body {
@@ -266,15 +373,14 @@
     padding: 16px;
     font-size: 14px;
     line-height: 1.6;
-    color: #475569;
+    color: #334155;
   }
 
-  /* Support for unordered lists inside content */
   :global(.accordion-inner ul) {
     margin: 8px 0 0 0;
     padding-left: 20px;
   }
-  
+
   :global(.accordion-inner li) {
     margin-bottom: 6px;
   }

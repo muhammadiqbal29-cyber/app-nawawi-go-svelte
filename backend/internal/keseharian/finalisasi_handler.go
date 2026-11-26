@@ -263,9 +263,20 @@ func GetRaporSiswaHandler(w http.ResponseWriter, r *http.Request) {
 	var riwayat models.RiwayatKelas
 	database.DB.Where("siswa_id = ? AND tahun_ajaran_id = ?", siswaID, taID).First(&riwayat)
 
+	// Ambil data kelas berdasarkan riwayat.KelasID
+	var kelas models.Kelas
+	if riwayat.KelasID != nil && *riwayat.KelasID > 0 {
+		database.DB.First(&kelas, *riwayat.KelasID)
+	}
+
 	// Ambil sekolah
 	var sekolah models.Sekolah
 	database.DB.First(&sekolah, riwayat.SekolahID)
+
+	var semester models.Semester
+	database.DB.First(&semester, semID)
+	var tahunAjaran models.TahunAjaran
+	database.DB.First(&tahunAjaran, taID)
 
 	// Ambil semua indikator keseharian sekolah
 	var indikators []models.IndikatorKeseharian
@@ -314,13 +325,16 @@ func GetRaporSiswaHandler(w http.ResponseWriter, r *http.Request) {
 
 	response.JSON(w, http.StatusOK, map[string]interface{}{
 		"data": map[string]interface{}{
-			"siswa":       siswa,
-			"riwayat":     riwayat,
-			"sekolah":     sekolah,
-			"indikators":  indikators,
-			"rekaps":      rekaps,
-			"pelanggaran": riwayatPelanggaran,
-			"iqob":        riwayatIqob,
+			"siswa":        siswa,
+			"riwayat":      riwayat,
+			"kelas":        kelas,
+			"sekolah":      sekolah,
+			"semester":     semester,
+			"tahun_ajaran": tahunAjaran,
+			"indikators":   indikators,
+			"rekaps":       rekaps,
+			"pelanggaran":  riwayatPelanggaran,
+			"iqob":         riwayatIqob,
 		},
 		"message": "Berhasil",
 	})

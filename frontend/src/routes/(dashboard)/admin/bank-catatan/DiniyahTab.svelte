@@ -1,13 +1,11 @@
 <script>
   import { onMount } from 'svelte';
-  import { toastStore } from '$lib/toast.svelte';
+  import { toastStore } from '$lib/toast.svelte.js';
+  import { modalStore } from '$lib/modal.svelte.js';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { invalidateAll } from '$app/navigation';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
-  
-  // Bank catatan bersifat global, tidak terikat sekolah
-  
+
   let catatanList = $state([]);
   let loading = $state(true);
   let error = $state('');
@@ -16,6 +14,7 @@
   let isEditing = $state(false);
   let editId = $state(null);
   let saving = $state(false);
+  let deletingId = $state(null);
 
   let formData = $state({
     predikat: 'Mumtaz',
@@ -113,8 +112,18 @@
   }
 
   async function deleteCatatan(id) {
-    if (!confirm('Apakah Anda yakin ingin menghapus catatan ini?')) return;
+    if (deletingId) return;
+    if (
+      !(await modalStore.show({
+        title: 'Hapus Catatan?',
+        message: 'Apakah Anda yakin ingin menghapus template catatan diniyah ini?',
+        confirmText: 'Ya, Hapus',
+        variant: 'danger'
+      }))
+    )
+      return;
 
+    deletingId = id;
     try {
       const res = await fetch(`${apiUrl}/api/bank-catatan-diniyah/${id}`, {
         method: 'DELETE',
@@ -125,11 +134,13 @@
         toastStore.show('Catatan berhasil dihapus', 'success');
         await loadData();
       } else {
-        const body = await res.json();
+        const body = await res.json().catch(() => ({}));
         throw new Error(body.error || 'Gagal menghapus catatan');
       }
     } catch (err) {
       toastStore.show(err.message, 'error');
+    } finally {
+      deletingId = null;
     }
   }
 </script>
@@ -137,7 +148,7 @@
 
 <div>
   <div class="header-actions" style="display: flex; justify-content: flex-end; margin-bottom: 1rem;">
-    <button class="btn-primary" onclick={openCreateModal}>
+    <button type="button" class="btn-primary" onclick={openCreateModal}>
       <Icon name="plus" size={18} />
       Tambah Catatan
     </button>
@@ -164,7 +175,7 @@
           <tbody>
             {#if catatanList.length === 0}
               <tr>
-                <td colspan="6" class="text-center py-4">Belum ada data bank catatan.</td>
+                <td colspan="4" class="text-center py-4">Belum ada data bank catatan.</td>
               </tr>
             {:else}
               {#each catatanList as c, i}
@@ -174,10 +185,10 @@
                   <td class="text-catatan">{c.teks_catatan}</td>
                   <td>
                     <div class="action-buttons justify-center">
-                      <button class="btn-icon" title="Edit" onclick={() => openEditModal(c)}>
+                      <button type="button" class="btn-icon" title="Edit" aria-label="Edit catatan" onclick={() => openEditModal(c)}>
                         <Icon name="edit2" size={16} />
                       </button>
-                      <button class="btn-icon text-error" title="Hapus" onclick={() => deleteCatatan(c.id)}>
+                      <button type="button" class="btn-icon text-error" title="Hapus" aria-label="Hapus catatan" disabled={deletingId === c.id} onclick={() => deleteCatatan(c.id)}>
                         <Icon name="trash" size={16} />
                       </button>
                     </div>
@@ -193,11 +204,11 @@
 </div>
 
 {#if showModal}
-  <div class="modal-backdrop" onclick={closeModal}>
-    <div class="modal-content" onclick={(e) => e.stopPropagation()}>
+  <div class="modal-backdrop" onclick={(e) => { if (e.target === e.currentTarget) closeModal(); }} role="presentation">
+    <div class="modal-content" role="dialog" aria-modal="true" tabindex="-1">
       <div class="modal-header">
         <h2>{isEditing ? 'Edit' : 'Tambah'} Bank Catatan</h2>
-        <button class="close-btn" onclick={closeModal}>
+        <button type="button" class="close-btn" onclick={closeModal} aria-label="Tutup modal">
           <Icon name="x" size={20} />
         </button>
       </div>
@@ -446,6 +457,7 @@
 
   .form-input {
     width: 100%;
+    box-sizing: border-box;
     padding: 0.625rem;
     border: 1px solid var(--color-border, #cbd5e1);
     border-radius: 6px;

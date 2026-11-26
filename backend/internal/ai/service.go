@@ -7,7 +7,16 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
+)
+
+const defaultGeminiModel = "gemini-3.8-flash"
+
+var (
+	geminiAPIBaseURL    = "https://generativelanguage.googleapis.com/v1beta/models"
+	geminiFallbackList  = []string{"gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"}
+	geminiRetryBackoffs = []time.Duration{400 * time.Millisecond}
 )
 
 type GeminiRequest struct {
@@ -37,11 +46,56 @@ var fallbackAPIKeys = []string{
 	// Kunci API ditarik murni dari .env, tidak boleh hardcode di sini demi keamanan
 }
 
+// resolveGeminiModels menentukan urutan model Gemini yang dicoba (memperbarui gemini-2.0-flash dan menyiapkan fallback ringan saat overload).
+func resolveGeminiModels(envModel string) []string {
+	cleaned := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(envModel), "models/"))
+	seen := make(map[string]bool)
+	var list []string
+	add := func(m string) {
+		if m != "" && !seen[m] {
+			seen[m] = true
+			list = append(list, m)
+		}
+	}
+
+	if cleaned != "" && !strings.EqualFold(cleaned, "gemini-2.0-flash") {
+		add(cleaned)
+	}
+	for _, m := range geminiFallbackList {
+		add(m)
+	}
+	return list
+}
+
+func callGeminiModel(client *http.Client, model, apiKey string, jsonData []byte) (string, int, error) {
+	url := fmt.Sprintf("%s/%s:generateContent?key=%s", strings.TrimRight(geminiAPIBaseURL, "/"), model, apiKey)
+	resp, err := client.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	if err != nil {
+		return "", 0, fmt.Errorf("Gagal menghubungi server AI: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return "", resp.StatusCode, fmt.Errorf("Gemini API Error (%d): %s", resp.StatusCode, string(body))
+	}
+
+	var result GeminiResponse
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return "", resp.StatusCode, fmt.Errorf("Gagal decode respons AI: %v", err)
+	}
+
+	if len(result.Candidates) > 0 && len(result.Candidates[0].Content.Parts) > 0 {
+		return result.Candidates[0].Content.Parts[0].Text, resp.StatusCode, nil
+	}
+	return "", resp.StatusCode, fmt.Errorf("Respons AI kosong")
+}
+
 // AskGemini mengirim prompt ke Gemini dan mengembalikan respons teksnya.
 func AskGemini(prompt string) (string, error) {
 	// Kumpulkan semua keys yang tersedia (Env + Fallbacks)
 	var availableKeys []string
-	
+
 	// Cek environment variables yang disiapkan user (GEMINI_API_KEY, 1, 2, 3)
 	if envKey := os.Getenv("GEMINI_API_KEY"); envKey != "" {
 		availableKeys = append(availableKeys, envKey)
@@ -82,41 +136,56 @@ func AskGemini(prompt string) (string, error) {
 		},
 	}
 
-	jsonData, _ := json.Marshal(reqData)
+	jsonData, err := json.Marshal(reqData)
+	if err != nil {
+		return "", fmt.Errorf("Gagal menyusun payload AI: %v", err)
+	}
 
 	var lastErr error
-	// Timeout dinaikkan ke 15 detik. Gemini butuh waktu sekitar 7-10 detik untuk melakukan generate teks.
-	client := &http.Client{Timeout: 15 * time.Second}
+	// Per-attempt timeout 12 detik agar masih cukup ruang untuk retry & fallback model di bawah batas HTTP WriteTimeout.
+	client := &http.Client{Timeout: 12 * time.Second}
+	models := resolveGeminiModels(os.Getenv("GEMINI_MODEL"))
+	deadline := time.Now().Add(30 * time.Second)
 
-	// Coba semua key satu per satu
-	for _, apiKey := range finalKeys {
-		url := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + apiKey
-		
-		resp, err := client.Post(url, "application/json", bytes.NewBuffer(jsonData))
-		if err != nil {
-			lastErr = fmt.Errorf("Gagal menghubungi server AI: %v", err)
-			continue // Coba key berikutnya
-		}
-		
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			lastErr = fmt.Errorf("Gemini API Error (%d): %s", resp.StatusCode, string(body))
-			continue // Coba key berikutnya jika error (misal: Quota Exceeded)
-		}
+	for _, model := range models {
+		tryNextModel := false
+		for _, apiKey := range finalKeys {
+			for attempt := 0; attempt <= len(geminiRetryBackoffs); attempt++ {
+				if time.Now().After(deadline) {
+					break
+				}
+				text, status, callErr := callGeminiModel(client, model, apiKey, jsonData)
+				if callErr == nil {
+					return text, nil
+				}
+				lastErr = callErr
 
-		var result GeminiResponse
-		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-			resp.Body.Close()
-			return "", fmt.Errorf("Gagal decode respons AI: %v", err)
+				if status == http.StatusOK && strings.Contains(callErr.Error(), "Gagal decode") {
+					return "", callErr
+				}
+				if status == http.StatusNotFound {
+					// Model tidak tersedia pada key ini, langsung pindah ke model cadangan.
+					tryNextModel = true
+					break
+				}
+				isTransient := status == 0 || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
+				if !isTransient {
+					break
+				}
+				if status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests {
+					tryNextModel = true
+				}
+				if attempt < len(geminiRetryBackoffs) && time.Now().Add(geminiRetryBackoffs[attempt]).Before(deadline) {
+					time.Sleep(geminiRetryBackoffs[attempt])
+				}
+			}
+			if tryNextModel && lastErr != nil && strings.Contains(lastErr.Error(), "(404)") {
+				break
+			}
 		}
-		resp.Body.Close()
-
-		if len(result.Candidates) > 0 && len(result.Candidates[0].Content.Parts) > 0 {
-			return result.Candidates[0].Content.Parts[0].Text, nil
+		if !tryNextModel || time.Now().After(deadline) {
+			break
 		}
-		
-		return "", fmt.Errorf("Respons AI kosong")
 	}
 
 	// SEMENTARA DIMATIKAN AGAR ERROR ASLI GOOGLE (429 QUOTA EXCEEDED / 503) TAMPIL DI LAYAR

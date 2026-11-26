@@ -148,9 +148,11 @@ func TestGetRaporSiswaHandler(t *testing.T) {
 	database.DB.Create(&models.Semester{TipeSemester: "Ganjil", StatusAktif: true, TahunAjaranID: 1})
 
 	sekolahID := 1
+	kelas := models.Kelas{SekolahID: sekolahID, Tingkat: "SMP", TingkatLevel: 1, NamaKelas: "7A"}
+	database.DB.Create(&kelas)
 	siswa := models.Siswa{NamaLengkap: "Budi", NISN: "1234567890", Status: "Aktif"}
 	database.DB.Create(&siswa)
-	database.DB.Create(&models.RiwayatKelas{SiswaID: int(siswa.ID), KelasID: func(i int) *int { return &i }(1), TahunAjaranID: 1, StatusAkhir: "Aktif", SekolahID: sekolahID, CreatedAt: time.Now()})
+	database.DB.Create(&models.RiwayatKelas{SiswaID: int(siswa.ID), KelasID: func(i int) *int { return &i }(kelas.ID), Rombel: "B", TahunAjaranID: 1, StatusAkhir: "Aktif", SekolahID: sekolahID, CreatedAt: time.Now()})
 
 	t.Run("Success Get Rapor", func(t *testing.T) {
 		req, _ := http.NewRequest("GET", "/api/keseharian/rapor/1", nil)
@@ -162,6 +164,30 @@ func TestGetRaporSiswaHandler(t *testing.T) {
 
 		if rr.Code != http.StatusOK {
 			t.Errorf("Expected status OK, got %v", rr.Code)
+		}
+
+		var body struct {
+			Data struct {
+				Kelas       models.Kelas        `json:"kelas"`
+				Riwayat     models.RiwayatKelas `json:"riwayat"`
+				Semester    models.Semester     `json:"semester"`
+				TahunAjaran models.TahunAjaran  `json:"tahun_ajaran"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+			t.Fatalf("Gagal decode JSON response: %v", err)
+		}
+		if body.Data.Kelas.NamaKelas != "7A" {
+			t.Errorf("Expected kelas.nama_kelas = '7A', got %q", body.Data.Kelas.NamaKelas)
+		}
+		if body.Data.Riwayat.Rombel != "B" {
+			t.Errorf("Expected riwayat.rombel = 'B', got %q", body.Data.Riwayat.Rombel)
+		}
+		if body.Data.Semester.TipeSemester != "Ganjil" {
+			t.Errorf("Expected semester.tipe_semester = 'Ganjil', got %q", body.Data.Semester.TipeSemester)
+		}
+		if body.Data.TahunAjaran.NamaTahun != "2023/2024" {
+			t.Errorf("Expected tahun_ajaran.nama_tahun = '2023/2024', got %q", body.Data.TahunAjaran.NamaTahun)
 		}
 	})
 

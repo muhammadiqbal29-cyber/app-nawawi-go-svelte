@@ -3,6 +3,7 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';
   import { auth } from '$lib/auth.svelte.js';
+  import { toastStore } from '$lib/toast.svelte.js';
   import ToastContainer from '$lib/components/ui/ToastContainer.svelte';
   import ConfirmModal from '$lib/components/ui/ConfirmModal.svelte';
   import PwaInstallButton from '$lib/components/ui/PwaInstallButton.svelte';
@@ -12,8 +13,9 @@
   let checkingAuth = $state(true);
 
   onMount(async () => {
-    // --- Global Fetch Interceptor untuk Anti-CSRF ---
     const originalFetch = window.fetch;
+    let maintenanceToastShown = false;
+
     window.fetch = async function () {
       let [resource, config] = arguments;
       if (config == null) {
@@ -22,7 +24,8 @@
 
       const method = (config.method || 'GET').toUpperCase();
       const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
-      const isApiRequest = typeof resource === 'string' && resource.startsWith(apiUrl);
+      const urlStr = typeof resource === 'string' ? resource : resource?.url || '';
+      const isApiRequest = urlStr.startsWith(apiUrl);
 
       if (isApiRequest && ['POST', 'PUT', 'DELETE', 'PATCH'].includes(method)) {
         if (config.headers == null) {
@@ -34,39 +37,57 @@
           config.headers['X-Requested-With'] = 'XMLHttpRequest';
         }
       }
+
       const response = await originalFetch.apply(this, [resource, config]);
-      
-      // Jika request API mengembalikan 503 (Maintenance Mode), redirect ke /maintenance
+
       if (response.status === 503 && window.location.pathname !== '/maintenance') {
-         window.location.href = '/maintenance';
+        const isStatusPoll = urlStr.includes('/api/system/status');
+        if (method !== 'GET') {
+          if (!maintenanceToastShown) {
+            maintenanceToastShown = true;
+            toastStore.show(
+              'Server sedang dalam mode pemeliharaan (maintenance). Perubahan tersimpan aman di antrean lokal.',
+              'warning',
+              6000
+            );
+            setTimeout(() => {
+              maintenanceToastShown = false;
+            }, 8000);
+          }
+        } else if (!isStatusPoll) {
+          window.location.href = '/maintenance';
+        }
       }
-      
+
       return response;
     };
-    // ------------------------------------------------
 
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5000);
     try {
-      // 1. Cek status maintenance terlebih dahulu (kecuali jika sedang di halaman maintenance)
+      const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
+
       if (window.location.pathname !== '/maintenance') {
-        const sysRes = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:8080'}/api/system/status`);
+        const sysRes = await fetch(`${apiUrl}/api/system/status`, { signal: ctrl.signal });
         if (sysRes.ok) {
           const sysData = await sysRes.json();
           if (sysData.maintenance_mode === true || sysData.maintenance_mode === 'true') {
-            // Biarkan admin lewat jika kita bisa cek role nanti, tapi untuk sekarang kita redirect
             const localRole = localStorage.getItem('siakad_role');
             const isBypass = localStorage.getItem('siakad_maintenance_bypass') === 'true';
-            if (!isBypass && localRole !== 'admin' && localRole !== 'superadmin' && window.location.pathname !== '/login') {
-               window.location.href = '/maintenance';
-               return;
+            if (
+              !isBypass &&
+              localRole !== 'admin' &&
+              localRole !== 'superadmin' &&
+              window.location.pathname !== '/login'
+            ) {
+              window.location.href = '/maintenance';
+              return;
             }
           }
         }
       }
 
-      // 2. Cek Auth
-      const res = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:8080'}/api/me`, {
+      const res = await fetch(`${apiUrl}/api/me`, {
         credentials: 'include',
         signal: ctrl.signal
       });
@@ -81,10 +102,14 @@
           } else {
             localStorage.removeItem('siakad_maintenance_bypass');
           }
-          
-          // Redirect ke maintenance jika bukan admin/bypass tapi maintenance aktif
-          if (data.maintenance_bypass !== true && data.role !== 'admin' && data.role !== 'superadmin' && window.location.pathname !== '/maintenance') {
-            const sysRes = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:8080'}/api/system/status`);
+
+          if (
+            data.maintenance_bypass !== true &&
+            data.role !== 'admin' &&
+            data.role !== 'superadmin' &&
+            window.location.pathname !== '/maintenance'
+          ) {
+            const sysRes = await fetch(`${apiUrl}/api/system/status`, { signal: ctrl.signal });
             if (sysRes.ok) {
               const sysData = await sysRes.json();
               if (sysData.maintenance_mode === true || sysData.maintenance_mode === 'true') {
@@ -95,19 +120,17 @@
           }
         }
       } else if (res.status === 401 || res.status === 403) {
-        // Clear local role if explicitly unauthorized
         if (typeof window !== 'undefined') {
           localStorage.removeItem('siakad_role');
         }
       } else if (res.status === 503) {
-         if (window.location.pathname !== '/maintenance') {
-            window.location.href = '/maintenance';
-            return;
-         }
+        if (window.location.pathname !== '/maintenance') {
+          window.location.href = '/maintenance';
+          return;
+        }
       }
     } catch (e) {
       console.error('Network Error checking auth:', e);
-      // OFFLINE FALLBACK: if network fails, check if we have a saved role
       if (typeof window !== 'undefined') {
         const savedRole = localStorage.getItem('siakad_role');
         if (savedRole) {
@@ -119,21 +142,25 @@
       clearTimeout(timer);
       checkingAuth = false;
     }
+
+    return () => {
+      window.fetch = originalFetch;
+    };
   });
 
   $effect(() => {
     if (!checkingAuth) {
-      if (!auth.loggedInUser && $page.url.pathname !== '/login') {
+      const path = $page.url.pathname;
+      if (!auth.loggedInUser && path !== '/login' && path !== '/maintenance') {
         goto('/login');
-      } else if (auth.loggedInUser && $page.url.pathname === '/login') {
+      } else if (auth.loggedInUser && path === '/login') {
         goto('/');
       }
     }
   });
 </script>
 
-<svelte:head>
-</svelte:head>
+<svelte:head></svelte:head>
 
 {#if checkingAuth}
   <div class="loading-screen">
@@ -148,9 +175,7 @@
 {/if}
 
 {#if import.meta.env.VITE_APP_ENV === 'staging'}
-  <div class="staging-banner">
-    ⚠️ MODE STAGING
-  </div>
+  <div class="staging-banner">⚠️ MODE STAGING</div>
 {/if}
 
 <style>
@@ -199,7 +224,12 @@
   }
 
   @keyframes pulse-staging {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.7; }
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.7;
+    }
   }
 </style>

@@ -5,6 +5,7 @@
   import { page } from '$app/stores';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { syncManager } from '$lib/syncManager.svelte.js';
+  import { modalStore } from '$lib/modal.svelte.js';
   import '$lib/components/guru/AlquranMobileUI.css';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
@@ -70,7 +71,7 @@
 
   $effect(() => {
     if (typeof window !== 'undefined' && allRows.length > 0) {
-      const cacheKey = `siakad_offline_tahfiz_v2_detail_${siswaId}_${jenisPenilaian}`;
+      const cacheKey = `siakad_offline_tahfiz_v2_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
       localStorage.setItem(
         cacheKey,
         JSON.stringify({
@@ -124,7 +125,7 @@
     // 0. OFFLINE-FIRST UX (Stale-While-Revalidate)
     // Tampilkan data brankas lokal seketika tanpa menunggu server!
     if (typeof window !== 'undefined') {
-      const cacheKey = `siakad_offline_tahfiz_v2_detail_${siswaId}_${jenisPenilaian}`;
+      const cacheKey = `siakad_offline_tahfiz_v2_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
       const cached = localStorage.getItem(cacheKey);
       if (cached) {
         try {
@@ -430,7 +431,14 @@
     saveSambungAyatQuietly();
   }
 
-  function removeSambungAyat(juzNum) {
+  async function removeSambungAyat(juzNum) {
+    const confirmed = await modalStore.show({
+      title: `Hapus Juz ${juzNum} dari Sambung Ayat?`,
+      message: `Catatan predikat sambung ayat untuk Juz ${juzNum} akan dihapus.`,
+      confirmText: 'Ya, Hapus',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
     sambungAyatList = sambungAyatList.filter((item) => item.juz !== juzNum);
     saveSambungAyatQuietly();
   }
@@ -851,7 +859,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each displayedRowsWithIndex as { row, originalIndex: index } (row.namaMateri)}
+          {#each displayedRowsWithIndex as { row, originalIndex: index }, visualIdx (row.namaMateri)}
             <tr>
               <td class="locked text-center">{index + 1}</td>
               <td class="locked">{row.namaMateri}</td>
@@ -861,10 +869,10 @@
                   type="number"
                   min="0"
                   max="100"
-                  data-cell={`${index}-0`}
+                  data-cell={`${visualIdx}-0`}
                   bind:value={row.kelancaran}
                   oninput={(e) => handleScoreInput(e, index, 'kelancaran')}
-                  onkeydown={(event) => moveCell(event, index, 0)}
+                  onkeydown={(event) => moveCell(event, visualIdx, 0)}
                 />
               </td>
               <td>
@@ -872,10 +880,10 @@
                   type="number"
                   min="0"
                   max="100"
-                  data-cell={`${index}-1`}
+                  data-cell={`${visualIdx}-1`}
                   bind:value={row.tajwid}
                   oninput={(e) => handleScoreInput(e, index, 'tajwid')}
-                  onkeydown={(event) => moveCell(event, index, 1)}
+                  onkeydown={(event) => moveCell(event, visualIdx, 1)}
                 />
               </td>
               <td>
@@ -883,10 +891,10 @@
                   type="number"
                   min="0"
                   max="100"
-                  data-cell={`${index}-2`}
+                  data-cell={`${visualIdx}-2`}
                   bind:value={row.makharijulHuruf}
                   oninput={(e) => handleScoreInput(e, index, 'makharijulHuruf')}
-                  onkeydown={(event) => moveCell(event, index, 2)}
+                  onkeydown={(event) => moveCell(event, visualIdx, 2)}
                 />
               </td>
               <td class="locked total-cell text-center">
@@ -945,8 +953,8 @@
                 <div class="footer-total">
                   <span class="total-num" data-total>{total(row) !== '' ? total(row) : 0}</span>
                   <span class="total-tag" style:opacity={row.saveStatus === 'Menunggu...' || row.saveStatus === 'Menyimpan...' ? '0.35' : '1'}>
-                    {#if row.saveStatus === 'Tersimpan'}
-                      <svg viewBox="0 0 12 12" fill="none"><path d="M2.5 6.2L4.8 8.5L9.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg> Tersimpan
+                    {#if row.saveStatus === 'Tersimpan' || row.saveStatus === 'Tersimpan (Auto)'}
+                      <svg viewBox="0 0 12 12" fill="none"><path d="M2.5 6.2L4.8 8.5L9.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg> {row.saveStatus}
                     {:else if row.saveStatus}
                       {row.saveStatus}
                     {/if}
@@ -963,10 +971,8 @@
 <style>
 
   .desktop-only { display: block; }
-  .mobile-only { display: none !important; }
   @media (max-width: 768px) {
     .desktop-only { display: none !important; }
-    .mobile-only { display: block !important; }
   }
 
   :global(body) {

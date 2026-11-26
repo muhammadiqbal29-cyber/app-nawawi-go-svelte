@@ -6,8 +6,10 @@
   let { sekolahId } = $props();
 
   let errorMessage = $state('');
+  let modalError = $state('');
   let successMessage = $state('');
   let loading = $state(false);
+  let deleting = $state(false);
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
   let abortController = new AbortController();
@@ -76,21 +78,25 @@
 
   function openCreate() {
     resetForm();
+    modalError = '';
     showModalCreate = true;
   }
 
   function openEdit(k) {
     form = { ...k };
+    modalError = '';
     showModalEdit = true;
   }
 
   function openDelete(k) {
     currentKelas = k;
+    modalError = '';
     showModalDelete = true;
   }
 
   async function handleSave() {
     saving = true;
+    modalError = '';
     try {
       const payload = {
         ...form,
@@ -107,11 +113,11 @@
         setTimeoutMessage('Kelas berhasil ditambahkan.');
         await loadData();
       } else {
-        const body = await res.json();
-        errorMessage = body.message || 'Gagal menyimpan kelas.';
+        const body = await res.json().catch(() => ({}));
+        modalError = body.message || 'Gagal menyimpan kelas.';
       }
     } catch (err) {
-      errorMessage = `Error Save: ${err.message}`;
+      modalError = `Error Save: ${err.message}`;
     } finally {
       saving = false;
     }
@@ -119,6 +125,7 @@
 
   async function handleUpdate() {
     saving = true;
+    modalError = '';
     try {
       const payload = {
         ...form,
@@ -126,7 +133,7 @@
       };
       const res = await fetch(`${apiUrl}/api/kelas/${form.id}`, {
         method: 'PUT',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           'X-Sekolah-ID': sekolahId.toString()
         },
@@ -138,17 +145,20 @@
         setTimeoutMessage('Kelas berhasil diperbarui.');
         await loadData();
       } else {
-        const body = await res.json();
-        errorMessage = body.message || 'Gagal memperbarui kelas.';
+        const body = await res.json().catch(() => ({}));
+        modalError = body.message || 'Gagal memperbarui kelas.';
       }
     } catch (err) {
-      errorMessage = `Error Update: ${err.message}`;
+      modalError = `Error Update: ${err.message}`;
     } finally {
       saving = false;
     }
   }
 
   async function handleDelete() {
+    if (deleting) return;
+    deleting = true;
+    modalError = '';
     try {
       const res = await fetch(`${apiUrl}/api/kelas/${currentKelas.id}`, {
         method: 'DELETE',
@@ -160,18 +170,20 @@
         setTimeoutMessage('Kelas berhasil dihapus.');
         await loadData();
       } else {
-        const body = await res.json();
-        errorMessage = body.message || 'Gagal menghapus kelas.';
+        const body = await res.json().catch(() => ({}));
+        modalError = body.message || 'Gagal menghapus kelas.';
       }
     } catch (err) {
-      errorMessage = `Error Delete: ${err.message}`;
+      modalError = `Error Delete: ${err.message}`;
+    } finally {
+      deleting = false;
     }
   }
 </script>
 
 <div class="master-container">
   <!-- Tombol Kembali -->
-  <button class="btn-back" onclick={() => goto('/akademik')}>
+  <button type="button" class="btn-back" onclick={() => goto('/akademik')}>
     <Icon name="arrowLeft" size={16} /> Kembali ke Data Sekolah
   </button>
 
@@ -180,7 +192,7 @@
       <h2 class="page-title">Manajemen Kelas</h2>
       <p class="page-subtitle">Daftar kelas untuk sekolah terpilih.</p>
     </div>
-    <button class="btn-primary" onclick={openCreate}>
+    <button type="button" class="btn-primary" onclick={openCreate}>
       <Icon name="plus" size={16} /> Tambah Kelas
     </button>
   </div>
@@ -213,10 +225,10 @@
             <td class="font-medium">{k.nama_kelas}</td>
             <td style="text-align: right;">
               <div class="actions">
-                <button class="btn-icon text-blue" onclick={() => openEdit(k)} title="Edit">
+                <button type="button" class="btn-icon text-blue" onclick={() => openEdit(k)} title="Edit">
                   <Icon name="edit" size={16} /> Edit
                 </button>
-                <button class="btn-icon text-red" onclick={() => openDelete(k)} title="Hapus">
+                <button type="button" class="btn-icon text-red" onclick={() => openDelete(k)} title="Hapus">
                   <Icon name="trash" size={16} /> Hapus
                 </button>
               </div>
@@ -225,7 +237,7 @@
         {/each}
         {#if kelasData.length === 0}
           <tr>
-            <td colspan="3" class="text-center"
+            <td colspan="4" class="text-center"
               >Belum ada data kelas terdaftar untuk sekolah ini.</td
             >
           </tr>
@@ -248,11 +260,13 @@
       }
     }}
   >
-    <div class="modal-content modal-sm">
+    <div class="modal-content modal-sm" role="dialog" aria-modal="true">
       <div class="modal-header">
         <h3>{showModalCreate ? 'Tambah' : 'Edit'} Kelas</h3>
         <button
+          type="button"
           class="btn-close"
+          aria-label="Tutup modal"
           onclick={() => {
             showModalCreate = false;
             showModalEdit = false;
@@ -261,58 +275,63 @@
           <Icon name="x" size={20} />
         </button>
       </div>
-      <div class="modal-body">
-        <div class="form-group" style="margin-bottom: 1rem;">
-          <label>Tingkat (Teks) *</label>
-          <input
-            type="text"
-            class="form-input"
-            bind:value={form.tingkat}
-            required
-            maxlength="10"
-            placeholder="Cth: 10, 11, VII, TK A"
-          />
+      <form onsubmit={(e) => { e.preventDefault(); showModalCreate ? handleSave() : handleUpdate(); }}>
+        <div class="modal-body">
+          {#if modalError}
+            <div class="alert-banner error" role="alert">{modalError}</div>
+          {/if}
+          <div class="form-group" style="margin-bottom: 1rem;">
+            <label for="kelas-tingkat">Tingkat (Teks) *</label>
+            <input
+              id="kelas-tingkat"
+              type="text"
+              class="form-input"
+              bind:value={form.tingkat}
+              required
+              maxlength="10"
+              placeholder="Cth: 10, 11, VII, TK A"
+            />
+          </div>
+          <div class="form-group" style="margin-bottom: 1rem;">
+            <label for="kelas-level">Tingkat Level (Angka) *</label>
+            <input
+              id="kelas-level"
+              type="number"
+              class="form-input"
+              bind:value={form.tingkat_level}
+              required
+              min="1"
+              max="12"
+              placeholder="Cth: 1 (Untuk TK A, Kelas 1, Kelas 7, Kelas 10)"
+            />
+          </div>
+          <div class="form-group">
+            <label for="kelas-nama">Nama Kelas *</label>
+            <input
+              id="kelas-nama"
+              type="text"
+              class="form-input"
+              bind:value={form.nama_kelas}
+              required
+              maxlength="50"
+              placeholder="Cth: X IPA 1"
+            />
+          </div>
         </div>
-        <div class="form-group" style="margin-bottom: 1rem;">
-          <label>Tingkat Level (Angka) *</label>
-          <input
-            type="number"
-            class="form-input"
-            bind:value={form.tingkat_level}
-            required
-            min="1"
-            max="12"
-            placeholder="Cth: 1 (Untuk TK A, Kelas 1, Kelas 7, Kelas 10)"
-          />
+        <div class="modal-footer">
+          <button
+            type="button"
+            class="btn-secondary"
+            onclick={() => {
+              showModalCreate = false;
+              showModalEdit = false;
+            }}>Batal</button
+          >
+          <button type="submit" class="btn-primary" disabled={saving}>
+            {saving ? 'Menyimpan...' : showModalCreate ? 'Simpan' : 'Perbarui'}
+          </button>
         </div>
-        <div class="form-group">
-          <label>Nama Kelas *</label>
-          <input
-            type="text"
-            class="form-input"
-            bind:value={form.nama_kelas}
-            required
-            maxlength="50"
-            placeholder="Cth: X IPA 1"
-          />
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button
-          class="btn-secondary"
-          onclick={() => {
-            showModalCreate = false;
-            showModalEdit = false;
-          }}>Batal</button
-        >
-        <button
-          class="btn-primary"
-          disabled={saving}
-          onclick={showModalCreate ? handleSave : handleUpdate}
-        >
-          {saving ? 'Menyimpan...' : showModalCreate ? 'Simpan' : 'Perbarui'}
-        </button>
-      </div>
+      </form>
     </div>
   </div>
 {/if}
@@ -323,22 +342,27 @@
   <div
     class="modal-overlay"
     onclick={(e) => {
-      if (e.target === e.currentTarget) showModalDelete = false;
+      if (e.target === e.currentTarget && !deleting) showModalDelete = false;
     }}
   >
-    <div class="modal-content modal-sm">
+    <div class="modal-content modal-sm" role="dialog" aria-modal="true">
       <div class="modal-header">
         <h3>Konfirmasi Hapus</h3>
-        <button class="btn-close" onclick={() => (showModalDelete = false)}>
+        <button type="button" class="btn-close" aria-label="Tutup modal" onclick={() => (showModalDelete = false)}>
           <Icon name="x" size={20} />
         </button>
       </div>
       <div class="modal-body">
+        {#if modalError}
+          <div class="alert-banner error" role="alert">{modalError}</div>
+        {/if}
         <p>Yakin ingin menghapus kelas <strong>{currentKelas.nama_kelas}</strong>?</p>
       </div>
       <div class="modal-footer">
-        <button class="btn-secondary" onclick={() => (showModalDelete = false)}>Batal</button>
-        <button class="btn-danger" onclick={handleDelete}>Ya, Hapus</button>
+        <button type="button" class="btn-secondary" disabled={deleting} onclick={() => (showModalDelete = false)}>Batal</button>
+        <button type="button" class="btn-danger" disabled={deleting} onclick={handleDelete}>
+          {deleting ? 'Menghapus...' : 'Ya, Hapus'}
+        </button>
       </div>
     </div>
   </div>
@@ -401,7 +425,7 @@
     background: white;
     border-radius: 12px;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
-    overflow: hidden;
+    overflow-x: auto;
   }
   .data-table {
     width: 100%;

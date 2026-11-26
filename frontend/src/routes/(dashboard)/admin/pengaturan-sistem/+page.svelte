@@ -1,6 +1,8 @@
 <script>
   import { onMount } from 'svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import { modalStore } from '$lib/modal.svelte.js';
+  import { toastStore } from '$lib/toast.svelte.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
   let loading = $state(true);
@@ -8,6 +10,7 @@
   let errorMsg = $state('');
   let successMsg = $state('');
 
+  let initialMaintenanceMode = $state(false);
   let maintenanceMode = $state(false);
   let maintenanceMessage = $state('Sistem sedang dalam perbaikan rutin. Silakan kembali dalam beberapa saat.');
   let maintenanceAllowedGurus = $state('');
@@ -20,7 +23,9 @@
       });
       if (res.ok) {
         const body = await res.json();
-        maintenanceMode = body.maintenance_mode === true || body.maintenance_mode === 'true';
+        const isActive = body.maintenance_mode === true || body.maintenance_mode === 'true';
+        maintenanceMode = isActive;
+        initialMaintenanceMode = isActive;
         if (body.maintenance_message) {
           maintenanceMessage = body.maintenance_message;
         }
@@ -38,6 +43,17 @@
   }
 
   async function saveConfig() {
+    if (maintenanceMode && !initialMaintenanceMode) {
+      const ok = await modalStore.show({
+        title: 'Aktifkan Mode Maintenance?',
+        message:
+          'Guru dan pengguna non-admin (kecuali daftar whitelist tester) akan diblokir dari aplikasi selama Mode Maintenance aktif. Lanjutkan?',
+        confirmText: 'Ya, Aktifkan Maintenance',
+        variant: 'warning'
+      });
+      if (!ok) return;
+    }
+
     try {
       saving = true;
       errorMsg = '';
@@ -57,14 +73,18 @@
       });
 
       if (res.ok) {
+        initialMaintenanceMode = maintenanceMode;
         successMsg = 'Konfigurasi berhasil disimpan.';
-        setTimeout(() => successMsg = '', 3000);
+        toastStore.show('Konfigurasi sistem berhasil disimpan.', 'success');
+        setTimeout(() => (successMsg = ''), 3000);
       } else {
-        const err = await res.json();
+        const err = await res.json().catch(() => ({}));
         errorMsg = err.message || 'Gagal menyimpan konfigurasi';
+        toastStore.show(errorMsg, 'error');
       }
     } catch (err) {
       errorMsg = 'Koneksi terputus: ' + err.message;
+      toastStore.show(errorMsg, 'error');
     } finally {
       saving = false;
     }
@@ -138,7 +158,7 @@
         </div>
       </div>
       <div class="card-footer">
-        <button class="btn btn-primary" onclick={saveConfig} disabled={saving}>
+        <button type="button" class="btn btn-primary" onclick={saveConfig} disabled={saving}>
           {#if saving}
             <span class="spinner"></span> Menyimpan...
           {:else}
@@ -226,14 +246,23 @@
   }
   
   .toggle-container {
-    display: flex;
+    position: relative;
+    display: inline-flex;
     align-items: center;
     gap: 1rem;
     cursor: pointer;
     margin-bottom: 1.5rem;
   }
   .toggle-input {
-    display: none;
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+  }
+  .toggle-input:focus-visible + .toggle-slider {
+    outline: 2px solid #4f46e5;
+    outline-offset: 2px;
   }
   .toggle-slider {
     position: relative;

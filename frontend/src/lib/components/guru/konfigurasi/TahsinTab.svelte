@@ -1,7 +1,7 @@
 <script>
-  import { onMount } from 'svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { toastStore } from '$lib/toast.svelte.js';
+  import { modalStore } from '$lib/modal.svelte.js';
 
   let { sekolahId } = $props();
 
@@ -12,7 +12,7 @@
   let saving = $state(false);
   let error = $state('');
 
-  let selectedJilid = $state(5); // Default ke Jilid 5 yang sering diedit
+  let selectedJilid = $state(1);
   let searchQuery = $state('');
 
   let jilidList = $state([]);
@@ -23,7 +23,7 @@
   let isEditingIndikator = $state(false);
   let formIndikator = $state({
     id: 0,
-    jilid: 5,
+    jilid: 1,
     kode: '',
     indikator: '',
     urutan: 1,
@@ -33,14 +33,17 @@
   // Modal State: Info Jilid
   let showModalJilid = $state(false);
   let formJilid = $state({
-    jilid: 5,
+    jilid: 1,
     nama_jilid: '',
     fokus: '',
     kriteria_kelulusan: ''
   });
 
-  // Modal State: Confirm Reset
-  let showConfirmReset = $state(false);
+  let availableJilids = $derived(
+    jilidList.length > 0
+      ? jilidList.slice().sort((a, b) => (a.urutan || a.jilid) - (b.urutan || b.jilid))
+      : [1, 2, 3, 4, 5, 6].map((j) => ({ jilid: j, nama_jilid: `Jilid ${j}` }))
+  );
 
   // Derived
   let currentJilidInfo = $derived(
@@ -76,6 +79,10 @@
   // Load Data
   $effect(() => {
     if (sekolahId) {
+      searchQuery = '';
+      selectedJilid = 1;
+      showModalIndikator = false;
+      showModalJilid = false;
       loadData();
     }
   });
@@ -99,8 +106,11 @@
         throw new Error(body.message || 'Gagal memuat data indikator tahsin');
       }
 
-      jilidList = await resJilid.json();
-      indikatorList = await resIndikator.json();
+      jilidList = (await resJilid.json()) || [];
+      indikatorList = (await resIndikator.json()) || [];
+      if (jilidList.length > 0 && selectedJilid > 0 && !jilidList.some((j) => j.jilid === selectedJilid)) {
+        selectedJilid = jilidList[0].jilid;
+      }
     } catch (err) {
       error = err.message || 'Terjadi kesalahan saat memuat konfigurasi tahsin';
     } finally {
@@ -111,7 +121,8 @@
   // Action: Open Modal Tambah Indikator
   function openTambahIndikator() {
     isEditingIndikator = false;
-    const targetJilid = selectedJilid === 0 ? 1 : selectedJilid;
+    const defaultJilid = availableJilids[0]?.jilid || 1;
+    const targetJilid = selectedJilid === 0 ? defaultJilid : selectedJilid;
     const count = countPerJilid(targetJilid);
     formIndikator = {
       id: 0,
@@ -212,7 +223,13 @@
 
   // Action: Delete Indikator
   async function deleteIndikator(item) {
-    if (!confirm(`Yakin ingin menghapus indikator ${item.kode}: "${item.indikator}"?`)) {
+    const confirmed = await modalStore.show({
+      title: 'Hapus Indikator Tahsin',
+      message: `Yakin ingin menghapus indikator ${item.kode}: "${item.indikator}"?`,
+      confirmText: 'Ya, Hapus',
+      variant: 'danger'
+    });
+    if (!confirmed) {
       return;
     }
 
@@ -278,6 +295,16 @@
 
   // Action: Reset Template Standar
   async function resetTemplate() {
+    const confirmed = await modalStore.show({
+      title: 'Reset ke Template Standar?',
+      message:
+        'Tindakan ini akan menghapus seluruh penyesuaian indikator dan deskripsi jilid pada sekolah ini lalu mengembalikannya ke template standar kurikulum Iqro 1 s.d 6.',
+      confirmText: 'Ya, Reset ke Template',
+      cancelText: 'Batal',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
+
     saving = true;
     try {
       const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahsin/reset-template`, {
@@ -289,7 +316,6 @@
         throw new Error(body.message || 'Gagal mereset template');
       }
       toastStore.show('Konfigurasi berhasil dikembalikan ke template standar Iqro 1-6', 'success');
-      showConfirmReset = false;
       await loadData();
     } catch (err) {
       toastStore.show(err.message, 'error');
@@ -298,6 +324,15 @@
     }
   }
 </script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === 'Escape') {
+      showModalIndikator = false;
+      showModalJilid = false;
+    }
+  }}
+/>
 
 <div class="tahsin-config-container">
   <!-- HEADER & SUBTITLE -->
@@ -312,10 +347,11 @@
       <button
         type="button"
         class="btn-secondary"
-        onclick={() => (showConfirmReset = true)}
+        onclick={resetTemplate}
+        disabled={saving}
         title="Kembalikan indikator ke susunan template bawaan"
       >
-        <Icon name="clock" size={15} /> Reset ke Template Standar
+        <Icon name="clock" size={15} /> {saving ? 'Mereset...' : 'Reset ke Template Standar'}
       </button>
       <button type="button" class="btn-primary" onclick={openTambahIndikator}>
         <Icon name="plus" size={16} /> Tambah Indikator
@@ -329,15 +365,15 @@
 
   <!-- JILID SELECTOR TABS -->
   <div class="jilid-selector-tabs">
-    {#each [1, 2, 3, 4, 5, 6] as j}
+    {#each availableJilids as jItem (jItem.jilid)}
       <button
         type="button"
         class="jilid-tab-btn"
-        class:active={selectedJilid === j}
-        onclick={() => (selectedJilid = j)}
+        class:active={selectedJilid === jItem.jilid}
+        onclick={() => (selectedJilid = jItem.jilid)}
       >
-        <span class="jilid-num">Jilid {j}</span>
-        <span class="jilid-pill-badge">{countPerJilid(j)}</span>
+        <span class="jilid-num">{jItem.nama_jilid || `Jilid ${jItem.jilid}`}</span>
+        <span class="jilid-pill-badge">{countPerJilid(jItem.jilid)}</span>
       </button>
     {/each}
     <button
@@ -500,12 +536,14 @@
 
 <!-- MODAL TAMBAH / EDIT INDIKATOR -->
 {#if showModalIndikator}
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="modal-overlay" onclick={() => (showModalIndikator = false)}>
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="modal-dialog" onclick={(e) => e.stopPropagation()}>
+  <div
+    class="modal-overlay"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) showModalIndikator = false;
+    }}
+  >
+    <div class="modal-dialog" role="dialog" aria-modal="true" tabindex="-1">
       <div class="modal-header">
         <h3>{isEditingIndikator ? 'Edit Indikator Penilaian' : 'Tambah Indikator Baru'}</h3>
         <button type="button" class="btn-close" onclick={() => (showModalIndikator = false)}>×</button>
@@ -527,8 +565,8 @@
                 }
               }}
             >
-              {#each [1, 2, 3, 4, 5, 6] as j}
-                <option value={j}>Jilid {j}</option>
+              {#each availableJilids as jItem (jItem.jilid)}
+                <option value={jItem.jilid}>{jItem.nama_jilid || `Jilid ${jItem.jilid}`}</option>
               {/each}
             </select>
           </div>
@@ -599,12 +637,14 @@
 
 <!-- MODAL EDIT INFO JILID -->
 {#if showModalJilid}
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="modal-overlay" onclick={() => (showModalJilid = false)}>
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="modal-dialog" onclick={(e) => e.stopPropagation()}>
+  <div
+    class="modal-overlay"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) showModalJilid = false;
+    }}
+  >
+    <div class="modal-dialog" role="dialog" aria-modal="true" tabindex="-1">
       <div class="modal-header">
         <h3>Edit Informasi Jilid {formJilid.jilid}</h3>
         <button type="button" class="btn-close" onclick={() => (showModalJilid = false)}>×</button>
@@ -661,50 +701,6 @@
           disabled={saving}
         >
           {saving ? 'Menyimpan...' : 'Simpan Info Jilid'}
-        </button>
-      </div>
-    </div>
-  </div>
-{/if}
-
-<!-- MODAL CONFIRM RESET -->
-{#if showConfirmReset}
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="modal-overlay" onclick={() => (showConfirmReset = false)}>
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="modal-dialog" style="max-width: 480px;" onclick={(e) => e.stopPropagation()}>
-      <div class="modal-header">
-        <h3 style="color: #b91c1c;">Reset ke Template Standar?</h3>
-        <button type="button" class="btn-close" onclick={() => (showConfirmReset = false)}>×</button>
-      </div>
-
-      <div class="modal-body">
-        <p style="font-size: 0.9rem; color: #475569; line-height: 1.5; margin: 0 0 1rem 0;">
-          Tindakan ini akan <strong>menghapus seluruh penyesuaian indikator</strong> pada sekolah ini dan mengembalikannya ke template standar kurikulum Iqro 1 s.d 6 (termasuk indikator J5.1 - J5.8 dan J6.1 - J6.10).
-        </p>
-        <div style="background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 0.75rem 1rem; font-size: 0.82rem; color: #92400e;">
-          ⚠️ <strong>Peringatan:</strong> Pastikan Anda telah mempertimbangkan sebelum melanjutkan.
-        </div>
-      </div>
-
-      <div class="modal-footer">
-        <button
-          type="button"
-          class="btn-cancel"
-          onclick={() => (showConfirmReset = false)}
-          disabled={saving}
-        >
-          Batal
-        </button>
-        <button
-          type="button"
-          class="btn-danger"
-          onclick={resetTemplate}
-          disabled={saving}
-        >
-          {saving ? 'Mereset...' : 'Ya, Reset ke Template'}
         </button>
       </div>
     </div>
@@ -785,25 +781,6 @@
     background: #f8fafc;
     border-color: #94a3b8;
     color: #0f172a;
-  }
-
-  .btn-danger {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    padding: 0.55rem 1rem;
-    border-radius: 8px;
-    background: #dc2626;
-    color: #ffffff;
-    border: none;
-    font-weight: 700;
-    font-size: 0.85rem;
-    cursor: pointer;
-    transition: background 0.2s ease;
-  }
-
-  .btn-danger:hover {
-    background: #b91c1c;
   }
 
   .btn-cancel {

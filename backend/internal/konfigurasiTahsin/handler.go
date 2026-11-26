@@ -3,6 +3,7 @@ package konfigurasiTahsin
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -449,19 +450,27 @@ func UpdateJilidTahsinHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var payload jilidPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	bodyBytes, err := io.ReadAll(r.Body)
+	if err != nil {
 		response.Error(w, http.StatusBadRequest, "Data tidak valid", err)
 		return
 	}
 
-	if payload.NamaJilid != "" {
+	var payload jilidPayload
+	if err := json.Unmarshal(bodyBytes, &payload); err != nil {
+		response.Error(w, http.StatusBadRequest, "Data tidak valid", err)
+		return
+	}
+	var rawFields map[string]json.RawMessage
+	_ = json.Unmarshal(bodyBytes, &rawFields)
+
+	if _, hasNama := rawFields["nama_jilid"]; hasNama && strings.TrimSpace(payload.NamaJilid) != "" {
 		existing.NamaJilid = strings.TrimSpace(payload.NamaJilid)
 	}
-	if payload.Fokus != "" {
+	if _, hasFokus := rawFields["fokus"]; hasFokus {
 		existing.Fokus = strings.TrimSpace(payload.Fokus)
 	}
-	if payload.KriteriaKelulusan != "" {
+	if _, hasKriteria := rawFields["kriteria_kelulusan"]; hasKriteria {
 		existing.KriteriaKelulusan = strings.TrimSpace(payload.KriteriaKelulusan)
 	}
 

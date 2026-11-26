@@ -1,7 +1,12 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
+  import { goto } from '$app/navigation';
   import { page } from '$app/stores';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import SyncIndicator from '$lib/components/ui/SyncIndicator.svelte';
+  import { syncManager } from '$lib/syncManager.svelte.js';
+  import { toastStore } from '$lib/toast.svelte.js';
+  import { modalStore } from '$lib/modal.svelte.js';
   import { SvelteMap } from 'svelte/reactivity';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
@@ -35,7 +40,40 @@
   let headerData = $state(null);
 
   const saveTimers = new SvelteMap();
+  const pendingSaves = new SvelteMap();
   const rowStatus = new SvelteMap();
+
+  let detailCacheKey = $derived(
+    `siakad_offline_tahsin_v1_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`
+  );
+
+  function saveLocalSnapshot() {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.setItem(
+        detailCacheKey,
+        JSON.stringify({
+          jilidList,
+          allIndikators,
+          headerData,
+          selectedJilid,
+          scoreMap
+        })
+      );
+    } catch {}
+  }
+
+  onDestroy(() => {
+    for (const [kode, timer] of saveTimers.entries()) {
+      clearTimeout(timer);
+      saveTimers.delete(kode);
+    }
+    for (const [kode, entry] of pendingSaves.entries()) {
+      const payload = buildDetailPayload(entry.indikator, entry.val);
+      syncManager.enqueue(`${apiUrl}/api/guru/siswa/${siswaId}/nilai-tahsin/detail`, payload);
+      pendingSaves.delete(kode);
+    }
+  });
 
   let currentJilidInfo = $derived(
     jilidList.find((j) => j.jilid === selectedJilid) || {
@@ -95,9 +133,66 @@
 
   onMount(loadData);
 
+  function cancelPendingTimers() {
+    for (const [kode, timer] of saveTimers.entries()) {
+      clearTimeout(timer);
+      saveTimers.delete(kode);
+    }
+    pendingSaves.clear();
+  }
+
+  async function flushPendingSaves() {
+    const entries = Array.from(pendingSaves.entries());
+    for (const [kode, entry] of entries) {
+      if (saveTimers.has(kode)) {
+        clearTimeout(saveTimers.get(kode));
+        saveTimers.delete(kode);
+      }
+      pendingSaves.delete(kode);
+      await saveScoreToServer(entry.indikator, entry.val);
+    }
+  }
+
+  async function handleBack() {
+    await flushPendingSaves();
+    goto(backUrl);
+  }
+
+  function buildDetailPayload(indikator, val) {
+    return {
+      siswa_id: Number(siswaId),
+      tahun_ajaran_id: Number(tahunAjaranId) || 0,
+      semester_id: Number(semesterId) || 0,
+      jenis_penilaian: jenisPenilaian,
+      mata_pelajaran: 'Tahsin',
+      jilid: selectedJilid,
+      kode: indikator.kode,
+      indikator: indikator.indikator,
+      urutan: indikator.urutan || 1,
+      nilai: val === null || val === '' ? null : Number(val)
+    };
+  }
+
   async function loadData() {
     loading = true;
     error = '';
+    if (typeof window !== 'undefined') {
+      const cached = localStorage.getItem(detailCacheKey);
+      if (cached) {
+        try {
+          const parsed = JSON.parse(cached);
+          if (parsed.allIndikators?.length) {
+            jilidList = parsed.jilidList || [];
+            allIndikators = parsed.allIndikators || [];
+            headerData = parsed.headerData || null;
+            selectedJilid = parsed.selectedJilid || 1;
+            scoreMap = parsed.scoreMap || {};
+            loading = false;
+          }
+        } catch {}
+      }
+    }
+
     try {
       const params = new URLSearchParams({
         jenis_penilaian: jenisPenilaian,
@@ -133,8 +228,11 @@
         }
       }
       scoreMap = map;
+      saveLocalSnapshot();
     } catch (err) {
-      error = err.message || 'Terjadi kesalahan saat memuat data';
+      if (allIndikators.length === 0) {
+        error = err.message || 'Terjadi kesalahan saat memuat data';
+      }
     } finally {
       loading = false;
     }
@@ -143,23 +241,36 @@
   async function selectJilid(j) {
     if (selectedJilid === j) return;
     if (isLocked) {
-      alert(`Jilid terkunci karena sudah ada indikator yang dinilai pada Iqro ${selectedJilid}. Hapus seluruh nilai terlebih dahulu untuk mengganti jilid.`);
+      toastStore.show(
+        `Jilid terkunci karena sudah ada nilai pada Iqro ${selectedJilid}. Klik "Hapus Seluruh Nilai & Buka Kunci" terlebih dahulu untuk mengganti jilid.`,
+        'warning',
+        5000
+      );
       return;
     }
 
     selectedJilid = j;
     globalSaveStatus = 'Menyimpan Iqro...';
+    saveLocalSnapshot();
+
+    const params = {
+      siswa_id: Number(siswaId),
+      tahun_ajaran_id: Number(tahunAjaranId) || 0,
+      semester_id: Number(semesterId) || 0,
+      jenis_penilaian: jenisPenilaian,
+      mata_pelajaran: 'Tahsin',
+      jilid: j
+    };
+    const endpoint = `${apiUrl}/api/guru/siswa/${siswaId}/nilai-tahsin/jilid`;
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      syncManager.enqueue(endpoint, params);
+      globalSaveStatus = 'Tersimpan (Lokal)';
+      return;
+    }
 
     try {
-      const params = {
-        tahun_ajaran_id: Number(tahunAjaranId) || 0,
-        semester_id: Number(semesterId) || 0,
-        jenis_penilaian: jenisPenilaian,
-        mata_pelajaran: 'Tahsin',
-        jilid: j
-      };
-
-      const res = await fetch(`${apiUrl}/api/guru/siswa/${siswaId}/nilai-tahsin/jilid`, {
+      const res = await fetch(endpoint, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
@@ -174,13 +285,15 @@
       const body = await res.json();
       headerData = body.header;
       globalSaveStatus = 'Tersimpan';
-    } catch (err) {
-      globalSaveStatus = 'Gagal menyimpan Iqro';
+      saveLocalSnapshot();
+    } catch {
+      syncManager.enqueue(endpoint, params);
+      globalSaveStatus = 'Tersimpan (Lokal)';
     }
   }
 
   function handleScoreInput(event, indikator) {
-    let raw = event.target.value.trim();
+    const raw = event.target.value.trim();
     if (raw === '') {
       scoreMap[indikator.kode] = '';
       scheduleAutosave(indikator, null);
@@ -189,29 +302,54 @@
 
     let val = Number(raw);
     if (Number.isNaN(val)) {
-      scoreMap[indikator.kode] = '';
       return;
     }
 
-    // Clamp score 1 - 5 for V1
-    if (val > 5) val = 5;
-    if (val < 1) val = 1;
+    if (val > 5) {
+      val = 5;
+      event.target.value = val;
+    }
+    if (val < 1) {
+      scoreMap[indikator.kode] = raw;
+      rowStatus.set(indikator.kode, 'Min 1');
+      return;
+    }
 
-    event.target.value = val;
     scoreMap[indikator.kode] = val;
     scheduleAutosave(indikator, val);
+  }
+
+  function handleScoreBlur(event, indikator) {
+    const raw = event.target.value.trim();
+    if (raw === '') return;
+    let val = Number(raw);
+    if (Number.isNaN(val)) {
+      event.target.value = '';
+      scoreMap[indikator.kode] = '';
+      return;
+    }
+    if (val < 1) val = 1;
+    if (val > 5) val = 5;
+    if (String(val) !== raw || scoreMap[indikator.kode] !== val) {
+      event.target.value = val;
+      scoreMap[indikator.kode] = val;
+      scheduleAutosave(indikator, val);
+    }
   }
 
   function scheduleAutosave(indikator, val) {
     rowStatus.set(indikator.kode, 'Menyimpan...');
     globalSaveStatus = 'Menyimpan...';
+    saveLocalSnapshot();
 
     if (saveTimers.has(indikator.kode)) {
       clearTimeout(saveTimers.get(indikator.kode));
     }
 
+    pendingSaves.set(indikator.kode, { indikator, val });
     const timer = setTimeout(async () => {
       saveTimers.delete(indikator.kode);
+      pendingSaves.delete(indikator.kode);
       await saveScoreToServer(indikator, val);
     }, 400);
 
@@ -219,20 +357,19 @@
   }
 
   async function saveScoreToServer(indikator, val) {
-    try {
-      const payload = {
-        tahun_ajaran_id: Number(tahunAjaranId) || 0,
-        semester_id: Number(semesterId) || 0,
-        jenis_penilaian: jenisPenilaian,
-        mata_pelajaran: 'Tahsin',
-        jilid: selectedJilid,
-        kode: indikator.kode,
-        indikator: indikator.indikator,
-        urutan: indikator.urutan || 1,
-        nilai: val === null || val === '' ? null : Number(val)
-      };
+    const payload = buildDetailPayload(indikator, val);
+    const endpoint = `${apiUrl}/api/guru/siswa/${siswaId}/nilai-tahsin/detail`;
 
-      const res = await fetch(`${apiUrl}/api/guru/siswa/${siswaId}/nilai-tahsin/detail`, {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      syncManager.enqueue(endpoint, payload);
+      rowStatus.set(indikator.kode, 'Tersimpan (Lokal)');
+      globalSaveStatus = 'Tersimpan (Lokal)';
+      saveLocalSnapshot();
+      return;
+    }
+
+    try {
+      const res = await fetch(endpoint, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
@@ -248,17 +385,25 @@
       headerData = body.header;
       rowStatus.set(indikator.kode, 'Tersimpan');
       globalSaveStatus = 'Tersimpan';
-    } catch (err) {
-      rowStatus.set(indikator.kode, 'Gagal');
-      globalSaveStatus = 'Gagal menyimpan';
+      saveLocalSnapshot();
+    } catch {
+      syncManager.enqueue(endpoint, payload);
+      rowStatus.set(indikator.kode, 'Tersimpan (Lokal)');
+      globalSaveStatus = 'Tersimpan (Lokal)';
+      saveLocalSnapshot();
     }
   }
 
   async function confirmClearJilidScores() {
-    if (!confirm(`Hapus seluruh nilai indikator pada Iqro ${selectedJilid}?\n\nSetelah dihapus, kunci jilid akan terbuka sehingga Anda dapat memilih jilid yang berbeda.`)) {
-      return;
-    }
+    const confirmed = await modalStore.show({
+      title: `Hapus Nilai Iqro ${selectedJilid}`,
+      message: `Hapus seluruh nilai indikator pada Iqro ${selectedJilid}?\n\nSetelah dihapus, kunci jilid akan terbuka sehingga Anda dapat memilih jilid yang berbeda.`,
+      confirmText: 'Ya, Hapus Semua',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
 
+    cancelPendingTimers();
     globalSaveStatus = 'Menghapus nilai...';
     try {
       const payload = {
@@ -283,9 +428,11 @@
       scoreMap = {};
       rowStatus.clear();
       globalSaveStatus = 'Nilai terhapus, jilid terbuka';
+      saveLocalSnapshot();
+      toastStore.show('Seluruh nilai indikator dihapus. Kunci jilid terbuka.', 'success');
     } catch (err) {
       globalSaveStatus = 'Gagal menghapus';
-      alert('Gagal menghapus nilai: ' + err.message);
+      toastStore.show('Gagal menghapus nilai: ' + (err.message || 'Terjadi kesalahan'), 'error');
     }
   }
 
@@ -309,24 +456,25 @@
 </script>
 
 <svelte:head>
-  <title>Input Nilai Tahsin V1 - {namaSiswa}</title>
+  <title>Input Nilai Tahsin - {namaSiswa}</title>
 </svelte:head>
 
 <div class="sheet-page">
   <!-- TOP STICKY HEADER -->
   <header class="sheet-header">
     <div class="header-left">
-      <a class="btn-back" href={backUrl}>
+      <button type="button" class="btn-back" onclick={handleBack}>
         <Icon name="arrowLeft" size={18} />
         <span>Kembali ke Kelas</span>
-      </a>
+      </button>
       <div class="student-info-box">
         <h1 class="student-name">{namaSiswa}</h1>
-        <p class="student-meta">{kelas} · Ujian Tahsin (Versi 1 - Skala 1-5)</p>
+        <p class="student-meta">{kelas} · Ujian Tahsin (Skala 1–5)</p>
       </div>
     </div>
 
-    <div class="header-right">
+    <div class="header-right" style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+      <SyncIndicator />
       <div class="status-indicator-pill" class:status-saved={globalSaveStatus === 'Tersimpan'}>
         <span class="status-dot"></span>
         <span class="status-text">{globalSaveStatus}</span>
@@ -399,7 +547,8 @@
           class="iqro-btn"
           class:active={selectedJilid === j}
           class:locked-btn={lockedOther}
-          disabled={lockedOther}
+          aria-disabled={lockedOther}
+          title={lockedOther ? `Terkunci pada Iqro ${selectedJilid}` : `Pilih Iqro ${j}`}
           onclick={() => selectJilid(j)}
         >
           <div class="iqro-btn-num">Jilid {j}</div>
@@ -485,6 +634,7 @@
                       placeholder="1-5"
                       value={currentScore}
                       oninput={(e) => handleScoreInput(e, ind)}
+                      onblur={(e) => handleScoreBlur(e, ind)}
                       onkeydown={(e) => handleKeyDown(e, idx)}
                     />
                     {#if status}
@@ -534,6 +684,7 @@
                 placeholder="1 - 5"
                 value={currentScore}
                 oninput={(e) => handleScoreInput(e, ind)}
+                onblur={(e) => handleScoreBlur(e, ind)}
               />
             </div>
           </div>
@@ -603,6 +754,11 @@
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
+    background: transparent;
+    border: none;
+    padding: 0;
+    font-family: inherit;
+    cursor: pointer;
     color: #0b7c3d;
     font-size: 0.88rem;
     font-weight: 700;

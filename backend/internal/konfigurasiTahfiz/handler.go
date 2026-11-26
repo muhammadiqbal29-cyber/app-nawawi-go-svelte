@@ -62,11 +62,21 @@ func GetKonfigurasiNilaiTahfizHandler(w http.ResponseWriter, r *http.Request) {
 	).First(&konfig).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			defaultJuz := "26,27,28,29,30"
+			var school models.Sekolah
+			if errSchool := database.DB.Select("jenjang").First(&school, sekolahID).Error; errSchool == nil {
+				jenjangUpper := strings.ToUpper(school.Jenjang)
+				if strings.Contains(jenjangUpper, "SD") || strings.Contains(jenjangUpper, "MI") {
+					defaultJuz = "29,30"
+				} else if strings.Contains(jenjangUpper, "SMA") || strings.Contains(jenjangUpper, "MA") {
+					defaultJuz = "28,29,30"
+				}
+			}
 			response.JSON(w, http.StatusOK, konfigurasiNilaiTahfizResponse{
 				SekolahID:             sekolahID,
 				JenisPenilaian:        jenisPenilaian,
 				Pembagi:               1,
-				JuzKelulusan:          "26,27,28,29,30",
+				JuzKelulusan:          defaultJuz,
 				TingkatLevelKelulusan: []int{},
 				KriteriaPenilaian:     models.GetDefaultKriteria(),
 				Aktif:                 true,

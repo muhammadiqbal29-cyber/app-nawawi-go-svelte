@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
-  import { auth } from '$lib/auth.svelte.js';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import { toastStore } from '$lib/toast.svelte.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -14,6 +14,7 @@
   let reviewCatatan = $state('');
   let showModal = $state(false);
   let actionType = $state(''); // 'Disetujui' atau 'Ditolak'
+  let submittingReview = $state(false);
 
   async function loadData() {
     loading = true;
@@ -48,7 +49,8 @@
   }
 
   async function submitReview() {
-    if (!selectedIzin) return;
+    if (!selectedIzin || submittingReview) return;
+    submittingReview = true;
     try {
       const res = await fetch(`${apiUrl}/api/presensi/izin/${selectedIzin.id}`, {
         method: 'PUT',
@@ -63,14 +65,20 @@
       });
 
       if (!res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         throw new Error(data.message || 'Gagal mereview');
       }
 
+      toastStore.show(
+        `Pengajuan berhasil ${actionType === 'Disetujui' ? 'disetujui' : 'ditolak'}.`,
+        'success'
+      );
       showModal = false;
-      loadData();
+      await loadData();
     } catch (err) {
-      alert(err.message);
+      toastStore.show(err.message, 'error');
+    } finally {
+      submittingReview = false;
     }
   }
 
@@ -81,9 +89,14 @@
   }
 </script>
 
+<svelte:window onkeydown={(e) => { if (showModal && !submittingReview && e.key === 'Escape') showModal = false; }} />
+
 <div class="page-container">
   <div class="header">
     <div>
+      <a href="/presensi" class="back-link">
+        <Icon name="arrowLeft" size={15} /> Kembali ke Presensi
+      </a>
       <h1 class="page-title">Persetujuan Izin & Sakit</h1>
       <p class="page-subtitle">Kelola pengajuan ketidakhadiran dari para guru</p>
     </div>
@@ -144,9 +157,9 @@
                   </span>
                 </td>
                 <td style="max-width: 250px;">
-                  <div class="alasan-text">{item.alasan}</div>
+                  <div class="alasan-text" title={item.alasan}>{item.alasan}</div>
                   {#if item.lampiran}
-                    <a href={`${apiUrl}/${item.lampiran}`} target="_blank" class="link-lampiran">
+                    <a href={`${apiUrl}/${item.lampiran}`} target="_blank" rel="noopener noreferrer" class="link-lampiran">
                       <Icon name="image" size={14} /> Lihat Lampiran
                     </a>
                   {/if}
@@ -159,10 +172,10 @@
                 <td>
                   {#if item.status === 'Pending'}
                     <div class="action-buttons">
-                      <button class="btn btn-icon btn-approve" onclick={() => openReviewModal(item, 'Disetujui')} title="Setujui">
+                      <button type="button" class="btn btn-icon btn-approve" onclick={() => openReviewModal(item, 'Disetujui')} title="Setujui" aria-label="Setujui pengajuan {item.guru?.nama_lengkap}">
                         <Icon name="check" size={16} />
                       </button>
-                      <button class="btn btn-icon btn-reject" onclick={() => openReviewModal(item, 'Ditolak')} title="Tolak">
+                      <button type="button" class="btn btn-icon btn-reject" onclick={() => openReviewModal(item, 'Ditolak')} title="Tolak" aria-label="Tolak pengajuan {item.guru?.nama_lengkap}">
                         <Icon name="x" size={16} />
                       </button>
                     </div>
@@ -180,13 +193,27 @@
 </div>
 
 {#if showModal}
-  <div class="modal-backdrop">
-    <div class="modal card">
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" onclick={(e) => { if (e.target === e.currentTarget && !submittingReview) showModal = false; }}>
+    <div class="modal card" role="dialog" aria-modal="true" tabindex="-1">
       <h3>{actionType === 'Disetujui' ? 'Setujui Pengajuan' : 'Tolak Pengajuan'}</h3>
-      <p style="margin-bottom: 1rem; color: var(--color-text-muted);">
-        Anda akan me-{actionType.toLowerCase()} pengajuan <strong>{selectedIzin.jenis}</strong> dari <strong>{selectedIzin.guru.nama_lengkap}</strong>.
+      <p style="margin-bottom: 0.75rem; color: var(--color-text-muted);">
+        Anda akan {actionType === 'Disetujui' ? 'menyetujui' : 'menolak'} pengajuan <strong>{selectedIzin.jenis}</strong> dari <strong>{selectedIzin.guru?.nama_lengkap}</strong> ({selectedIzin.tanggal_mulai}{selectedIzin.tanggal_selesai !== selectedIzin.tanggal_mulai ? ` s/d ${selectedIzin.tanggal_selesai}` : ''}).
       </p>
-      
+
+      <div class="review-detail-box">
+        <div class="detail-row">
+          <span class="detail-label">Alasan Guru:</span>
+          <p class="detail-val">{selectedIzin.alasan || '-'}</p>
+        </div>
+        {#if selectedIzin.lampiran}
+          <a href={`${apiUrl}/${selectedIzin.lampiran}`} target="_blank" rel="noopener noreferrer" class="link-lampiran">
+            <Icon name="image" size={14} /> Buka Lampiran Bukti
+          </a>
+        {/if}
+      </div>
+
       {#if actionType === 'Disetujui'}
         <div class="alert alert-warning" style="margin-bottom: 1rem;">
           Persetujuan akan otomatis menyuntikkan data presensi "{selectedIzin.jenis}" ke absen harian guru ini.
@@ -195,13 +222,13 @@
 
       <div class="form-group" style="margin-bottom: 1.5rem;">
         <label for="catatan">Catatan Admin (Opsional)</label>
-        <textarea id="catatan" class="form-input" rows="3" bind:value={reviewCatatan} placeholder="Berikan alasan jika ditolak..."></textarea>
+        <textarea id="catatan" class="form-input" rows="3" bind:value={reviewCatatan} placeholder="Berikan catatan atau alasan jika ditolak..." disabled={submittingReview}></textarea>
       </div>
 
       <div class="modal-actions" style="display: flex; gap: 1rem; justify-content: flex-end;">
-        <button class="btn btn-outline" onclick={() => showModal = false}>Batal</button>
-        <button class="btn {actionType === 'Disetujui' ? 'btn-primary' : 'btn-danger'}" onclick={submitReview}>
-          Konfirmasi {actionType}
+        <button type="button" class="btn btn-outline" onclick={() => (showModal = false)} disabled={submittingReview}>Batal</button>
+        <button type="button" class="btn {actionType === 'Disetujui' ? 'btn-primary' : 'btn-danger'}" onclick={submitReview} disabled={submittingReview}>
+          {submittingReview ? 'Memproses...' : `Konfirmasi ${actionType}`}
         </button>
       </div>
     </div>
@@ -219,6 +246,42 @@
     display: flex;
     justify-content: space-between;
     align-items: flex-end;
+  }
+  .back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #475569;
+    margin-bottom: 0.5rem;
+  }
+  .back-link:hover {
+    color: #0f172a;
+  }
+  .review-detail-box {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 0.85rem 1rem;
+    margin-bottom: 1rem;
+  }
+  .detail-label {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: #64748b;
+    display: block;
+    margin-bottom: 0.25rem;
+  }
+  .detail-val {
+    margin: 0;
+    font-size: 0.9rem;
+    color: #1e293b;
+    white-space: pre-line;
+  }
+  .btn:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
   }
   
   .page-title {

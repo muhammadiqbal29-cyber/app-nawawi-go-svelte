@@ -159,6 +159,31 @@ func TestUpdateMateriTahfizHandler(t *testing.T) {
 		}
 	})
 
+	t.Run("Toggle Aktif Preserves Juz", func(t *testing.T) {
+		setupTestDB()
+		m := models.MateriTahfiz{SekolahID: 1, NamaMateri: "An-Naba", Juz: 30, Aktif: true, Urutan: 1}
+		database.DB.Create(&m)
+
+		toggleBody := []byte(`{"nama_materi": "An-Naba", "aktif": false}`)
+		reqToggle, _ := http.NewRequest("PUT", "/api/materi-tahfiz/1", bytes.NewBuffer(toggleBody))
+		reqToggle = mux.SetURLVars(reqToggle, map[string]string{"id": "1"})
+		reqToggle = setAdminContext(reqToggle)
+		rrToggle := httptest.NewRecorder()
+		handler := http.HandlerFunc(UpdateMateriTahfizHandler)
+		handler.ServeHTTP(rrToggle, reqToggle)
+		if rrToggle.Code != http.StatusOK {
+			t.Fatalf("Expected status OK on toggle, got %v", rrToggle.Code)
+		}
+		var updated models.MateriTahfiz
+		database.DB.First(&updated, 1)
+		if updated.Juz != 30 {
+			t.Errorf("Expected Juz to stay 30 when omitted, got %d", updated.Juz)
+		}
+		if updated.Aktif {
+			t.Errorf("Expected Aktif to be updated to false")
+		}
+	})
+
 	t.Run("Not Found", func(t *testing.T) {
 		req, _ := http.NewRequest("PUT", "/api/materi-tahfiz/999", bytes.NewBuffer([]byte(`{"nama_materi":"Test"}`)))
 		req = mux.SetURLVars(req, map[string]string{"id": "999"})

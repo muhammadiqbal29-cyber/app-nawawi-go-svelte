@@ -4,6 +4,8 @@
   import Icon from '$lib/components/ui/Icon.svelte';
   import { goto } from '$app/navigation';
   import { toastStore } from '$lib/toast.svelte.js';
+  import { modalStore } from '$lib/modal.svelte.js';
+  import { guruState } from '$lib/guruState.svelte.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -11,25 +13,27 @@
   let kelasLabel = $derived($page.url.searchParams.get('kelas') || `Kelas #${kelasId}`);
   let rombel = $derived($page.url.searchParams.get('rombel') || '__kosong__');
   let rombelText = $derived(rombel === '__kosong__' ? 'Tanpa Rombel' : `Rombel ${rombel}`);
-  let sekolahId = $derived($page.url.searchParams.get('sekolah_id') || '1');
-  let paramTaId = $derived($page.url.searchParams.get('tahun_ajaran_id') || '');
-  let paramSemId = $derived($page.url.searchParams.get('semester_id') || '');
+  let sekolahId = $derived($page.url.searchParams.get('sekolah_id') || String(guruState.activeSekolahId || '1'));
+  let paramTaId = $derived($page.url.searchParams.get('tahun_ajaran_id') || String(guruState.activeTahunId || ''));
+  let paramSemId = $derived($page.url.searchParams.get('semester_id') || String(guruState.activeSemesterId || ''));
 
   let loading = $state(false);
+  let generating = $state(false);
   let saving = $state(false);
+  let hasUnsavedChanges = $state(false);
   let error = $state('');
 
-  // data = [{ siswa, mapel_nilai, rata_rata, catatan }]
+  // data = [{ siswa_id, nama, nisn, rata_rata, predikat, mapelTertinggi, mapelTerendah, catatan }]
   let siswaData = $state([]);
+  let bankCatatanList = $state([]);
   let searchQuery = $state('');
   let filteredSiswa = $derived(
     siswaData.filter((s) => (s.nama || '').toLowerCase().includes(searchQuery.toLowerCase()))
   );
-  let catatanMap = $state({});
 
   onMount(loadData);
 
-  async function scoreToPredicate(score, kriteriaArray = []) {
+  function scoreToPredicate(score, kriteriaArray = []) {
     if (kriteriaArray.length > 0) {
       for (const k of kriteriaArray) {
         if (score >= k.min && score <= k.max) {
@@ -37,7 +41,6 @@
         }
       }
     }
-    // Fallback jika tidak ada kriteria
     if (score >= 90) return 'Mumtaz';
     if (score >= 80) return 'Jayyid Jiddan';
     if (score >= 70) return 'Jayyid';
@@ -48,6 +51,7 @@
   async function loadData() {
     loading = true;
     error = '';
+    hasUnsavedChanges = false;
     try {
       // 1. Ambil data rapor diniyah masal untuk kalkulasi rata-rata
       const params = new URLSearchParams({ rombel });
@@ -76,18 +80,22 @@
         existingCatatan = body.catatan || [];
       }
 
-      // 3. Ambil kriteria penilaian diniyah (jika sudah diset dari guru/admin)
+      // 3. Ambil kriteria penilaian diniyah & bank catatan diniyah
       let kriteriaPenilaian = [];
       try {
-        const resKriteria = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-diniyah`, {
-          credentials: 'include'
-        });
+        const [resKriteria, resBank] = await Promise.all([
+          fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-diniyah`, { credentials: 'include' }),
+          fetch(`${apiUrl}/api/guru/bank-catatan-diniyah`, { credentials: 'include' })
+        ]);
         if (resKriteria.ok) {
           const konfigBody = await resKriteria.json();
           kriteriaPenilaian = konfigBody.kriteria_penilaian || [];
         }
+        if (resBank.ok) {
+          bankCatatanList = (await resBank.json()) || [];
+        }
       } catch (err) {
-        console.warn("Gagal mengambil kriteria penilaian diniyah, menggunakan fallback.", err);
+        console.warn("Gagal mengambil kriteria/bank catatan diniyah, menggunakan fallback.", err);
       }
 
       // Map catatan
@@ -95,7 +103,6 @@
       existingCatatan.forEach(c => {
         map[c.siswa_id] = c.catatan;
       });
-      catatanMap = map;
 
       // Process data siswa & hitung rata-rata
       siswaData = (raporData || []).map(item => {
@@ -135,11 +142,35 @@
     }
   }
 
-  function generateAutoCatatan() {
-    siswaData = siswaData.map(s => {
-      let cat = s.catatan;
-      if (!cat) { // Hanya isi jika masih kosong
-        if (s.rata_rata >= 90) {
+  async function generateAutoCatatan() {
+    if (siswaData.some((s) => (s.catatan || '').trim().length > 0)) {
+      const ok = await modalStore.show({
+        title: 'Timpa Catatan Yang Ada?',
+        message: 'Sebagian siswa sudah memiliki catatan. Generate Otomatis akan menimpa catatan dengan template yang sesuai. Lanjutkan?',
+        confirmText: 'Ya, Generate & Timpa',
+        cancelText: 'Batal',
+        variant: 'warning'
+      });
+      if (!ok) return;
+    }
+
+    generating = true;
+    try {
+      if (bankCatatanList.length === 0) {
+        const resBank = await fetch(`${apiUrl}/api/guru/bank-catatan-diniyah`, { credentials: 'include' });
+        if (resBank.ok) {
+          bankCatatanList = (await resBank.json()) || [];
+        }
+      }
+
+      siswaData = siswaData.map(s => {
+        let cat;
+        const predTarget = (s.predikat || '').toLowerCase();
+        const matchingBank = bankCatatanList.filter((b) => (b.predikat || '').toLowerCase() === predTarget);
+        if (matchingBank.length > 0) {
+          const picked = matchingBank[Math.floor(Math.random() * matchingBank.length)];
+          cat = picked.teks_catatan || '';
+        } else if (s.rata_rata >= 90) {
           cat = 'Alhamdulillah, pencapaian yang sangat baik dalam pelajaran Diniyah. Pertahankan dan tingkatkan terus belajarnya.';
         } else if (s.rata_rata >= 80) {
           cat = 'Pencapaian yang baik dalam pelajaran Diniyah. Terus semangat belajar dan murajaah.';
@@ -147,17 +178,47 @@
           cat = 'Pencapaian cukup baik. Tingkatkan lagi kefokusan dan semangat belajarnya.';
         } else if (s.rata_rata > 0) {
           cat = 'Perlu bimbingan dan motivasi lebih dalam belajar Diniyah. Tetap semangat dan jangan menyerah.';
+        } else {
+          cat = s.catatan || '';
         }
-      }
-      return { ...s, catatan: cat };
-    });
-    toastStore.show('Catatan otomatis berhasil di-generate', 'success');
+
+        if (cat) {
+          const mapelTertinggi = s.mapelTertinggi?.mapel?.nama_mapel || '-';
+          const mapelTerendah = s.mapelTerendah?.mapel?.nama_mapel || '-';
+          cat = cat
+            .replaceAll('[MAPEL_TERTINGGI]', mapelTertinggi)
+            .replaceAll('[MAPEL_TERENDAH]', mapelTerendah);
+        }
+
+        return { ...s, catatan: cat };
+      });
+      hasUnsavedChanges = true;
+      toastStore.show('Catatan otomatis berhasil di-generate', 'success');
+    } finally {
+      generating = false;
+    }
+  }
+
+  async function handleBack() {
+    if (hasUnsavedChanges) {
+      const ok = await modalStore.show({
+        title: 'Perubahan Belum Disimpan',
+        message: 'Perubahan catatan pada halaman ini belum disimpan. Kembali tanpa menyimpan?',
+        confirmText: 'Ya, Keluar',
+        cancelText: 'Batal',
+        variant: 'warning'
+      });
+      if (!ok) return;
+    }
+    goto('/guru/rapor/diniyah');
   }
 
   async function simpanSemua() {
     saving = true;
     try {
       const payload = {
+        tahun_ajaran_id: parseInt(paramTaId) || Number(guruState.activeTahunId) || 0,
+        semester_id: parseInt(paramSemId) || Number(guruState.activeSemesterId) || 0,
         sekolah_id: Number(sekolahId),
         jenis_rapor: 'diniyah',
         data: siswaData.map(s => ({
@@ -178,10 +239,11 @@
         throw new Error(body.message || 'Gagal menyimpan catatan masal');
       }
 
+      hasUnsavedChanges = false;
       toastStore.show('Catatan masal berhasil disimpan', 'success');
       setTimeout(() => {
         goto('/guru/rapor/diniyah');
-      }, 1000);
+      }, 800);
     } catch (err) {
       toastStore.show(err.message, 'error');
     } finally {
@@ -197,25 +259,31 @@
 <div class="page-container">
   <div class="page-header-actions">
     <div>
-      <button 
-        class="back-link" 
-        onclick={() => goto('/guru/rapor/diniyah')}
+      <button
+        type="button"
+        class="back-link"
+        onclick={handleBack}
       >
         <Icon name="arrowLeft" size={16} /> Kembali
       </button>
       <h1 class="page-title">Catatan Masal Diniyah</h1>
       <p class="page-subtitle">{kelasLabel} · {rombelText} · {siswaData.length} siswa</p>
     </div>
-    
+
     <div class="action-buttons">
       <div class="search-bar">
         <Icon name="search" size={16} class="search-icon" />
         <input type="text" bind:value={searchQuery} placeholder="Cari nama siswa..." class="search-input" />
+        {#if searchQuery}
+          <button type="button" class="btn-clear-search" aria-label="Hapus pencarian" onclick={() => (searchQuery = '')}>
+            ×
+          </button>
+        {/if}
       </div>
-      <button class="btn-action-secondary" onclick={generateAutoCatatan} disabled={loading || siswaData.length === 0}>
-        <Icon name="zap" size={16} /> Generate Otomatis
+      <button type="button" class="btn-action-secondary" onclick={generateAutoCatatan} disabled={generating || loading || saving || siswaData.length === 0}>
+        <Icon name="zap" size={16} /> {generating ? 'Memproses...' : 'Generate Otomatis'}
       </button>
-      <button class="btn-action-primary" onclick={simpanSemua} disabled={saving || loading || siswaData.length === 0}>
+      <button type="button" class="btn-action-primary" onclick={simpanSemua} disabled={saving || generating || loading || siswaData.length === 0}>
         <Icon name="save" size={16} /> {saving ? 'Menyimpan...' : 'Simpan Semua'}
       </button>
     </div>
@@ -232,6 +300,14 @@
       <Icon name="users" size={48} />
       <h3>Tidak Ada Siswa</h3>
       <p>Belum ada siswa atau data rapor di kelas ini.</p>
+    </div>
+  {:else if filteredSiswa.length === 0}
+    <div class="empty-state-feature">
+      <Icon name="search" size={40} />
+      <h3>Tidak ada siswa yang cocok dengan "{searchQuery}"</h3>
+      <button type="button" class="btn-reset-filter" onclick={() => (searchQuery = '')}>
+        Reset Pencarian
+      </button>
     </div>
   {:else}
     <div class="table-container">
@@ -258,12 +334,13 @@
                 </span>
               </td>
               <td>
-                <textarea 
-                  class="form-input" 
-                  style="width: 100%; resize: vertical; min-height: 60px;" 
-                  rows="2" 
+                <textarea
+                  class="form-input"
+                  style="width: 100%; resize: vertical; min-height: 60px;"
+                  rows="2"
                   placeholder="Ketik catatan di sini..."
                   bind:value={siswa.catatan}
+                  oninput={() => (hasUnsavedChanges = true)}
                 ></textarea>
               </td>
             </tr>
@@ -321,8 +398,39 @@
     width: 250px;
     box-shadow: 0 1px 2px rgba(0,0,0,0.05);
   }
-  .search-icon {
+  :global(.search-icon) {
     color: #94a3b8;
+    flex-shrink: 0;
+  }
+  .btn-clear-search {
+    background: #e2e8f0;
+    color: #475569;
+    border: none;
+    border-radius: 50%;
+    width: 20px;
+    height: 20px;
+    font-size: 0.85rem;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .btn-clear-search:hover {
+    background: #cbd5e1;
+  }
+  .btn-reset-filter {
+    margin-top: 0.75rem;
+    background: #4f46e5;
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    padding: 0.55rem 1.1rem;
+    font-weight: 700;
+    font-size: 0.875rem;
+    cursor: pointer;
+    font-family: inherit;
   }
   .search-input {
     border: none;
@@ -566,53 +674,12 @@
       font-size: 1.1rem;
       color: #0f172a;
     }
-    .page-header-actions {
-      flex-direction: column;
-      align-items: stretch;
-    }
-    .action-buttons {
-      width: 100%;
-      flex-direction: column;
-      margin-top: 1rem;
-    }
-    .btn-action-primary, .btn-action-secondary {
-      width: 100%;
-      justify-content: center;
-    }
     .search-bar {
       width: 100%;
     }
-    textarea, input[type="number"], .form-input {
+    textarea, .form-input {
       width: 100% !important;
       min-width: 0 !important;
-    }
-    .student-row {
-      flex-direction: column;
-      align-items: stretch;
-    }
-    .student-info-group {
-      margin-bottom: 0.5rem;
-    }
-    
-    .selected-header {
-      flex-direction: column;
-      align-items: stretch !important;
-      gap: 1rem;
-      padding: 1rem !important;
-    }
-    .selected-header > div {
-      flex-direction: column;
-      align-items: stretch !important;
-      gap: 0.75rem !important;
-      width: 100%;
-    }
-    .selected-kelas {
-      justify-content: center;
-      flex-wrap: wrap;
-    }
-    .btn-back, .btn-catatan-masal, .btn-print-masal {
-      width: 100%;
-      justify-content: center;
     }
   }
 </style>

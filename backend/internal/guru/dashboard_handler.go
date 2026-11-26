@@ -27,13 +27,18 @@ type DashboardTahfizResponse struct {
 }
 
 type DashboardDiniyahStudentScore struct {
-	SiswaID int     `json:"id"`
-	Nama    string  `json:"nama"`
-	Tingkat string  `json:"tingkat"`
-	Rombel  string  `json:"rombel"`
-	Mapel   string  `json:"mapel"`
-	Nilai   float64 `json:"nilai"`
-	KelasID int     `json:"kelas_id"`
+	SiswaID      int     `gorm:"column:siswa_id" json:"id"`
+	Nama         string  `gorm:"column:nama" json:"nama"`
+	Tingkat      string  `gorm:"column:tingkat" json:"tingkat"`
+	TingkatLevel int     `gorm:"column:tingkat_level" json:"tingkat_level"`
+	Rombel       string  `gorm:"column:rombel" json:"rombel"`
+	Mapel        string  `gorm:"column:mapel" json:"mapel"`
+	RataUh       float64 `gorm:"column:rata_uh" json:"rata_uh"`
+	MurniPts     int     `gorm:"column:murni_pts" json:"murni_pts"`
+	NaPts        int     `gorm:"column:na_pts" json:"na_pts"`
+	Pas          int     `gorm:"column:pas" json:"pas"`
+	Nilai        float64 `gorm:"column:nilai" json:"nilai"`
+	KelasID      int     `gorm:"column:kelas_id" json:"kelas_id"`
 }
 
 // GetDashboardTahfizHandler mengambil rata-rata nilai Tahfiz per siswa
@@ -99,9 +104,9 @@ func GetDashboardTahfizHandler(w http.ResponseWriter, r *http.Request) {
 			COALESCE(AVG(td.makhraj), 0) as makhraj
 		FROM siswas s
 		INNER JOIN riwayat_kelas rk ON rk.siswa_id = s.id AND rk.sekolah_id = ? AND rk.tahun_ajaran_id = ?
-		LEFT JOIN kelas k ON k.id = rk.kelas_id AND k.deleted_at IS NULL
+		LEFT JOIN kelas k ON k.id = rk.kelas_id
 		LEFT JOIN TahfizDetails td ON td.siswa_id = s.id
-		WHERE s.status = 'Aktif' AND s.sekolah_id = ? AND s.deleted_at IS NULL
+		WHERE s.status = 'Aktif' AND s.sekolah_id = ? AND (s.deleted_at IS NULL OR s.deleted_at < '1970-01-02')
 		GROUP BY s.id, s.nama_lengkap, k.tingkat, rk.rombel
 	`
 	if err := database.DB.Raw(query, sekolahID, taID, semID, sekolahID, taID, semID, sekolahID, taID, sekolahID).Scan(&results).Error; err != nil {
@@ -136,24 +141,36 @@ func GetDashboardDiniyahHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var results []DashboardDiniyahStudentScore
+	results := []DashboardDiniyahStudentScore{}
 	query := `
-		SELECT 
-			s.id as siswa_id,
-			s.nama_lengkap as nama,
-			COALESCE(k.tingkat, '-') as tingkat,
-			COALESCE(rk.rombel, '-') as rombel,
-			COALESCE(m.nama_mapel, 'Tanpa Mapel') as mapel,
-			COALESCE(nd.nilai_rapor, 0) as nilai,
-			COALESCE(k.id, 0) as kelas_id
-		FROM siswas s
-		INNER JOIN riwayat_kelas rk ON rk.siswa_id = s.id AND rk.sekolah_id = ? AND rk.tahun_ajaran_id = ?
-		LEFT JOIN kelas k ON k.id = rk.kelas_id AND k.deleted_at IS NULL
-		INNER JOIN nilai_diniyahs nd ON nd.siswa_id = s.id AND nd.tahun_ajaran_id = ? AND nd.semester_id = ? AND nd.deleted_at IS NULL
-		INNER JOIN mapel_diniyahs m ON m.id = nd.mapel_diniyah_id AND m.sekolah_id = ? AND m.deleted_at IS NULL
-		WHERE s.status = 'Aktif' AND s.sekolah_id = ? AND s.deleted_at IS NULL
+		SELECT
+			s.id AS siswa_id,
+			s.nama_lengkap AS nama,
+			COALESCE(NULLIF(TRIM(k.tingkat), ''), 'Belum ada Kelas') AS tingkat,
+			COALESCE(k.tingkat_level, 0) AS tingkat_level,
+			COALESCE(NULLIF(TRIM(rk.rombel), ''), '-') AS rombel,
+			COALESCE(NULLIF(TRIM(m.nama_mapel), ''), 'Tanpa Mapel') AS mapel,
+			COALESCE(nd.rata_uh, 0) AS rata_uh,
+			COALESCE(nd.murni_pts, 0) AS murni_pts,
+			COALESCE(nd.na_pts, 0) AS na_pts,
+			COALESCE(nd.pas, 0) AS pas,
+			CASE
+				WHEN COALESCE(nd.nilai_rapor, 0) > 0 THEN nd.nilai_rapor
+				ELSE ROUND((COALESCE(nd.rata_uh, 0) * 0.40) + (COALESCE(nd.na_pts, 0) * 0.30) + (COALESCE(nd.pas, 0) * 0.30), 2)
+			END AS nilai,
+			COALESCE(k.id, 0) AS kelas_id
+		FROM nilai_diniyahs nd
+		INNER JOIN siswas s ON s.id = nd.siswa_id AND (s.deleted_at IS NULL OR s.deleted_at < '1970-01-02')
+		INNER JOIN mapel_diniyahs m ON m.id = nd.mapel_diniyah_id AND m.sekolah_id = ?
+		LEFT JOIN riwayat_kelas rk ON rk.siswa_id = nd.siswa_id AND rk.tahun_ajaran_id = nd.tahun_ajaran_id
+		LEFT JOIN kelas k ON k.id = rk.kelas_id
+		WHERE nd.tahun_ajaran_id = ?
+		  AND nd.semester_id = ?
+		  AND (nd.rata_uh > 0 OR nd.murni_pts > 0 OR nd.na_pts > 0 OR nd.pas > 0 OR nd.nilai_rapor > 0)
+		  AND (rk.id IS NULL OR rk.sekolah_id = ? OR k.sekolah_id = ? OR nd.sekolah_id = ?)
+		ORDER BY COALESCE(k.tingkat_level, 0) ASC, s.nama_lengkap ASC, m.urutan ASC, m.nama_mapel ASC
 	`
-	if err := database.DB.Raw(query, sekolahID, taID, taID, semID, sekolahID, sekolahID).Scan(&results).Error; err != nil {
+	if err := database.DB.Raw(query, sekolahID, taID, semID, sekolahID, sekolahID, sekolahID).Scan(&results).Error; err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal mengambil data dashboard diniyah", err)
 		return
 	}

@@ -2,9 +2,10 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import Icon from '$lib/components/ui/Icon.svelte';
-  
-  // Ambil API URL dari environment (VITE_API_URL) atau biarkan kosong jika relative
-  const apiUrl = import.meta.env.VITE_API_URL || '';
+  import { toastStore } from '$lib/toast.svelte.js';
+  import { modalStore } from '$lib/modal.svelte.js';
+
+  const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
   let guruList = $state([]);
   let loading = $state(false);
@@ -51,13 +52,28 @@
 
   async function submitGenerateBulan(e) {
     e.preventDefault();
-    
+
     if (genBulanForm.teacher_id == 0) {
-      alert("Silakan pilih guru terlebih dahulu.");
+      toastStore.show('Silakan pilih guru terlebih dahulu.', 'warning');
       return;
     }
-    
-    const isConfirm = confirm(`Yakin ingin men-generate presensi 1 bulan?`);
+
+    if (genBulanForm.check_in_from >= genBulanForm.check_in_to) {
+      toastStore.show('Jam "Check In From" harus lebih awal daripada "Check In To".', 'warning');
+      return;
+    }
+    if (genBulanForm.check_out_from >= genBulanForm.check_out_to) {
+      toastStore.show('Jam "Check Out From" harus lebih awal daripada "Check Out To".', 'warning');
+      return;
+    }
+
+    const selectedGuru = guruList.find((g) => g.id == genBulanForm.teacher_id);
+    const isConfirm = await modalStore.show({
+      title: 'Konfirmasi Generate Presensi',
+      message: `Generate presensi 1 bulan (${genBulanForm.bulan}/${genBulanForm.tahun}) untuk ${selectedGuru?.nama_lengkap || 'guru terpilih'}?${genBulanForm.overwrite_existing ? '\n\nPERHATIAN: Data yang sudah ada di bulan tersebut akan ditimpa.' : ''}`,
+      confirmText: genBulanForm.overwrite_existing ? 'Timpa & Generate' : 'Ya, Generate',
+      variant: genBulanForm.overwrite_existing ? 'warning' : 'primary'
+    });
     if (!isConfirm) return;
 
     loading = true;
@@ -79,18 +95,22 @@
         }),
         credentials: 'include'
       });
-      
+
       const body = await res.json().catch(() => ({}));
-      
+
       if (res.ok) {
         const meta = body.data || {};
-        alert(`Generate absensi ${meta.teacher_name || "guru"} bulan ${genBulanForm.bulan}/${genBulanForm.tahun} selesai.\nDibuat ${meta.created || 0}, Diperbarui ${meta.updated || 0}, Dilewati ${meta.skipped || 0}.`);
+        toastStore.show(
+          `Generate absensi ${meta.teacher_name || 'guru'} bulan ${genBulanForm.bulan}/${genBulanForm.tahun} selesai. Dibuat ${meta.created || 0}, Diperbarui ${meta.updated || 0}, Dilewati ${meta.skipped || 0}.`,
+          'success',
+          5000
+        );
         goto('/presensi');
       } else {
-        alert(body.message || 'Gagal men-generate presensi bulanan.');
+        toastStore.show(body.message || 'Gagal men-generate presensi bulanan.', 'error');
       }
-    } catch (err) {
-      alert('Terjadi kesalahan koneksi.');
+    } catch {
+      toastStore.show('Terjadi kesalahan koneksi.', 'error');
     } finally {
       loading = false;
     }
@@ -99,10 +119,15 @@
 
 <div class="page-container">
   <div class="header-section">
-    <button class="btn-secondary" onclick={() => goto('/presensi')} style="display:flex; align-items:center; gap: 8px;">
-      <Icon name="arrow-left" size={16} /> Kembali
+    <button
+      type="button"
+      class="btn-secondary"
+      onclick={() => goto('/presensi')}
+      style="display:flex; align-items:center; gap: 8px;"
+    >
+      <Icon name="arrowLeft" size={16} /> Kembali
     </button>
-    <div style="margin-left: 16px;">
+    <div>
       <h2 style="margin: 0; font-size: 1.5rem;">Generate 1 Bulan (Acak Presisi)</h2>
       <p class="page-subtitle">Pilih rentang waktu untuk menghasilkan data absensi otomatis bagi seorang guru.</p>
     </div>
@@ -110,49 +135,44 @@
 
   <div class="card">
     <form class="form-grid" onsubmit={submitGenerateBulan}>
-      
-      <!-- Baris 1: Guru -->
       <div class="form-group full-width">
-        <label>Guru Target</label>
-        <select class="form-input" bind:value={genBulanForm.teacher_id} required>
+        <label for="gen-guru">Guru Target</label>
+        <select id="gen-guru" class="form-input" bind:value={genBulanForm.teacher_id} required>
           {#each guruList as g}
             <option value={g.id}>{g.nama_lengkap}</option>
           {/each}
         </select>
-        <small>Pilih guru yang ingin dibuatkan absensi fiktifnya.</small>
-      </div>
-      
-      <!-- Baris 2: Periode -->
-      <div class="form-group">
-        <label>Bulan (1-12)</label>
-        <input type="number" class="form-input" bind:value={genBulanForm.bulan} min="1" max="12" required/>
-      </div>
-      <div class="form-group">
-        <label>Tahun (YYYY)</label>
-        <input type="number" class="form-input" bind:value={genBulanForm.tahun} required/>
+        <small>Pilih guru yang ingin dibuatkan absensi otomatis.</small>
       </div>
 
-      <!-- Baris 3: Jam Masuk -->
       <div class="form-group">
-        <label>Check In From (Mulai)</label>
-        <input type="time" class="form-input" bind:value={genBulanForm.check_in_from} required/>
+        <label for="gen-bulan">Bulan (1-12)</label>
+        <input id="gen-bulan" type="number" class="form-input" bind:value={genBulanForm.bulan} min="1" max="12" required />
+      </div>
+      <div class="form-group">
+        <label for="gen-tahun">Tahun (YYYY)</label>
+        <input id="gen-tahun" type="number" class="form-input" bind:value={genBulanForm.tahun} min="2000" max="2100" required />
+      </div>
+
+      <div class="form-group">
+        <label for="gen-in-from">Check In From (Mulai)</label>
+        <input id="gen-in-from" type="time" class="form-input" bind:value={genBulanForm.check_in_from} required />
         <small>Waktu paling awal untuk absensi masuk.</small>
       </div>
       <div class="form-group">
-        <label>Check In To (Hingga)</label>
-        <input type="time" class="form-input" bind:value={genBulanForm.check_in_to} required/>
+        <label for="gen-in-to">Check In To (Hingga)</label>
+        <input id="gen-in-to" type="time" class="form-input" bind:value={genBulanForm.check_in_to} required />
         <small>Waktu paling akhir untuk absensi masuk.</small>
       </div>
 
-      <!-- Baris 4: Jam Pulang -->
       <div class="form-group">
-        <label>Check Out From (Mulai)</label>
-        <input type="time" class="form-input" bind:value={genBulanForm.check_out_from} required/>
+        <label for="gen-out-from">Check Out From (Mulai)</label>
+        <input id="gen-out-from" type="time" class="form-input" bind:value={genBulanForm.check_out_from} required />
         <small>Waktu paling awal untuk absensi pulang.</small>
       </div>
       <div class="form-group">
-        <label>Check Out To (Hingga)</label>
-        <input type="time" class="form-input" bind:value={genBulanForm.check_out_to} required/>
+        <label for="gen-out-to">Check Out To (Hingga)</label>
+        <input id="gen-out-to" type="time" class="form-input" bind:value={genBulanForm.check_out_to} required />
         <small>Waktu paling akhir untuk absensi pulang.</small>
       </div>
 
@@ -187,8 +207,10 @@
   }
   .header-section {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    margin-bottom: 2rem;
+    gap: 1rem;
+    margin-bottom: 1.5rem;
   }
   .page-subtitle {
     color: #6b7280;
@@ -198,13 +220,18 @@
   .card {
     background: #fff;
     border-radius: 8px;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
-    padding: 2rem;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+    padding: 1.5rem;
   }
   .form-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 1.5rem;
+    gap: 1.25rem;
+  }
+  @media (max-width: 640px) {
+    .form-grid {
+      grid-template-columns: 1fr;
+    }
   }
   .form-group {
     display: flex;

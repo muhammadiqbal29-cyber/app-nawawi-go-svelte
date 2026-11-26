@@ -1,6 +1,8 @@
 <script>
   import { onMount } from 'svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import { modalStore } from '$lib/modal.svelte.js';
+  import { toastStore } from '$lib/toast.svelte.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -25,6 +27,11 @@
 
   // { siswa_id: 'Naik Kelas' | 'Tinggal Kelas' }
   let statusSiswa = $state({});
+  let totalProcessedCount = $derived(Object.keys(statusSiswa).length);
+  let tinggalCount = $derived(
+    Object.values(statusSiswa).filter((st) => st === 'Tinggal Kelas').length
+  );
+  let naikCount = $derived(totalProcessedCount - tinggalCount);
 
   onMount(async () => {
     try {
@@ -128,31 +135,44 @@
   async function prosesKenaikan() {
     if (!activeTA) {
       errorMessage = 'Tahun ajaran aktif tidak ditemukan.';
+      toastStore.show(errorMessage, 'error');
       return;
     }
     if (!nextTA) {
       errorMessage =
         'Tahun ajaran berikutnya belum dikonfigurasi. Buat tahun ajaran baru terlebih dahulu.';
+      toastStore.show(errorMessage, 'error');
       return;
     }
+
+    const dataSiswaPayload = Object.entries(statusSiswa).map(([id, status_akhir]) => ({
+      siswa_id: parseInt(id),
+      status_akhir
+    }));
+
+    if (dataSiswaPayload.length === 0) {
+      toastStore.show('Tidak ada siswa untuk diproses.', 'warning');
+      return;
+    }
+
+    const sekName =
+      sekolahList.find((s) => s.id == selectedSekolahId)?.nama_sekolah || 'Sekolah terpilih';
+    const ok = await modalStore.show({
+      title: 'Konfirmasi Kenaikan Kelas',
+      message: `Proses kenaikan kelas untuk ${sekName} (${activeTA.nama_tahun}):\n• Naik Kelas / Lulus: ${naikCount} siswa\n• Tinggal Kelas: ${tinggalCount} siswa\n\nTindakan ini memperbarui status massal seluruh sekolah. Lanjutkan?`,
+      confirmText: 'Ya, Eksekusi Kenaikan',
+      variant: 'warning'
+    });
+    if (!ok) return;
 
     processing = true;
     errorMessage = '';
     successMessage = '';
 
     try {
-      const dataSiswaPayload = Object.entries(statusSiswa).map(([id, status_akhir]) => ({
-        siswa_id: parseInt(id),
-        status_akhir
-      }));
-
-      if (dataSiswaPayload.length === 0) {
-        throw new Error('Tidak ada siswa untuk diproses.');
-      }
-
       const res = await fetch(`${apiUrl}/api/siswa/kenaikan-kelas`, {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           'X-Sekolah-ID': selectedSekolahId.toString()
         },
@@ -164,21 +184,20 @@
       });
 
       if (!res.ok) {
-        const body = await res.json();
+        const body = await res.json().catch(() => ({}));
         throw new Error(body.message || 'Gagal memproses kenaikan kelas');
       }
 
       successMessage =
         'Proses Kenaikan Kelas Berhasil! Siswa yang naik kelas sekarang berada di kolam (Belum dirombel).';
+      toastStore.show('Kenaikan kelas berhasil dieksekusi!', 'success');
 
-      // Refresh the view (students should disappear from this class context for this TA since they promoted)
-      // Actually we are querying them for the current TA, their status_akhir might be updated to Naik Kelas.
-      // So they are technically done for this TA. We can just clear the list.
       siswaList = [];
       statusSiswa = {};
       searchQuery = '';
     } catch (err) {
       errorMessage = err.message;
+      toastStore.show(err.message, 'error');
     } finally {
       processing = false;
     }
@@ -207,8 +226,9 @@
   <div class="card">
     <div class="filters">
       <div class="form-group">
-        <label>Sekolah</label>
+        <label for="kenaikan-sekolah">Sekolah</label>
         <select
+          id="kenaikan-sekolah"
           class="form-select"
           bind:value={selectedSekolahId}
           onchange={onSekolahChange}
@@ -222,8 +242,9 @@
       </div>
 
       <div class="form-group">
-        <label>Tahun Ajaran Asal</label>
+        <label for="kenaikan-ta">Tahun Ajaran Asal</label>
         <input
+          id="kenaikan-ta"
           type="text"
           class="form-input"
           disabled
@@ -231,46 +252,59 @@
         />
       </div>
 
-      <div class="form-group" style="flex: 2;">
-        <label>Cari Siswa</label>
-        <div style="position: relative;">
-          <Icon
-            name="search"
-            size={18}
-            style="position: absolute; left: 1rem; top: 50%; transform: translateY(-50%); color: #94a3b8;"
-          />
+      <div class="form-group search-group">
+        <label for="kenaikan-search">Cari Siswa</label>
+        <div class="search-wrap">
+          <span class="search-icon-wrap">
+            <Icon name="search" size={18} />
+          </span>
           <input
+            id="kenaikan-search"
             type="text"
-            class="form-input"
-            style="padding-left: 2.75rem;"
+            class="form-input search-input"
             bind:value={searchQuery}
             disabled={loading || processing || siswaList.length === 0}
             placeholder="Cari nama atau NISN..."
           />
+          {#if searchQuery}
+            <button
+              type="button"
+              class="search-clear"
+              onclick={() => (searchQuery = '')}
+              aria-label="Hapus pencarian"
+            >
+              <Icon name="x" size={14} />
+            </button>
+          {/if}
         </div>
       </div>
     </div>
   </div>
 
   {#if loading}
-    <div class="loading"><Icon name="loader" size={24} /> Memuat data...</div>
+    <div class="loading"><Icon name="loader" size={24} class="spin" /> Memuat data...</div>
   {/if}
 
   {#if selectedSekolahId && !loading && siswaList.length > 0}
     <div class="card">
       <div class="card-header">
-        <h3>Daftar Siswa {sekolahList.find((s) => s.id == selectedSekolahId)?.nama_sekolah}</h3>
-        <p class="muted">
-          Pencarian dan penandaan dilakukan untuk seluruh kelas sekaligus. Siswa yang tidak ditandai
-          akan otomatis Naik Kelas / Lulus.
-        </p>
+        <div>
+          <h3>Daftar Siswa {sekolahList.find((s) => s.id == selectedSekolahId)?.nama_sekolah}</h3>
+          <p class="muted">
+            Tandai siswa yang tinggal kelas. Siswa yang tidak ditandai otomatis Naik Kelas / Lulus.
+          </p>
+        </div>
+        <div class="summary-pills">
+          <span class="pill green">Naik/Lulus: {naikCount}</span>
+          <span class="pill red">Tinggal: {tinggalCount}</span>
+        </div>
       </div>
 
       <div class="table-container">
         <table class="siswa-table">
           <thead>
             <tr>
-              <th>Kelas Asal</th>
+              <th>NISN</th>
               <th>Nama Siswa</th>
               <th>Status Aksi</th>
             </tr>
@@ -288,7 +322,7 @@
               </tr>
               {#each group.siswa as s (s.id)}
                 <tr class:is-tinggal={statusSiswa[s.id] === 'Tinggal Kelas'}>
-                  <td class="muted-text">{s.nisn}</td>
+                  <td class="muted-text">{s.nisn || '-'}</td>
                   <td class="nama">{s.nama_lengkap}</td>
                   <td>
                     <label class="toggle-container">
@@ -296,6 +330,7 @@
                         type="checkbox"
                         checked={statusSiswa[s.id] === 'Tinggal Kelas'}
                         onchange={() => toggleStatus(s.id)}
+                        disabled={processing}
                       />
                       <span
                         class="toggle-btn {statusSiswa[s.id] === 'Tinggal Kelas'
@@ -326,9 +361,10 @@
 
       <div class="card-footer">
         <button
+          type="button"
           class="btn-primary btn-large"
           onclick={prosesKenaikan}
-          disabled={processing || !nextTA || statusSiswa.length === 0}
+          disabled={processing || !nextTA || totalProcessedCount === 0}
         >
           {processing ? 'Memproses Seluruh Sekolah...' : 'Eksekusi Kenaikan Kelas Se-Sekolah'}
           <Icon name="arrowRight" size={18} />
@@ -399,16 +435,79 @@
   }
   .filters {
     display: flex;
-    gap: 1.5rem;
+    flex-wrap: wrap;
+    gap: 1.25rem;
     padding: 1.5rem;
     background: #f8fafc;
     border-bottom: 1px solid #e2e8f0;
   }
   .form-group {
-    flex: 1;
+    flex: 1 1 200px;
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
+  }
+  .search-group {
+    flex: 2 1 260px;
+  }
+  .search-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .search-icon-wrap {
+    position: absolute;
+    left: 0.85rem;
+    color: #94a3b8;
+    display: flex;
+    pointer-events: none;
+  }
+  .search-input {
+    width: 100%;
+    padding-left: 2.5rem !important;
+    padding-right: 2.25rem !important;
+  }
+  .search-clear {
+    position: absolute;
+    right: 0.5rem;
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #64748b;
+  }
+  .search-clear:hover {
+    background: #f1f5f9;
+  }
+  .card-header {
+    padding: 1.5rem;
+    border-bottom: 1px solid #e2e8f0;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 1rem;
+  }
+  .summary-pills {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .pill {
+    padding: 0.3rem 0.75rem;
+    border-radius: 999px;
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+  .pill.green {
+    background: #dcfce7;
+    color: #15803d;
+  }
+  .pill.red {
+    background: #fee2e2;
+    color: #b91c1c;
   }
   .form-group label {
     font-size: 0.875rem;
@@ -496,11 +595,28 @@
   }
 
   .toggle-container {
+    position: relative;
     display: inline-flex;
     cursor: pointer;
   }
   .toggle-container input {
-    display: none;
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+  }
+  .toggle-container input:focus-visible + .toggle-btn {
+    outline: 2px solid #2563eb;
+    outline-offset: 2px;
+  }
+  :global(.spin) {
+    animation: spin 1s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
   .toggle-btn {
     display: flex;

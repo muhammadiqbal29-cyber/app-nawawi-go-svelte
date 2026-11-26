@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { page } from '$app/stores';
+  import { SvelteURLSearchParams } from 'svelte/reactivity';
   import Icon from '$lib/components/ui/Icon.svelte';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
@@ -23,6 +24,10 @@
   // Reactive Stats
   let totalSiswa = $derived(siswaList.length);
   let jumlahDinilai = $derived(siswaList.filter((s) => s.sudahDinilai).length);
+  let belumDinilai = $derived(totalSiswa - jumlahDinilai);
+  let progressPercent = $derived(
+    totalSiswa > 0 ? Math.min(100, Math.round((jumlahDinilai / totalSiswa) * 100)) : 0
+  );
 
   let filteredSiswa = $derived(
     siswaList.filter((s) => {
@@ -34,17 +39,23 @@
       if (!matchSearch) return false;
 
       if (statusFilter === 'graded') return s.sudahDinilai;
+      if (statusFilter === 'ungraded') return !s.sudahDinilai;
       return true;
     })
   );
 
   onMount(loadSiswa);
 
+  function hasScoredTahsinDetails(details) {
+    return Array.isArray(details) && details.some((d) => d.nilai !== null && d.nilai !== undefined);
+  }
+
   async function loadSiswa() {
+    siswaList = [];
     loading = true;
     error = '';
     try {
-      const params = new URLSearchParams({
+      const params = new SvelteURLSearchParams({
         mata_pelajaran: 'Tahsin',
         jenis_penilaian: jenisPenilaian,
         rombel
@@ -54,6 +65,7 @@
 
       // Fetch masal tahsin V2
       let fetchedList = [];
+      let masalLoaded = false;
       const resMasal = await fetch(
         `${apiUrl}/api/guru/kelas/${kelasId}/tahsin-v2-masal?${params.toString()}`,
         { credentials: 'include' }
@@ -62,9 +74,10 @@
       if (resMasal.ok) {
         const rawMasal = await resMasal.json();
         if (Array.isArray(rawMasal)) {
+          masalLoaded = true;
           fetchedList = rawMasal.map((item) => {
             const s = item.siswa || {};
-            const hasNilai = Boolean(item.nilai && (item.nilai.id || (item.details && item.details.length > 0)));
+            const hasNilai = hasScoredTahsinDetails(item.details);
             return {
               id: s.id || s.siswa_id,
               nama: s.nama_lengkap || s.nama || '-',
@@ -77,8 +90,8 @@
         }
       }
 
-      // Fallback endpoint jika belum terisi
-      if (fetchedList.length === 0) {
+      // Fallback endpoint hanya jika tahsin-v2-masal gagal
+      if (!masalLoaded) {
         const res = await fetch(
           `${apiUrl}/api/guru/kelas/${kelasId}/nilai?${params.toString()}`,
           { credentials: 'include' }
@@ -88,18 +101,14 @@
           throw new Error(body.message || 'Gagal memuat data siswa.');
         }
         const body = await res.json();
-        const nilaiMap = body.nilai_map || {};
-        fetchedList = (body.siswa || []).map((s) => {
-          const n = nilaiMap[`${s.siswa_id}_Tahsin`];
-          return {
-            id: s.siswa_id,
-            nama: s.nama_lengkap || '-',
-            nisn: s.nisn || '-',
-            jilid: 1,
-            sudahDinilai: Boolean(n),
-            nilai: n || null
-          };
-        });
+        fetchedList = (body.siswa || []).map((s) => ({
+          id: s.siswa_id,
+          nama: s.nama_lengkap || '-',
+          nisn: s.nisn || '-',
+          jilid: 1,
+          sudahDinilai: false,
+          nilai: null
+        }));
       }
 
       siswaList = fetchedList;
@@ -128,7 +137,7 @@
         <Icon name="arrowLeft" size={16} /> Kembali ke Pilih Kelas
       </a>
       <h1 class="page-title">{kelasLabel}</h1>
-      <p class="page-subtitle">{rombelText} · {totalSiswa} siswa di rombel ini · Ujian Tahsin (Versi 2)</p>
+      <p class="page-subtitle">{rombelText} · {totalSiswa} siswa di rombel ini · Ujian Tahsin</p>
     </div>
   </div>
 
@@ -136,11 +145,44 @@
     <div class="alert-error">{error}</div>
   {/if}
 
+  <!-- PROGRESS HERO CARD KELAS -->
+  <div class="class-progress-hero">
+    <div class="progress-hero-top">
+      <div class="hero-left">
+        <span class="hero-tag">Progress Penilaian Tahsin</span>
+        <h2 class="hero-title">{jumlahDinilai} dari {totalSiswa} Siswa Selesai Dinilai</h2>
+        <p class="hero-desc">
+          {#if totalSiswa === 0}
+            Belum ada siswa terdaftar di kelas ini.
+          {:else if progressPercent === 100}
+            Alhamdulillah! Seluruh siswa di kelas ini sudah memiliki nilai tahsin.
+          {:else}
+            Tersisa <strong>{belumDinilai} siswa</strong> yang belum memiliki nilai tahsin.
+          {/if}
+        </p>
+      </div>
+      <div class="hero-badge-container">
+        <span class="hero-percent-badge" class:badge-all-done={progressPercent === 100 && totalSiswa > 0}>
+          {progressPercent}% Selesai
+        </span>
+      </div>
+    </div>
+    <div class="hero-bar-track">
+      <div
+        class="hero-bar-fill"
+        class:bar-all-done={progressPercent === 100 && totalSiswa > 0}
+        style="width: {progressPercent}%"
+      ></div>
+    </div>
+  </div>
+
   <!-- TOOLBAR: FILTER & SEARCH -->
   <div class="toolbar-section">
-    <div class="filter-pills">
+    <div class="filter-pills" role="tablist" aria-label="Filter status penilaian tahsin">
       <button
         type="button"
+        role="tab"
+        aria-selected={statusFilter === 'all'}
         class="filter-pill"
         class:active={statusFilter === 'all'}
         onclick={() => (statusFilter = 'all')}
@@ -150,11 +192,24 @@
 
       <button
         type="button"
-        class="filter-pill pill-graded"
+        role="tab"
+        aria-selected={statusFilter === 'graded'}
+        class="filter-pill"
         class:active={statusFilter === 'graded'}
         onclick={() => (statusFilter = 'graded')}
       >
         <span class="pill-icon">✓</span> Sudah Dinilai <span class="pill-count">{jumlahDinilai}</span>
+      </button>
+
+      <button
+        type="button"
+        role="tab"
+        aria-selected={statusFilter === 'ungraded'}
+        class="filter-pill"
+        class:active={statusFilter === 'ungraded'}
+        onclick={() => (statusFilter = 'ungraded')}
+      >
+        <span class="pill-icon">⏳</span> Belum Dinilai <span class="pill-count">{belumDinilai}</span>
       </button>
     </div>
 
@@ -219,6 +274,9 @@
                 <Icon name="edit" size={14} /> Edit Nilai
               </a>
             {:else}
+              <span class="status-badge badge-ungraded">
+                <Icon name="clock" size={13} /> Belum Dinilai
+              </span>
               <a
                 class="btn-action btn-input"
                 href={`/guru/input-nilai-tahsin-v2/${siswa.id}?kelas=${encodeURIComponent(`${kelasLabel} - ${rombelText}`)}&nama=${encodeURIComponent(siswa.nama)}&sekolah_id=${sekolahId}&kelas_id=${kelasId}&rombel=${encodeURIComponent(rombel)}&kelas_label=${encodeURIComponent(kelasLabel)}&jenis_penilaian=${encodeURIComponent(jenisPenilaian)}${tahunAjaranId ? `&tahun_ajaran_id=${tahunAjaranId}` : ''}${semesterId ? `&semester_id=${semesterId}` : ''}`}
@@ -235,12 +293,23 @@
           <p>
             {#if searchQuery}
               Tidak ada siswa yang cocok dengan "{searchQuery}".
-            {:else if statusFilter !== 'all'}
-              Tidak ada siswa yang sudah dinilai tahsin di kelas ini.
+            {:else if statusFilter === 'graded'}
+              Belum ada siswa yang sudah dinilai tahsin di kelas ini.
+            {:else if statusFilter === 'ungraded'}
+              Semua siswa di kelas ini sudah dinilai tahsin.
             {:else}
               Belum ada siswa yang terdaftar di kelas ini.
             {/if}
           </p>
+          {#if searchQuery || statusFilter !== 'all'}
+            <button
+              type="button"
+              class="btn-reset-filter"
+              onclick={() => { searchQuery = ''; statusFilter = 'all'; }}
+            >
+              Reset Filter &amp; Pencarian
+            </button>
+          {/if}
         </div>
       {/each}
     </div>
@@ -464,6 +533,99 @@
     background: #ecfdf5;
     color: #059669;
     border: 1px solid #a7f3d0;
+  }
+  .badge-ungraded {
+    background: #fffbeb;
+    color: #b45309;
+    border: 1px solid #fde68a;
+  }
+  .class-progress-hero {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 1.25rem;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.02);
+  }
+  .progress-hero-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 1rem;
+    margin-bottom: 0.9rem;
+    flex-wrap: wrap;
+  }
+  .hero-tag {
+    display: inline-block;
+    font-size: 0.72rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #059669;
+    background: #ecfdf5;
+    padding: 0.2rem 0.55rem;
+    border-radius: 999px;
+    margin-bottom: 0.35rem;
+  }
+  .hero-title {
+    margin: 0;
+    font-size: 1.15rem;
+    font-weight: 800;
+    color: #0f172a;
+  }
+  .hero-desc {
+    margin: 0.25rem 0 0;
+    font-size: 0.85rem;
+    color: #64748b;
+  }
+  .hero-percent-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.35rem 0.75rem;
+    border-radius: 999px;
+    background: #f1f5f9;
+    color: #334155;
+    font-size: 0.82rem;
+    font-weight: 800;
+  }
+  .hero-percent-badge.badge-all-done {
+    background: #dcfce7;
+    color: #15803d;
+  }
+  .hero-bar-track {
+    width: 100%;
+    height: 9px;
+    background: #f1f5f9;
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .hero-bar-fill {
+    height: 100%;
+    background: #10b981;
+    border-radius: 999px;
+    transition: width 0.35s ease;
+  }
+  .hero-bar-fill.bar-all-done {
+    background: #059669;
+  }
+  .alert-error {
+    background: #fef2f2;
+    color: #dc2626;
+    border: 1px solid #fecaca;
+    padding: 0.85rem 1rem;
+    border-radius: 10px;
+    font-size: 0.9rem;
+    font-weight: 600;
+  }
+  .btn-reset-filter {
+    margin-top: 0.85rem;
+    padding: 0.5rem 1rem;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155;
+    font-size: 0.85rem;
+    font-weight: 700;
+    cursor: pointer;
   }
 
   .btn-action {

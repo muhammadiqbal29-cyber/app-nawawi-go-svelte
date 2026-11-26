@@ -1,5 +1,4 @@
 <script>
-  import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { guruState } from '$lib/guruState.svelte.js';
 
@@ -12,14 +11,19 @@
         fiturGuru.includes('input_tahfiz') ||
         fiturGuru.includes('input_tahfiz_v2') ||
         fiturGuru.includes('input_tasmi') ||
-        fiturGuru.includes('input_tasmi_v2')
+        fiturGuru.includes('input_tasmi_v2') ||
+        fiturGuru.includes('input_tahsin') ||
+        fiturGuru.includes('input_tahsin_v2')
       ) {
-        let isV2 = false;
+        let isV2 =
+          fiturGuru.includes('input_tahfiz_v2') ||
+          fiturGuru.includes('input_tasmi_v2') ||
+          fiturGuru.includes('input_tahsin_v2');
         const sekolah = guruState.sekolahList.find(s => s.id == guruState.activeSekolahId);
-        if (sekolah && sekolah.fitur) {
+        if (!isV2 && sekolah && sekolah.fitur) {
           try {
             const sf = JSON.parse(sekolah.fitur);
-            isV2 = sf.includes('input_tahfiz_v2') || sf.includes('input_tasmi_v2');
+            isV2 = sf.includes('input_tahfiz_v2') || sf.includes('input_tasmi_v2') || sf.includes('input_tahsin_v2');
           } catch {}
         }
         

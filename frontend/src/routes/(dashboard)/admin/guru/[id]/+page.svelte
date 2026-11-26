@@ -98,7 +98,12 @@
     try {
       const arr = JSON.parse(fiturStr);
       if (!Array.isArray(arr)) return [];
-      return arr.filter(f => !f.startsWith('input_tahfiz') && !f.startsWith('input_tasmi'));
+      return arr.filter(
+        (f) =>
+          !f.startsWith('input_tahfiz') &&
+          !f.startsWith('input_tasmi') &&
+          !f.startsWith('input_tahsin')
+      );
     } catch {
       return [];
     }
@@ -204,7 +209,7 @@
         credentials: 'include'
       });
       if (res.ok) {
-        toastStore.show('Berhasil menyimpan pembaruan guru', 'info');
+        toastStore.show('Berhasil menyimpan pembaruan guru', 'success');
         goto('/admin/guru');
       } else {
         const data = await res.json().catch(() => ({}));
@@ -221,7 +226,13 @@
 <div class="page-container">
   <div class="header">
     <div class="title-group">
-      <button class="btn-back" onclick={() => goto('/admin/guru')}>
+      <button
+        type="button"
+        class="btn-back"
+        onclick={() => goto('/admin/guru')}
+        aria-label="Kembali ke daftar guru"
+        title="Kembali"
+      >
         <Icon name="arrowLeft" size={20} />
       </button>
       <div>
@@ -337,7 +348,7 @@
                 />
                 <div class="checkbox-text">
                   <span class="title">{sekolah.nama_sekolah}</span>
-                  <span class="desc">{sekolah.tingkatan}</span>
+                  <span class="desc">{sekolah.jenjang || sekolah.tingkatan || ''}</span>
                 </div>
               </label>
 
@@ -454,6 +465,11 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 1rem;
+  }
+  @media (max-width: 640px) {
+    .form-row {
+      grid-template-columns: 1fr;
+    }
   }
   label {
     display: block;

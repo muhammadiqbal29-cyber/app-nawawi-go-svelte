@@ -5,6 +5,7 @@
   import { goto } from '$app/navigation';
   import { guruState } from '$lib/guruState.svelte.js';
   import { syncManager } from '$lib/syncManager.svelte.js';
+  import { toastStore } from '$lib/toast.svelte.js';
   import MapelCard from '$lib/components/diniyah/MapelCard.svelte';
   import KonfirmasiMapelModal from '$lib/components/diniyah/KonfirmasiMapelModal.svelte';
 
@@ -225,6 +226,7 @@
   }
 
   function clamp(val) {
+    if (val === '' || val === null || val === undefined) return '';
     const n = parseInt(val, 10);
     if (isNaN(n) || n < 0) return 0;
     if (n > 100) return 100;
@@ -263,9 +265,9 @@
   function updateUh(siswaId, idx, value) {
     const data = getSiswaData(siswaId);
     if (!data.uh_scores) data.uh_scores = [];
-    // Ensure array is long enough
     while (data.uh_scores.length <= idx) data.uh_scores.push(0);
-    data.uh_scores[idx] = clamp(value);
+    const clamped = clamp(value);
+    data.uh_scores[idx] = clamped === '' ? 0 : clamped;
     nilaiMap[siswaId] = { ...data };
     nilaiMap = { ...nilaiMap };
     recalculate(siswaId);
@@ -274,10 +276,11 @@
   function updateField(siswaId, field, value) {
     const data = getSiswaData(siswaId);
     if (field === 'remidi_pts') {
-      const v = value === '' || value === null ? null : clamp(value);
-      data.remidi_pts = v;
+      const clamped = clamp(value);
+      data.remidi_pts = clamped === '' ? null : clamped;
     } else {
-      data[field] = clamp(value);
+      const clamped = clamp(value);
+      data[field] = clamped === '' ? 0 : clamped;
     }
     nilaiMap[siswaId] = { ...data };
     nilaiMap = { ...nilaiMap };
@@ -383,7 +386,21 @@
     if (mapelYangDipilih) masukKeMapel(mapelYangDipilih);
   }
 
-  function kembaliKeGrid() {
+  function flushFocusedInput() {
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLInputElement) {
+      document.activeElement.blur();
+    }
+  }
+
+  async function goBackToMapelList() {
+    flushFocusedInput();
+    await tick();
+    goto('/guru/input-nilai/diniyah');
+  }
+
+  async function kembaliKeGrid() {
+    flushFocusedInput();
+    await tick();
     showGrid = true;
     selectedMapel = null;
     siswaList = [];
@@ -432,12 +449,33 @@
     return Number(val).toFixed(2);
   }
 
-  function downloadTemplate() {
+  async function downloadTemplate() {
     if (!selectedMapel) return;
-    const params = new URLSearchParams({ rombel: rombelParam });
-    if (activeTahun) params.append('tahun_ajaran_id', activeTahun);
-    if (activeSemester) params.append('semester_id', activeSemester);
-    window.location.href = `${apiUrl}/api/guru/kelas/${kelasId}/mapel-diniyah/${selectedMapel.id}/template?${params.toString()}`;
+    try {
+      const params = new URLSearchParams({ rombel: rombelParam });
+      if (activeTahun) params.append('tahun_ajaran_id', activeTahun);
+      if (activeSemester) params.append('semester_id', activeSemester);
+      const res = await fetch(
+        `${apiUrl}/api/guru/kelas/${kelasId}/mapel-diniyah/${selectedMapel.id}/template?${params.toString()}`,
+        { credentials: 'include' }
+      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.message || 'Gagal mengunduh template Excel.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `template_${selectedMapel.nama_mapel || 'diniyah'}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      toastStore.show('Template Excel berhasil diunduh.', 'success');
+    } catch (err) {
+      toastStore.show(err.message || 'Gagal mengunduh template.', 'error');
+    }
   }
 
   function handlePaste(e) {
@@ -528,7 +566,7 @@
 
 <div class="page-container">
   <div class="back-button-wrapper">
-    <button type="button" class="back-button" onclick={() => goto('/guru/input-nilai/diniyah')}>
+    <button type="button" class="back-button" onclick={goBackToMapelList}>
       <Icon name="arrowLeft" size={16} /> Kembali
     </button>
   </div>
@@ -643,9 +681,9 @@
     </div>
 
   {#if isReadOnly}
-    <div class="alert-readonly" style="background-color: #ffebee; color: #c62828; padding: 12px; margin-bottom: 16px; border-radius: 8px; border: 1px solid #ef9a9a; font-weight: 600;">
-      <i class="ph ph-warning-circle" style="margin-right: 8px;"></i>
-      Mapel ini sudah dikunci oleh guru lain. Anda hanya bisa melihat nilainya.
+    <div class="alert-readonly" style="display: flex; align-items: center; gap: 0.5rem; background-color: #ffebee; color: #c62828; padding: 12px; margin-bottom: 16px; border-radius: 8px; border: 1px solid #ef9a9a; font-weight: 600;">
+      <Icon name="alertTriangle" size={18} />
+      <span>Mapel ini sudah diklaim oleh guru lain. Anda hanya dapat melihat nilainya (mode baca).</span>
     </div>
   {/if}
 

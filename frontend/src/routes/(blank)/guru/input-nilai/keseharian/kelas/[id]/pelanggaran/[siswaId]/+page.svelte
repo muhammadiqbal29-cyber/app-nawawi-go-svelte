@@ -16,6 +16,8 @@
   const activeTahun = $page.url.searchParams.get('tahun_ajaran_id');
   const activeSemester = $page.url.searchParams.get('semester_id');
   const namaSiswa = $page.url.searchParams.get('nama') || 'Siswa';
+  const kelasParam = $page.url.searchParams.get('kelas') || '';
+  const rombelParam = $page.url.searchParams.get('rombel') || '';
   const kelasLabel = $page.url.searchParams.get('kelas_label') || 'Kelas';
   
   // Data
@@ -242,22 +244,26 @@
       if (activeSemester) url.searchParams.append('semester_id', activeSemester);
       
       pendingPelanggaranList.forEach((item) => {
-        syncManager.enqueue(url.toString(), {
+        const queueId = syncManager.enqueue(
+          url.toString(),
+          {
             siswa_id: Number(siswaId),
             sekolah_id: Number(sekolahId),
             jenis_pelanggaran_id: Number(item.jenis_pelanggaran_id),
             tanggal: item.tanggal,
             poin: Number(item.poin),
             iqob: item.iqob || ''
-        }, { method: 'POST' });
+          },
+          { method: 'POST', dedupe: false }
+        );
         
         // Optimistic update
         pelanggaranCatatan.push({
-           nama_pelanggaran: item.nama,
-           tanggal: item.tanggal,
-           iqob: item.iqob || '',
-           poin: Number(item.poin),
-           id: 'pending-' + Date.now()
+          nama_pelanggaran: item.nama,
+          tanggal: item.tanggal,
+          iqob: item.iqob || '',
+          poin: Number(item.poin),
+          id: `pending-${queueId}`
         });
       });
       
@@ -271,7 +277,14 @@
     }
   }
   async function hapusCatatan(id) {
-    if (!(await modalStore.show({ message: 'Hapus catatan pelanggaran ini?' }))) return;
+    if (!(await modalStore.show({ message: 'Hapus catatan pelanggaran ini?', variant: 'danger', confirmText: 'Ya, Hapus' }))) return;
+    if (String(id).startsWith('pending-')) {
+      const qId = String(id).slice('pending-'.length);
+      syncManager.removeById(qId);
+      pelanggaranCatatan = pelanggaranCatatan.filter((c) => c.id !== id);
+      toastStore.show('Catatan antrean pelanggaran dibatalkan.', 'success');
+      return;
+    }
     try {
       const res = await fetch(`${apiUrl}/api/guru/pelanggaran/catatan/${id}`, {
         method: 'DELETE',
@@ -279,8 +292,9 @@
       });
       if (!res.ok) throw new Error('Gagal menghapus');
       await loadCatatan();
+      toastStore.show('Catatan pelanggaran dihapus.', 'success');
     } catch (err) {
-      toastStore.show(err.message, 'info');
+      toastStore.show(err.message || 'Gagal menghapus catatan pelanggaran.', 'error');
     }
   }
   
@@ -323,20 +337,24 @@
       if (activeSemester) url.searchParams.append('semester_id', activeSemester);
       
       pendingIqobList.forEach((item) => {
-        syncManager.enqueue(url.toString(), {
+        const queueId = syncManager.enqueue(
+          url.toString(),
+          {
             siswa_id: Number(siswaId),
             sekolah_id: Number(sekolahId),
             jenis_iqob_id: Number(item.jenis_iqob_id),
             tanggal: item.tanggal,
             poin: Number(item.poin)
-        }, { method: 'POST' });
+          },
+          { method: 'POST', dedupe: false }
+        );
         
         // Optimistic update
         iqobCatatan.push({
-           nama_iqob: item.nama,
-           tanggal: item.tanggal,
-           poin: Number(item.poin),
-           id: 'pending-' + Date.now()
+          nama_iqob: item.nama,
+          tanggal: item.tanggal,
+          poin: Number(item.poin),
+          id: `pending-${queueId}`
         });
       });
       
@@ -350,7 +368,14 @@
     }
   }
   async function hapusCatatanIqob(id) {
-    if (!(await modalStore.show({ message: 'Hapus catatan iqob ini?' }))) return;
+    if (!(await modalStore.show({ message: 'Hapus catatan iqob ini?', variant: 'danger', confirmText: 'Ya, Hapus' }))) return;
+    if (String(id).startsWith('pending-')) {
+      const qId = String(id).slice('pending-'.length);
+      syncManager.removeById(qId);
+      iqobCatatan = iqobCatatan.filter((c) => c.id !== id);
+      toastStore.show('Catatan antrean iqob dibatalkan.', 'success');
+      return;
+    }
     try {
       const res = await fetch(`${apiUrl}/api/guru/iqob/catatan/${id}`, {
         method: 'DELETE',
@@ -358,9 +383,9 @@
       });
       if (!res.ok) throw new Error('Gagal menghapus');
       await loadCatatan();
-      toastStore.show('Catatan iqob dihapus', 'info');
+      toastStore.show('Catatan iqob dihapus.', 'success');
     } catch (err) {
-      alert(err.message);
+      toastStore.show(err.message || 'Gagal menghapus catatan iqob.', 'error');
     }
   }
 
@@ -397,9 +422,15 @@
     }
   }
   
-  let backUrl = $derived(
-    `/guru/input-nilai/keseharian/kelas/${kelasId}?sekolah_id=${sekolahId}&tab=pelanggaran_iqob`
-  );
+  let backUrl = $derived.by(() => {
+    const p = new URLSearchParams({ tab: 'pelanggaran_iqob' });
+    if (sekolahId) p.append('sekolah_id', sekolahId);
+    if (kelasParam) p.append('kelas', kelasParam);
+    if (rombelParam) p.append('rombel', rombelParam);
+    if (activeTahun) p.append('tahun_ajaran_id', activeTahun);
+    if (activeSemester) p.append('semester_id', activeSemester);
+    return `/guru/input-nilai/keseharian/kelas/${kelasId}?${p.toString()}`;
+  });
 </script>
 
 <svelte:head>
@@ -521,25 +552,23 @@
 
             <div style="display: flex; gap: 1rem; margin-bottom: 1rem; align-items: flex-end; flex-wrap: wrap;">
               <div class="form-group" style="flex: 1; min-width: 150px; margin: 0;">
-                <label>Tanggal Kejadian</label>
-                <input type="date" bind:value={plgFormTanggal} class="input-modern" />
+                <label for="plg-tgl">Tanggal Kejadian</label>
+                <input id="plg-tgl" type="date" bind:value={plgFormTanggal} class="input-modern" />
               </div>
               <div class="form-group" style="flex: 2; min-width: 250px; margin: 0; position: relative;">
-                <label>Cari Pelanggaran</label>
-                <input type="text" bind:value={plgSearchQuery} placeholder="Ketik untuk mencari..." class="input-modern" />
+                <label for="plg-cari">Cari Pelanggaran</label>
+                <input id="plg-cari" type="text" bind:value={plgSearchQuery} placeholder="Ketik untuk mencari..." class="input-modern" />
               </div>
             </div>
 
             <div class="selection-grid">
-              {#each filteredJenisPelanggaran as j}
-                <!-- svelte-ignore a11y_click_events_have_key_events -->
-                <!-- svelte-ignore a11y_no_static_element_interactions -->
-                <div class="selection-card" onclick={() => directAddPelanggaran(j)}>
+              {#each filteredJenisPelanggaran as j (j.id)}
+                <button type="button" class="selection-card" onclick={() => directAddPelanggaran(j)}>
                   <div style="font-weight: 600; color: #0f172a; font-size: 0.9rem;">{j.nama}</div>
                   <div style="font-size: 0.85rem; color: #ef4444; margin-top: 0.3rem;">
                     +{j.poin} Poin
                   </div>
-                </div>
+                </button>
               {:else}
                 <div style="padding: 1rem; color: #64748b; font-size: 0.9rem; text-align: center; grid-column: 1 / -1;">
                   Tidak ada pelanggaran ditemukan.
@@ -659,25 +688,23 @@
 
             <div style="display: flex; gap: 1rem; margin-bottom: 1rem; align-items: flex-end; flex-wrap: wrap;">
               <div class="form-group" style="flex: 1; min-width: 150px; margin: 0;">
-                <label>Tanggal Pelaksanaan</label>
-                <input type="date" bind:value={iqobFormTanggal} class="input-modern" />
+                <label for="iqob-tgl">Tanggal Pelaksanaan</label>
+                <input id="iqob-tgl" type="date" bind:value={iqobFormTanggal} class="input-modern" />
               </div>
               <div class="form-group" style="flex: 2; min-width: 250px; margin: 0; position: relative;">
-                <label>Cari Iqob</label>
-                <input type="text" bind:value={iqobSearchQuery} placeholder="Ketik untuk mencari..." class="input-modern" />
+                <label for="iqob-cari">Cari Iqob</label>
+                <input id="iqob-cari" type="text" bind:value={iqobSearchQuery} placeholder="Ketik untuk mencari..." class="input-modern" />
               </div>
             </div>
 
             <div class="selection-grid">
-              {#each filteredJenisIqob as j}
-                <!-- svelte-ignore a11y_click_events_have_key_events -->
-                <!-- svelte-ignore a11y_no_static_element_interactions -->
-                <div class="selection-card" onclick={() => directAddIqob(j)}>
+              {#each filteredJenisIqob as j (j.id)}
+                <button type="button" class="selection-card" onclick={() => directAddIqob(j)}>
                   <div style="font-weight: 600; color: #0f172a; font-size: 0.9rem;">{j.nama}</div>
                   <div style="font-size: 0.85rem; color: #16a34a; margin-top: 0.3rem;">
                     -{j.poin} Poin
                   </div>
-                </div>
+                </button>
               {:else}
                 <div style="padding: 1rem; color: #64748b; font-size: 0.9rem; text-align: center; grid-column: 1 / -1;">
                   Tidak ada iqob ditemukan.
@@ -1073,6 +1100,9 @@
     border-radius: 10px;
   }
   .selection-card {
+    width: 100%;
+    text-align: left;
+    font-family: inherit;
     background: #fff;
     border: 1px solid #e2e8f0;
     padding: 0.75rem;

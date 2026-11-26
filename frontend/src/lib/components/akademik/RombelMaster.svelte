@@ -1,5 +1,6 @@
 <script>
   import { toastStore } from '$lib/toast.svelte.js';
+  import { modalStore } from '$lib/modal.svelte.js';
   import { onMount, onDestroy } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import Icon from '$lib/components/ui/Icon.svelte';
@@ -21,6 +22,9 @@
   let viewMode = $state('dashboard');
   let selectedKelasId = $state('');
   let selectedRombel = $state('');
+
+  let assignKelasId = $state('');
+  let assignRombel = $state('');
 
   let removeSiswaState = $state({ active: false, id: null, nama: '' });
   let showAssignModal = $state(false);
@@ -154,40 +158,43 @@
 
   async function assignKeKelas() {
     if (selectedSiswaKiri.size === 0) return;
-    if (!selectedKelasId) {
-      toastStore.show('Pilih kelas tujuan terlebih dahulu!', 'info');
+    if (!assignKelasId) {
+      toastStore.show('Pilih kelas tujuan terlebih dahulu!', 'warning');
       return;
     }
-    if (!selectedRombel.trim()) {
-      toastStore.show('Masukkan nama rombel terlebih dahulu (misal: A, B, dsb)', 'info');
+    if (!assignRombel.trim()) {
+      toastStore.show('Masukkan nama rombel terlebih dahulu (misal: A, B, dsb)', 'warning');
       return;
     }
 
     processing = true;
     try {
-      const res = await fetch(`${apiUrl}/api/kelas/${selectedKelasId}/assign`, {
+      const res = await fetch(`${apiUrl}/api/kelas/${assignKelasId}/assign`, {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           'X-Sekolah-ID': sekolahId.toString()
         },
         body: JSON.stringify({
           siswa_ids: Array.from(selectedSiswaKiri),
-          rombel: selectedRombel.trim(),
+          rombel: assignRombel.trim(),
           tahun_ajaran_id: activeTahunAjaranId
         }),
         credentials: 'include'
       });
 
       if (res.ok) {
+        toastStore.show(`${selectedSiswaKiri.size} siswa berhasil dimasukkan ke rombel.`, 'success');
         showAssignModal = false;
+        assignKelasId = '';
+        assignRombel = '';
         await loadData();
       } else {
-        const body = await res.json();
-        toastStore.show(body.message || 'Gagal memasukkan siswa', 'info');
+        const body = await res.json().catch(() => ({}));
+        toastStore.show(body.message || 'Gagal memasukkan siswa', 'error');
       }
     } catch (err) {
-      toastStore.show(err.message, 'info');
+      toastStore.show(err.message, 'error');
     } finally {
       processing = false;
     }
@@ -203,7 +210,7 @@
     try {
       const res = await fetch(`${apiUrl}/api/kelas/${selectedKelasId}/keluarkan`, {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           'X-Sekolah-ID': sekolahId.toString()
         },
@@ -216,13 +223,14 @@
       });
 
       if (res.ok) {
+        toastStore.show(`"${removeSiswaState.nama}" dikeluarkan dari rombel.`, 'success');
         removeSiswaState = { active: false, id: null, nama: '' };
         await loadData();
       } else {
-        toastStore.show('Gagal mengeluarkan siswa', 'info');
+        toastStore.show('Gagal mengeluarkan siswa', 'error');
       }
     } catch (err) {
-      toastStore.show(err.message, 'info');
+      toastStore.show(err.message, 'error');
     } finally {
       processing = false;
     }
@@ -230,13 +238,21 @@
 
   async function keluarkanSemua() {
     if (siswaDalamKelas.length === 0) return;
-    if (!(confirm(`Anda yakin ingin mengeluarkan SEMUA (${siswaDalamKelas.length}) siswa dari rombel ini?`))) return;
-    
+    if (
+      !(await modalStore.show({
+        title: 'Keluarkan Semua Siswa?',
+        message: `Anda yakin ingin mengeluarkan SEMUA (${siswaDalamKelas.length}) siswa dari rombel ${kelasName}?`,
+        confirmText: 'Ya, Keluarkan Semua',
+        variant: 'danger'
+      }))
+    )
+      return;
+
     processing = true;
     try {
       const res = await fetch(`${apiUrl}/api/kelas/${selectedKelasId}/keluarkan`, {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           'X-Sekolah-ID': sekolahId.toString()
         },
@@ -248,13 +264,13 @@
         credentials: 'include'
       });
       if (res.ok) {
-        toastStore.show('Semua siswa berhasil dikeluarkan.', 'info');
+        toastStore.show('Semua siswa berhasil dikeluarkan.', 'success');
         await loadData();
       } else {
-        toastStore.show('Gagal mengeluarkan siswa', 'info');
+        toastStore.show('Gagal mengeluarkan siswa', 'error');
       }
     } catch (err) {
-      toastStore.show(err.message, 'info');
+      toastStore.show(err.message, 'error');
     } finally {
       processing = false;
     }
@@ -285,8 +301,13 @@
       </div>
       <div>
         <button
+          type="button"
           class="btn-primary"
-          onclick={() => (showAssignModal = true)}
+          onclick={() => {
+            assignKelasId = selectedKelasId || '';
+            assignRombel = selectedRombel || '';
+            showAssignModal = true;
+          }}
           style="display: inline-flex; align-items: center; gap: 0.5rem;"
         >
           <Icon name="plus" size={16} /> Masukkan Siswa
@@ -337,6 +358,7 @@
                     <td style="text-align: center;"><strong>{item.siswa.length}</strong> Siswa</td>
                     <td style="text-align: center;">
                       <button
+                        type="button"
                         class="btn-secondary"
                         style="padding: 0.3rem 0.6rem; font-size: 0.8rem; display: inline-flex; align-items: center; gap: 0.3rem;"
                         onclick={() => {
@@ -367,6 +389,7 @@
     <div class="header-action" style="align-items: center;">
       <div style="display: flex; gap: 1rem; align-items: center;">
         <button
+          type="button"
           class="btn-secondary"
           onclick={() => {
             viewMode = 'dashboard';
@@ -385,6 +408,7 @@
       </div>
       <div>
         <button
+          type="button"
           class="btn-danger"
           onclick={keluarkanSemua}
           disabled={siswaDalamKelas.length === 0 || processing}
@@ -416,6 +440,7 @@
                 <td>{s.jenis_kelamin}</td>
                 <td style="text-align: center;">
                   <button
+                    type="button"
                     class="btn-danger"
                     style="padding: 0.3rem 0.6rem; font-size: 0.8rem;"
                     onclick={() => openRemoveModal(s)}>Keluarkan</button
@@ -443,20 +468,18 @@
       if (e.target === e.currentTarget) showAssignModal = false;
     }}
   >
-    <div class="modal-content" style="max-width: 700px;">
+    <div class="modal-content modal-lg" role="dialog" aria-modal="true">
       <div class="modal-header">
         <h3>Masukkan Siswa ke Rombel</h3>
-        <button class="btn-close" onclick={() => (showAssignModal = false)}
+        <button type="button" class="btn-close" aria-label="Tutup modal" onclick={() => (showAssignModal = false)}
           ><Icon name="x" size={20} /></button
         >
       </div>
-      <div class="modal-body">
-        <div
-          style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 1rem; margin-bottom: 1rem;"
-        >
+      <div class="modal-body" style="overflow-y: auto;">
+        <div class="assign-filter-grid">
           <div class="form-group">
-            <label style="font-size: 0.85rem; font-weight: bold;">Pilih Kelas Tujuan</label>
-            <select bind:value={selectedKelasId} class="form-input">
+            <label for="assign-kelas">Pilih Kelas Tujuan</label>
+            <select id="assign-kelas" bind:value={assignKelasId} class="form-input">
               <option value="">-- Pilih Kelas --</option>
               {#each kelasList as k (k.id)}
                 <option value={k.id}>{k.tingkat} - {k.nama_kelas}</option>
@@ -464,17 +487,18 @@
             </select>
           </div>
           <div class="form-group">
-            <label style="font-size: 0.85rem; font-weight: bold;">Nama Rombel (Misal: A, B)</label>
+            <label for="assign-rombel">Nama Rombel (Misal: A, B)</label>
             <input
+              id="assign-rombel"
               type="text"
-              bind:value={selectedRombel}
+              bind:value={assignRombel}
               class="form-input"
               placeholder="A, B, C..."
             />
           </div>
           <div class="form-group">
-            <label style="font-size: 0.85rem; font-weight: bold;">Filter Kelas Asal</label>
-            <select bind:value={filterKelasAsal} class="form-input">
+            <label for="assign-asal">Filter Kelas Asal</label>
+            <select id="assign-asal" bind:value={filterKelasAsal} class="form-input">
               <option value="Semua">Semua ({siswaTanpaKelas.length})</option>
               {#each daftarKelasAsal() as ka (ka)}
                 <option value={ka}
@@ -489,8 +513,8 @@
             </select>
           </div>
           <div class="form-group">
-            <label style="font-size: 0.85rem; font-weight: bold;">Filter L/P</label>
-            <select bind:value={filterGender} class="form-input">
+            <label for="assign-gender">Filter L/P</label>
+            <select id="assign-gender" bind:value={filterGender} class="form-input">
               <option value="Semua">Semua</option>
               <option value="L">Laki-laki (L)</option>
               <option value="P">Perempuan (P)</option>
@@ -556,8 +580,9 @@
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn-secondary" onclick={() => (showAssignModal = false)}>Batal</button>
+        <button type="button" class="btn-secondary" onclick={() => (showAssignModal = false)}>Batal</button>
         <button
+          type="button"
           class="btn-primary"
           onclick={assignKeKelas}
           disabled={processing || selectedSiswaKiri.size === 0}
@@ -575,13 +600,13 @@
   <div
     class="modal-overlay"
     onclick={(e) => {
-      if (e.target === e.currentTarget) removeSiswaState.active = false;
+      if (e.target === e.currentTarget && !processing) removeSiswaState.active = false;
     }}
   >
-    <div class="modal-content modal-sm">
+    <div class="modal-content modal-sm" role="dialog" aria-modal="true">
       <div class="modal-header">
         <h3>Keluarkan Siswa</h3>
-        <button class="btn-close" onclick={() => (removeSiswaState.active = false)}
+        <button type="button" class="btn-close" aria-label="Tutup modal" onclick={() => (removeSiswaState.active = false)}
           ><Icon name="x" size={20} /></button
         >
       </div>
@@ -594,11 +619,11 @@
         </p>
       </div>
       <div class="modal-footer">
-        <button class="btn-secondary" onclick={() => (removeSiswaState.active = false)}
+        <button type="button" class="btn-secondary" disabled={processing} onclick={() => (removeSiswaState.active = false)}
           >Batal</button
         >
-        <button class="btn-danger" onclick={() => confirmRemove('Biasa')} disabled={processing}
-          >Ya, Keluarkan</button
+        <button type="button" class="btn-danger" onclick={() => confirmRemove('Biasa')} disabled={processing}
+          >{processing ? 'Memproses...' : 'Ya, Keluarkan'}</button
         >
       </div>
     </div>
@@ -758,8 +783,24 @@
     border-radius: 1rem;
     width: 100%;
     max-width: 500px;
+    max-height: 90vh;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
+  }
+  .modal-lg {
+    max-width: 740px;
+  }
+  .assign-filter-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 0.85rem;
+    margin-bottom: 1rem;
+  }
+  .assign-filter-grid label {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #334155;
   }
   .modal-sm {
     max-width: 400px;

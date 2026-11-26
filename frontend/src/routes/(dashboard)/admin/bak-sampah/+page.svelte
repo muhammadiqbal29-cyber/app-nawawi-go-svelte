@@ -17,12 +17,28 @@
   // Data table
   /** @type {any[]} */
   let trashData = $state([]);
+  let searchQuery = $state('');
   let loading = $state(false);
+  let bulkBusy = $state(false);
+  let busyId = $state(null);
   let errorMessage = $state('');
+
+  let filteredTrash = $derived.by(() => {
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return trashData;
+    return trashData.filter((item) => {
+      const nama = (item.nama_lengkap || '').toLowerCase();
+      const idNum = (item.nisn || item.nik || '').toLowerCase();
+      const email = (item.user?.email || '').toLowerCase();
+      return nama.includes(q) || idNum.includes(q) || email.includes(q);
+    });
+  });
 
   // Bulk action state
   let selectedItems = $state([]);
-  let isAllSelected = $derived(trashData.length > 0 && selectedItems.length === trashData.length);
+  let isAllSelected = $derived(
+    filteredTrash.length > 0 && filteredTrash.every((item) => selectedItems.includes(item.id))
+  );
 
   onMount(async () => {
     await fetchSekolah();
@@ -77,16 +93,26 @@
 
   function toggleSelectAll(e) {
     if (e.target.checked) {
-      selectedItems = trashData.map(item => item.id);
+      const ids = filteredTrash.map((item) => item.id);
+      selectedItems = Array.from(new Set([...selectedItems, ...ids]));
     } else {
-      selectedItems = [];
+      const filteredIds = new Set(filteredTrash.map((item) => item.id));
+      selectedItems = selectedItems.filter((id) => !filteredIds.has(id));
     }
   }
 
   async function bulkRestore() {
-    if (selectedItems.length === 0) return;
-    if (!(await modalStore.show({ message: `Pulihkan ${selectedItems.length} data terpilih?` }))) return;
+    if (selectedItems.length === 0 || bulkBusy) return;
+    if (
+      !(await modalStore.show({
+        title: 'Pulihkan Data Terpilih?',
+        message: `Pulihkan ${selectedItems.length} data terpilih ke daftar aktif?`,
+        confirmText: 'Ya, Pulihkan'
+      }))
+    )
+      return;
 
+    bulkBusy = true;
     try {
       let headers = { 'Content-Type': 'application/json' };
       if (activeTab === 'siswa') {
@@ -101,21 +127,32 @@
       });
 
       if (res.ok) {
-        toastStore.show(`${activeTab} terpilih berhasil dipulihkan`, 'info');
-        loadData();
+        toastStore.show(`${activeTab} terpilih berhasil dipulihkan`, 'success');
+        await loadData();
       } else {
-        const body = await res.json();
-        toastStore.show(body.message || 'Gagal memulihkan data', 'info');
+        const body = await res.json().catch(() => ({}));
+        toastStore.show(body.message || 'Gagal memulihkan data', 'error');
       }
     } catch (err) {
-      toastStore.show(`Error: ${err.message}`, 'info');
+      toastStore.show(`Error: ${err.message}`, 'error');
+    } finally {
+      bulkBusy = false;
     }
   }
 
   async function bulkHardDelete() {
-    if (selectedItems.length === 0) return;
-    if (!(await modalStore.show({ message: `PERINGATAN: Hapus permanen ${selectedItems.length} data terpilih? Data tidak bisa dikembalikan lagi.` }))) return;
+    if (selectedItems.length === 0 || bulkBusy) return;
+    if (
+      !(await modalStore.show({
+        title: 'Hapus Permanen?',
+        message: `PERINGATAN: Hapus permanen ${selectedItems.length} data terpilih? Data tidak bisa dikembalikan lagi.`,
+        confirmText: 'Ya, Hapus Permanen',
+        variant: 'danger'
+      }))
+    )
+      return;
 
+    bulkBusy = true;
     try {
       let headers = { 'Content-Type': 'application/json' };
       if (activeTab === 'siswa') {
@@ -130,20 +167,31 @@
       });
 
       if (res.ok) {
-        toastStore.show(`Data ${activeTab} terpilih berhasil dihapus permanen`, 'info');
-        loadData();
+        toastStore.show(`Data ${activeTab} terpilih berhasil dihapus permanen`, 'success');
+        await loadData();
       } else {
-        const body = await res.json();
-        toastStore.show(body.message || 'Gagal menghapus data', 'info');
+        const body = await res.json().catch(() => ({}));
+        toastStore.show(body.message || 'Gagal menghapus data', 'error');
       }
     } catch (err) {
-      toastStore.show(`Error: ${err.message}`, 'info');
+      toastStore.show(`Error: ${err.message}`, 'error');
+    } finally {
+      bulkBusy = false;
     }
   }
 
   async function restoreItem(id, nama) {
-    if (!(await modalStore.show({ message: `Pulihkan data "${nama}"?` }))) return;
-    
+    if (busyId || bulkBusy) return;
+    if (
+      !(await modalStore.show({
+        title: 'Pulihkan Data?',
+        message: `Pulihkan data "${nama}"?`,
+        confirmText: 'Ya, Pulihkan'
+      }))
+    )
+      return;
+
+    busyId = id;
     try {
       let headers = { 'Content-Type': 'application/json' };
       if (activeTab === 'siswa') headers['X-Sekolah-ID'] = selectedSekolahId;
@@ -156,20 +204,32 @@
       });
 
       if (res.ok) {
-        toastStore.show(`Data "${nama}" berhasil dipulihkan`, 'info');
-        loadData();
+        toastStore.show(`Data "${nama}" berhasil dipulihkan`, 'success');
+        await loadData();
       } else {
-        const body = await res.json();
-        toastStore.show(body.message || 'Gagal memulihkan data', 'info');
+        const body = await res.json().catch(() => ({}));
+        toastStore.show(body.message || 'Gagal memulihkan data', 'error');
       }
     } catch (err) {
-      toastStore.show(`Error: ${err.message}`, 'info');
+      toastStore.show(`Error: ${err.message}`, 'error');
+    } finally {
+      busyId = null;
     }
   }
 
   async function hardDeleteItem(id, nama) {
-    if (!(await modalStore.show({ message: `PERINGATAN: Hapus permanen "${nama}"? Data tidak bisa dikembalikan lagi.` }))) return;
+    if (busyId || bulkBusy) return;
+    if (
+      !(await modalStore.show({
+        title: 'Hapus Permanen?',
+        message: `PERINGATAN: Hapus permanen "${nama}"? Data tidak bisa dikembalikan lagi.`,
+        confirmText: 'Ya, Hapus Permanen',
+        variant: 'danger'
+      }))
+    )
+      return;
 
+    busyId = id;
     try {
       let headers = { 'Content-Type': 'application/json' };
       if (activeTab === 'siswa') headers['X-Sekolah-ID'] = selectedSekolahId;
@@ -182,14 +242,16 @@
       });
 
       if (res.ok) {
-        toastStore.show(`Data "${nama}" berhasil dihapus permanen`, 'info');
-        loadData();
+        toastStore.show(`Data "${nama}" berhasil dihapus permanen`, 'success');
+        await loadData();
       } else {
-        const body = await res.json();
-        toastStore.show(body.message || 'Gagal menghapus data', 'info');
+        const body = await res.json().catch(() => ({}));
+        toastStore.show(body.message || 'Gagal menghapus data', 'error');
       }
     } catch (err) {
-      toastStore.show(`Error: ${err.message}`, 'info');
+      toastStore.show(`Error: ${err.message}`, 'error');
+    } finally {
+      busyId = null;
     }
   }
 
@@ -204,15 +266,29 @@
   </div>
 
   <!-- Tabs Navigation -->
-  <div class="tabs">
-    <button 
-      class="tab-btn {activeTab === 'siswa' ? 'active' : ''}" 
-      onclick={() => { activeTab = 'siswa'; }}>
+  <div class="tabs" role="tablist">
+    <button
+      type="button"
+      role="tab"
+      aria-selected={activeTab === 'siswa'}
+      class="tab-btn {activeTab === 'siswa' ? 'active' : ''}"
+      onclick={() => {
+        activeTab = 'siswa';
+        searchQuery = '';
+      }}
+    >
       Siswa
     </button>
-    <button 
-      class="tab-btn {activeTab === 'guru' ? 'active' : ''}" 
-      onclick={() => { activeTab = 'guru'; }}>
+    <button
+      type="button"
+      role="tab"
+      aria-selected={activeTab === 'guru'}
+      class="tab-btn {activeTab === 'guru' ? 'active' : ''}"
+      onclick={() => {
+        activeTab = 'guru';
+        searchQuery = '';
+      }}
+    >
       Guru
     </button>
   </div>
@@ -221,20 +297,35 @@
     <!-- Filter Bar -->
     <div class="filter-bar">
       {#if activeTab === 'siswa'}
-        <select class="form-input" style="width: 250px;" bind:value={selectedSekolahId}>
+        <select
+          class="form-input"
+          style="min-width: 210px;"
+          bind:value={selectedSekolahId}
+          aria-label="Filter unit sekolah"
+        >
           {#each sekolahList as sek}
             <option value={sek.id.toString()}>{sek.nama_sekolah}</option>
           {/each}
         </select>
       {/if}
 
+      <div class="search-wrap">
+        <span class="search-icon"><Icon name="search" size={16} /></span>
+        <input
+          type="text"
+          class="form-input search-input"
+          placeholder="Cari nama atau NISN/NIK..."
+          bind:value={searchQuery}
+        />
+      </div>
+
       <div style="flex: 1;"></div> <!-- spacer -->
 
       {#if selectedItems.length > 0}
-        <button class="btn-primary" onclick={bulkRestore}>
-          <Icon name="refreshCw" size={16} /> Restore {selectedItems.length}
+        <button type="button" class="btn-primary" onclick={bulkRestore} disabled={bulkBusy}>
+          <Icon name="refreshCw" size={16} /> {bulkBusy ? 'Proses...' : `Restore ${selectedItems.length}`}
         </button>
-        <button class="btn-danger" onclick={bulkHardDelete}>
+        <button type="button" class="btn-danger" onclick={bulkHardDelete} disabled={bulkBusy}>
           <Icon name="trash" size={16} /> Hapus Permanen {selectedItems.length}
         </button>
       {/if}
@@ -268,10 +359,10 @@
             </tr>
           </thead>
           <tbody>
-            {#each trashData as item (item.id)}
+            {#each filteredTrash as item (item.id)}
               <tr>
                 <td style="text-align: center;">
-                  <input type="checkbox" value={item.id} bind:group={selectedItems} style="cursor: pointer;" />
+                  <input type="checkbox" value={item.id} bind:group={selectedItems} aria-label="Pilih {item.nama_lengkap}" style="cursor: pointer;" />
                 </td>
                 {#if activeTab === 'siswa'}
                   <td><strong>{item.nisn || '-'}</strong></td>
@@ -287,15 +378,19 @@
                 <td>
                   <div class="action-col">
                     <button
+                      type="button"
                       class="btn-icon text-green"
                       title="Restore"
+                      disabled={busyId === item.id || bulkBusy}
                       onclick={() => restoreItem(item.id, item.nama_lengkap)}
                     >
-                      <Icon name="refreshCw" size={16} /> Restore
+                      <Icon name="refreshCw" size={16} /> {busyId === item.id ? 'Proses...' : 'Restore'}
                     </button>
                     <button
+                      type="button"
                       class="btn-icon text-red"
                       title="Hapus Permanen"
+                      disabled={busyId === item.id || bulkBusy}
                       onclick={() => hardDeleteItem(item.id, item.nama_lengkap)}
                     >
                       <Icon name="trash" size={16} /> Hapus
@@ -304,10 +399,10 @@
                 </td>
               </tr>
             {/each}
-            {#if trashData.length === 0}
+            {#if filteredTrash.length === 0}
               <tr>
-                <td colspan="5" style="text-align: center; padding: 2rem; color: #64748b;">
-                  Bak sampah {activeTab} kosong.
+                <td colspan="6" style="text-align: center; padding: 2rem; color: #64748b;">
+                  {searchQuery ? `Data "${searchQuery}" tidak ditemukan.` : `Bak sampah ${activeTab} kosong.`}
                 </td>
               </tr>
             {/if}
@@ -375,9 +470,28 @@
   }
   .filter-bar {
     display: flex;
-    gap: 1rem;
+    flex-wrap: wrap;
+    gap: 0.75rem;
     margin-bottom: 1.5rem;
     align-items: center;
+  }
+  .search-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 1 1 220px;
+    max-width: 300px;
+  }
+  .search-icon {
+    position: absolute;
+    left: 0.75rem;
+    color: #94a3b8;
+    display: flex;
+    pointer-events: none;
+  }
+  .search-input {
+    width: 100%;
+    padding-left: 2.25rem !important;
   }
   .form-input {
     padding: 0.625rem 0.875rem;

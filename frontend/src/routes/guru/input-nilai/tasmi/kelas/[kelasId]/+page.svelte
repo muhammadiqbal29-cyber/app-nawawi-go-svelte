@@ -1,8 +1,8 @@
 <script>
   import { onMount } from 'svelte';
   import { page } from '$app/stores';
+  import { SvelteURLSearchParams } from 'svelte/reactivity';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { toastStore } from '$lib/toast.svelte.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -20,20 +20,26 @@
   let error = $state('');
   let searchQuery = $state('');
   let nilaiMap = $state({});
-  let currentMapel = 'Ujian Tasmi';
 
   let filteredSiswa = $derived(
-    searchQuery
-      ? siswaList.filter((s) => s.nama.toLowerCase().includes(searchQuery.toLowerCase()))
+    searchQuery.trim()
+      ? siswaList.filter(
+          (s) =>
+            s.nama.toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
+            (s.nisn && s.nisn.includes(searchQuery.trim()))
+        )
       : siswaList
   );
 
   onMount(loadSiswa);
 
   async function loadSiswa() {
+    siswaList = [];
+    nilaiMap = {};
+
     // 0. OFFLINE-FIRST UX (Stale-While-Revalidate)
+    const cacheKey = `siakad_offline_tasmi_kelas_${kelasId}_${rombel}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
     if (typeof window !== 'undefined') {
-      const cacheKey = `siakad_offline_tasmi_kelas_${kelasId}_${jenisPenilaian}`;
       const cached = localStorage.getItem(cacheKey);
       if (cached) {
         try {
@@ -43,7 +49,9 @@
             nilaiMap = data.nilaiMap || {};
             loading = false;
           }
-        } catch (e) {}
+        } catch {
+          // Abaikan cache korup
+        }
       }
     }
 
@@ -53,10 +61,11 @@
     
     error = '';
     try {
-      const params = new URLSearchParams({
+      const params = new SvelteURLSearchParams({
         mata_pelajaran: 'Ujian Tasmi',
         jenis_penilaian: jenisPenilaian,
-        rombel
+        rombel,
+        versi: 'v1'
       });
       if (tahunAjaranId) params.append('tahun_ajaran_id', tahunAjaranId);
       if (semesterId) params.append('semester_id', semesterId);
@@ -76,7 +85,6 @@
       }));
       
       if (typeof window !== 'undefined') {
-        const cacheKey = `siakad_offline_tasmi_kelas_${kelasId}_${jenisPenilaian}`;
         localStorage.setItem(cacheKey, JSON.stringify({ siswaList, nilaiMap }));
       }
     } catch (err) {
@@ -116,7 +124,10 @@
   {:else}
     <div class="student-list">
       {#each filteredSiswa as siswa (siswa.id)}
-        {@const key = `${siswa.id}_${currentMapel}`}
+        {@const tasmiData = nilaiMap[`${siswa.id}_Ujian Tasmi`]}
+        {@const tahapList = Array.isArray(tasmiData?.tahap_v1) ? tasmiData.tahap_v1 : []}
+        {@const sudahDinilai = tahapList.length > 0}
+        {@const targetTahap = sudahDinilai ? Math.max(...tahapList) : 1}
         <div class="student-row">
           <div class="student-info-group">
             <div class="avatar-circle">{siswa.nama.charAt(0)}</div>
@@ -124,13 +135,13 @@
               <h3>{siswa.nama}</h3>
               <p>{kelasLabel} · {rombelText} · NISN {siswa.nisn}</p>
               
-              {#if nilaiMap[`${siswa.id}_Ujian Tasmi`] && nilaiMap[`${siswa.id}_Ujian Tasmi`].tahap_v1?.length > 0}
+              {#if sudahDinilai}
                 <div style="font-size: 0.75rem; color: #10b981; font-weight: 700; margin-top: 4px;">
-                  ✓ Sudah dinilai (Tahap {nilaiMap[`${siswa.id}_Ujian Tasmi`].tahap_v1.join(', ')})
+                  ✓ Sudah dinilai (Tahap {tahapList.join(', ')})
                 </div>
               {:else}
                 <div style="font-size: 0.75rem; color: #f59e0b; font-weight: 700; margin-top: 4px;">
-                  ⚠️ Belum ada nilai Tasmi
+                  ⚠️ Belum ada nilai Tasmi'
                 </div>
               {/if}
             </div>
@@ -138,9 +149,9 @@
           <div style="flex: 1;"></div>
           <a
             class="btn-action-primary"
-            href={`/guru/input-nilai-tasmi/${siswa.id}?kelas=${encodeURIComponent(`${kelasLabel} - ${rombelText}`)}&nama=${encodeURIComponent(siswa.nama)}&sekolah_id=${sekolahId}&kelas_id=${kelasId}&rombel=${encodeURIComponent(rombel)}&kelas_label=${encodeURIComponent(kelasLabel)}&jenis_penilaian=${encodeURIComponent(jenisPenilaian)}${tahunAjaranId ? `&tahun_ajaran_id=${tahunAjaranId}` : ''}${semesterId ? `&semester_id=${semesterId}` : ''}`}
+            href={`/guru/input-nilai-tasmi/${siswa.id}?kelas=${encodeURIComponent(`${kelasLabel} - ${rombelText}`)}&nama=${encodeURIComponent(siswa.nama)}&sekolah_id=${sekolahId}&kelas_id=${kelasId}&rombel=${encodeURIComponent(rombel)}&kelas_label=${encodeURIComponent(kelasLabel)}&jenis_penilaian=${encodeURIComponent(jenisPenilaian)}${tahunAjaranId ? `&tahun_ajaran_id=${tahunAjaranId}` : ''}${semesterId ? `&semester_id=${semesterId}` : ''}&tahap=${targetTahap}`}
           >
-            <Icon name="edit" size={14} /> Input Nilai
+            <Icon name={sudahDinilai ? 'edit' : 'plus'} size={14} /> {sudahDinilai ? 'Edit Nilai' : 'Input Nilai'}
           </a>
         </div>
       {/each}
@@ -149,7 +160,16 @@
         <div class="empty-state-feature">
           <Icon name="users" size={48} />
           <h3>Tidak Ada Siswa</h3>
-          <p>Belum ada siswa aktif di {rombelText} ini.</p>
+          <p>
+            {searchQuery.trim()
+              ? `Tidak ada siswa yang cocok dengan "${searchQuery}".`
+              : `Belum ada siswa aktif di ${rombelText} ini.`}
+          </p>
+          {#if searchQuery.trim()}
+            <button type="button" class="btn-action-secondary" onclick={() => (searchQuery = '')}>
+              Reset Pencarian
+            </button>
+          {/if}
         </div>
       {/if}
     </div>
@@ -291,6 +311,22 @@
     background: var(--color-primary, #4f46e5);
     color: #fff;
     flex: 0 0 auto;
+  }
+
+  .btn-action-secondary {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.5rem 0.9rem;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    font-weight: 700;
+    font-size: 0.85rem;
+    font-family: inherit;
+    cursor: pointer;
+    background: #ffffff;
+    color: #334155;
+    margin-top: 0.75rem;
   }
 
   .loading-state,

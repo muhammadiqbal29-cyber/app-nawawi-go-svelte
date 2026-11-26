@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
-  import { toastStore } from '$lib/toast.svelte';
+  import { toastStore } from '$lib/toast.svelte.js';
+  import { modalStore } from '$lib/modal.svelte.js';
   import Icon from '$lib/components/ui/Icon.svelte';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
@@ -13,6 +14,7 @@
   let isEditing = $state(false);
   let editId = $state(null);
   let saving = $state(false);
+  let deletingId = $state(null);
 
   let formData = $state({
     predikat: 'Sangat Baik',
@@ -75,10 +77,15 @@
   }
 
   async function handleSubmit() {
+    if (!formData.teks_catatan.trim()) {
+      toastStore.show('Teks catatan tidak boleh kosong', 'error');
+      return;
+    }
+
     saving = true;
     try {
-      const url = isEditing 
-        ? `${apiUrl}/api/bank-catatan-keseharian/${editId}` 
+      const url = isEditing
+        ? `${apiUrl}/api/bank-catatan-keseharian/${editId}`
         : `${apiUrl}/api/bank-catatan-keseharian`;
       const method = isEditing ? 'PUT' : 'POST';
 
@@ -86,7 +93,10 @@
         method,
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData)
+        body: JSON.stringify({
+          predikat: formData.predikat,
+          teks_catatan: formData.teks_catatan.trim()
+        })
       });
 
       if (!res.ok) {
@@ -94,7 +104,10 @@
         throw new Error(body.error || 'Gagal menyimpan bank catatan keseharian');
       }
 
-      toastStore.show(isEditing ? 'Catatan berhasil diperbarui' : 'Catatan berhasil ditambahkan', 'success');
+      toastStore.show(
+        isEditing ? 'Catatan berhasil diperbarui' : 'Catatan berhasil ditambahkan',
+        'success'
+      );
       closeModal();
       loadData();
     } catch (err) {
@@ -105,7 +118,17 @@
   }
 
   async function deleteCatatan(id) {
-    if (!confirm('Apakah Anda yakin ingin menghapus catatan ini?')) return;
+    if (deletingId) return;
+    if (
+      !(await modalStore.show({
+        title: 'Hapus Catatan?',
+        message: 'Apakah Anda yakin ingin menghapus template catatan keseharian ini?',
+        confirmText: 'Ya, Hapus',
+        variant: 'danger'
+      }))
+    )
+      return;
+    deletingId = id;
     try {
       const res = await fetch(`${apiUrl}/api/bank-catatan-keseharian/${id}`, {
         method: 'DELETE',
@@ -119,17 +142,15 @@
       loadData();
     } catch (err) {
       toastStore.show(err.message, 'error');
+    } finally {
+      deletingId = null;
     }
   }
 </script>
 
-<div class="page-container">
-  <div class="page-header">
-    <div>
-      <h1 class="page-title">Bank Catatan Keseharian</h1>
-      <p class="page-subtitle">Kelola teks catatan otomatis berdasarkan predikat nilai keseharian.</p>
-    </div>
-    <button class="btn-primary" onclick={openCreateModal}>
+<div>
+  <div class="header-actions" style="display: flex; justify-content: flex-end; margin-bottom: 1rem;">
+    <button type="button" class="btn-primary" onclick={openCreateModal}>
       <Icon name="plus" size={18} /> Tambah Catatan
     </button>
   </div>
@@ -165,10 +186,10 @@
                   <td class="text-catatan">{c.teks_catatan}</td>
                   <td>
                     <div class="action-buttons justify-center">
-                      <button class="btn-icon" title="Edit" onclick={() => openEditModal(c)}>
+                      <button type="button" class="btn-icon" title="Edit" aria-label="Edit catatan" onclick={() => openEditModal(c)}>
                         <Icon name="edit2" size={16} />
                       </button>
-                      <button class="btn-icon text-error" title="Hapus" onclick={() => deleteCatatan(c.id)}>
+                      <button type="button" class="btn-icon text-error" title="Hapus" aria-label="Hapus catatan" disabled={deletingId === c.id} onclick={() => deleteCatatan(c.id)}>
                         <Icon name="trash" size={16} />
                       </button>
                     </div>
@@ -184,11 +205,11 @@
 </div>
 
 {#if showModal}
-  <div class="modal-backdrop" onclick={closeModal}>
-    <div class="modal-content" onclick={(e) => e.stopPropagation()}>
+  <div class="modal-backdrop" onclick={(e) => { if (e.target === e.currentTarget) closeModal(); }} role="presentation">
+    <div class="modal-content" role="dialog" aria-modal="true" tabindex="-1">
       <div class="modal-header">
         <h2>{isEditing ? 'Edit' : 'Tambah'} Catatan Keseharian</h2>
-        <button class="close-btn" onclick={closeModal}>
+        <button type="button" class="close-btn" onclick={closeModal} aria-label="Tutup modal">
           <Icon name="x" size={20} />
         </button>
       </div>
@@ -265,7 +286,7 @@
   .form-group { margin-bottom: 1.25rem; }
   .form-group label { display: block; margin-bottom: 0.5rem; font-weight: 500; color: var(--color-text, #1e293b); }
   .required { color: var(--color-error, #ef4444); }
-  .form-input { width: 100%; padding: 0.625rem; border: 1px solid var(--color-border, #cbd5e1); border-radius: 6px; font-family: inherit; font-size: 0.875rem; }
+  .form-input { width: 100%; box-sizing: border-box; padding: 0.625rem; border: 1px solid var(--color-border, #cbd5e1); border-radius: 6px; font-family: inherit; font-size: 0.875rem; }
   .form-input:focus { outline: none; border-color: var(--color-primary, #22c55e); box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.2); }
   textarea.form-input { resize: vertical; }
   .btn-primary { background: var(--color-primary, #22c55e); color: white; border: none; padding: 0.625rem 1.25rem; border-radius: 6px; font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 0.5rem; transition: background 0.2s; }

@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { page } from '$app/stores';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { toastStore } from '$lib/toast.svelte.js';
+  import { SvelteURLSearchParams } from 'svelte/reactivity';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -46,10 +46,25 @@
 
   onMount(loadSiswa);
 
+  function hasScoredTahfizV2Data(details, sambungAyat) {
+    const hasDetails =
+      Array.isArray(details) &&
+      details.some(
+        (d) =>
+          d.skor_kelancaran != null ||
+          d.skor_tajwid != null ||
+          d.skor_makharijul_huruf != null
+      );
+    const hasSambung = Array.isArray(sambungAyat) && sambungAyat.length > 0;
+    return hasDetails || hasSambung;
+  }
+
   async function loadSiswa() {
+    siswaList = [];
+    const cacheKey = `siakad_offline_tahfiz_v2_kelas_${kelasId}_${rombel}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
+
     // 0. OFFLINE-FIRST UX (Stale-While-Revalidate)
     if (typeof window !== 'undefined') {
-      const cacheKey = `siakad_offline_tahfiz_v2_kelas_${kelasId}_${rombel}_${jenisPenilaian}`;
       const cached = localStorage.getItem(cacheKey);
       if (cached) {
         try {
@@ -58,7 +73,9 @@
             siswaList = data;
             loading = false;
           }
-        } catch (e) {}
+        } catch {
+          // Abaikan cache korup
+        }
       }
     }
 
@@ -68,16 +85,18 @@
     
     error = '';
     try {
-      const params = new URLSearchParams({
+      const params = new SvelteURLSearchParams({
         mata_pelajaran: 'Tahfiz',
         jenis_penilaian: jenisPenilaian,
-        rombel
+        rombel,
+        versi: 'v2'
       });
       if (tahunAjaranId) params.append('tahun_ajaran_id', tahunAjaranId);
       if (semesterId) params.append('semester_id', semesterId);
 
       // Coba fetch endpoint masal terlebih dahulu
       let fetchedList = [];
+      let masalLoaded = false;
       const resMasal = await fetch(
         `${apiUrl}/api/guru/kelas/${kelasId}/tahfiz-v2-masal?${params.toString()}`,
         { credentials: 'include' }
@@ -86,9 +105,10 @@
       if (resMasal.ok) {
         const rawMasal = await resMasal.json();
         if (Array.isArray(rawMasal)) {
+          masalLoaded = true;
           fetchedList = rawMasal.map((item) => {
             const s = item.siswa || {};
-            const hasNilai = Boolean(item.nilai && (item.nilai.id || (item.details && item.details.length > 0)));
+            const hasNilai = hasScoredTahfizV2Data(item.details, item.sambung_ayat);
             return {
               id: s.id || s.siswa_id,
               nama: s.nama_lengkap || s.nama || '-',
@@ -100,8 +120,8 @@
         }
       }
 
-      // Fallback ke endpoint nilai standar jika endpoint masal belum didukung / kosong
-      if (fetchedList.length === 0) {
+      // Fallback ke endpoint nilai standar hanya jika endpoint masal gagal (tetap terisolasi ke Tahfiz V2)
+      if (!masalLoaded) {
         const res = await fetch(
           `${apiUrl}/api/guru/kelas/${kelasId}/nilai?${params.toString()}`,
           { credentials: 'include' }
@@ -113,15 +133,18 @@
         const body = await res.json();
         const nilaiMap = body.nilai_map || {};
         fetchedList = (body.siswa || []).map((s) => {
-          const keyV2 = `${s.siswa_id}_TahfizV2`;
-          const keyTahfiz = `${s.siswa_id}_Tahfiz`;
-          const keyUjian = `${s.siswa_id}_Ujian Tahfiz`;
-          const n = nilaiMap[keyV2] || nilaiMap[keyTahfiz] || nilaiMap[keyUjian];
+          const n = nilaiMap[`${s.siswa_id}_TahfizV2`];
+          const hasNilai = Boolean(
+            n &&
+              (Array.isArray(n.details) || Array.isArray(n.sambung_ayat)
+                ? hasScoredTahfizV2Data(n.details, n.sambung_ayat)
+                : Number(n.jumlah_materi || 0) > 0)
+          );
           return {
             id: s.siswa_id,
             nama: s.nama_lengkap || '-',
             nisn: s.nisn || '-',
-            sudahDinilai: Boolean(n),
+            sudahDinilai: hasNilai,
             nilai: n || null
           };
         });
@@ -130,7 +153,6 @@
       siswaList = fetchedList;
 
       if (typeof window !== 'undefined') {
-        const cacheKey = `siakad_offline_tahfiz_v2_kelas_${kelasId}_${rombel}_${jenisPenilaian}`;
         localStorage.setItem(cacheKey, JSON.stringify(siswaList));
       }
     } catch (err) {
@@ -154,7 +176,7 @@
   <!-- TOP BREADCRUMB & HEADER -->
   <div class="page-header-actions">
     <div>
-      <a class="back-link" href="/guru/input-nilai/tahfiz-v2">
+      <a class="back-link" href={jenisPenilaian === 'kelulusan' ? '/guru/input-nilai/tahfiz-v2?tab=kelulusan' : '/guru/input-nilai/tahfiz-v2'}>
         <Icon name="arrowLeft" size={16} /> Kembali ke Pilih Kelas
       </a>
       <h1 class="page-title">{kelasLabel}</h1>
@@ -313,7 +335,7 @@
                 class="btn-action btn-input"
                 href={`/guru/input-nilai-v2/${siswa.id}?kelas=${encodeURIComponent(`${kelasLabel} - ${rombelText}`)}&nama=${encodeURIComponent(siswa.nama)}&sekolah_id=${sekolahId}&kelas_id=${kelasId}&rombel=${encodeURIComponent(rombel)}&kelas_label=${encodeURIComponent(kelasLabel)}&jenis_penilaian=${encodeURIComponent(jenisPenilaian)}${tahunAjaranId ? `&tahun_ajaran_id=${tahunAjaranId}` : ''}${semesterId ? `&semester_id=${semesterId}` : ''}`}
               >
-                <Icon name="plus" size={14} /> + Input Nilai
+                <Icon name="plus" size={14} /> Input Nilai
               </a>
             {/if}
           </div>

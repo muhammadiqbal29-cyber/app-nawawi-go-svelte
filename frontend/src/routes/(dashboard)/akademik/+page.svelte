@@ -25,6 +25,7 @@
 <div class="page-container">
   <div class="header">
     <button
+      type="button"
       class="btn-secondary"
       onclick={() => goto('/')}
       style="margin-bottom: 1rem; display: inline-flex; align-items: center; gap: 0.5rem;"
@@ -42,20 +43,18 @@
   {:else}
     <div class="app-grid">
       {#each sekolahData as s (s.id)}
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="app-card" onclick={() => goto(`/akademik/${s.id}`)}>
+        <a class="app-card" href={`/akademik/${s.id}`}>
           <div class="icon-circle">
             <Icon name="home" size={32} />
           </div>
           <h3>{s.nama_sekolah}</h3>
           <p>Jenjang: <strong>{s.jenjang}</strong> | {s.status}</p>
-        </div>
+        </a>
       {/each}
       {#if sekolahData.length === 0}
         <div style="grid-column: 1 / -1; text-align: center; color: #64748b;">
           Belum ada sekolah yang terdaftar. <br /><br />
-          <button class="btn-primary" onclick={() => goto('/institusi')}
+          <button type="button" class="btn-primary" onclick={() => goto('/institusi')}
             >Buat Sekolah di Data Institusi</button
           >
         </div>
@@ -93,14 +92,16 @@
   }
 
   .app-card {
+    display: block;
     background: white;
     border-radius: 1rem;
     padding: 2rem;
     text-align: center;
+    text-decoration: none;
     box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.05);
     border: 1px solid #e2e8f0;
     cursor: pointer;
-    transition: all 0.3s ease;
+    transition: all 0.25s ease;
   }
   .app-card:hover {
     transform: translateY(-5px);

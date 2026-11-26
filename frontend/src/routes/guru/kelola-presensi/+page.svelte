@@ -64,7 +64,7 @@
     return Boolean(
       searchQuery.trim() ||
       filterStatus ||
-      (filterMonth && filterMonth !== DEFAULT_MONTH)
+      filterMonth !== DEFAULT_MONTH
     );
   });
 
@@ -318,7 +318,13 @@
       </div>
 
       <!-- ATTENDANCE TABLE -->
-      {#if rows.length === 0}
+      {#if busy && rows.length === 0}
+        <div class="empty-state">
+          <div class="empty-icon-subtle">⏳</div>
+          <p class="empty-title">Memuat riwayat absensi...</p>
+          <p class="empty-desc">Sedang mengambil catatan kehadiran guru.</p>
+        </div>
+      {:else if rows.length === 0}
         <div class="empty-state">
           <div class="empty-icon-subtle">📋</div>
           <p class="empty-title">Belum ada catatan riwayat absensi guru</p>
@@ -335,23 +341,35 @@
           <table>
             <thead>
               <tr>
-                <th style="width: 50px; text-align: center;" onclick={() => toggleSort('id')} class="sortable-th">
-                  NO <span class="sort-indicator">{sortColumn === 'id' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}</span>
+                <th style="width: 50px; text-align: center;" class="sortable-th">
+                  <button type="button" class="sort-btn sort-btn-center" onclick={() => toggleSort('id')}>
+                    NO <span class="sort-indicator">{sortColumn === 'id' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}</span>
+                  </button>
                 </th>
-                <th style="width: 175px;" onclick={() => toggleSort('tanggal')} class="sortable-th">
-                  TANGGAL <span class="sort-indicator" class:active-sort={sortColumn === 'tanggal'}>{sortColumn === 'tanggal' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}</span>
+                <th style="width: 175px;" class="sortable-th">
+                  <button type="button" class="sort-btn" onclick={() => toggleSort('tanggal')}>
+                    TANGGAL <span class="sort-indicator" class:active-sort={sortColumn === 'tanggal'}>{sortColumn === 'tanggal' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}</span>
+                  </button>
                 </th>
-                <th onclick={() => toggleSort('nama_lengkap')} class="sortable-th">
-                  NAMA GURU <span class="sort-indicator" class:active-sort={sortColumn === 'nama_lengkap'}>{sortColumn === 'nama_lengkap' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}</span>
+                <th class="sortable-th">
+                  <button type="button" class="sort-btn" onclick={() => toggleSort('nama_lengkap')}>
+                    NAMA GURU <span class="sort-indicator" class:active-sort={sortColumn === 'nama_lengkap'}>{sortColumn === 'nama_lengkap' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}</span>
+                  </button>
                 </th>
-                <th style="width: 120px;" onclick={() => toggleSort('status')} class="sortable-th">
-                  STATUS <span class="sort-indicator" class:active-sort={sortColumn === 'status'}>{sortColumn === 'status' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}</span>
+                <th style="width: 120px;" class="sortable-th">
+                  <button type="button" class="sort-btn" onclick={() => toggleSort('status')}>
+                    STATUS <span class="sort-indicator" class:active-sort={sortColumn === 'status'}>{sortColumn === 'status' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}</span>
+                  </button>
                 </th>
-                <th style="width: 110px;" onclick={() => toggleSort('waktu_masuk')} class="sortable-th">
-                  JAM MASUK <span class="sort-indicator" class:active-sort={sortColumn === 'waktu_masuk'}>{sortColumn === 'waktu_masuk' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}</span>
+                <th style="width: 110px;" class="sortable-th">
+                  <button type="button" class="sort-btn" onclick={() => toggleSort('waktu_masuk')}>
+                    JAM MASUK <span class="sort-indicator" class:active-sort={sortColumn === 'waktu_masuk'}>{sortColumn === 'waktu_masuk' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}</span>
+                  </button>
                 </th>
-                <th style="width: 110px;" onclick={() => toggleSort('waktu_pulang')} class="sortable-th">
-                  JAM PULANG <span class="sort-indicator" class:active-sort={sortColumn === 'waktu_pulang'}>{sortColumn === 'waktu_pulang' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}</span>
+                <th style="width: 110px;" class="sortable-th">
+                  <button type="button" class="sort-btn" onclick={() => toggleSort('waktu_pulang')}>
+                    JAM PULANG <span class="sort-indicator" class:active-sort={sortColumn === 'waktu_pulang'}>{sortColumn === 'waktu_pulang' ? (sortOrder === 'asc' ? '↑' : '↓') : '↕'}</span>
+                  </button>
                 </th>
               </tr>
             </thead>
@@ -686,8 +704,26 @@
     user-select: none;
   }
   .sortable-th {
-    cursor: pointer;
+    padding: 0;
     transition: background 0.15s ease;
+  }
+  .sort-btn {
+    width: 100%;
+    background: transparent;
+    border: none;
+    padding: 0.8rem 1rem;
+    font: inherit;
+    color: inherit;
+    letter-spacing: inherit;
+    text-transform: uppercase;
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    cursor: pointer;
+    text-align: left;
+  }
+  .sort-btn-center {
+    justify-content: center;
   }
   .sortable-th:hover {
     background: #f1f5f9;

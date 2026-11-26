@@ -1,9 +1,32 @@
 <script>
+  import { onMount } from 'svelte';
   import { guruState } from '$lib/guruState.svelte.js';
+  import { hasDiniyahFeature } from '$lib/diniyahAnalitik.js';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
   import { get } from 'svelte/store';
+
+  let loadTimedOut = $state(false);
+
+  onMount(() => {
+    const t = setTimeout(() => {
+      loadTimedOut = true;
+    }, 3000);
+    return () => clearTimeout(t);
+  });
+
+  function closeIfAllowed() {
+    if (guruState.activeSekolahId) {
+      guruState.showJenjangModal = false;
+    }
+  }
+
+  function handleKeydown(e) {
+    if (e.key === 'Escape' && guruState.showJenjangModal) {
+      closeIfAllowed();
+    }
+  }
 
   function selectSekolah(sekolah) {
     guruState.activeSekolahId = sekolah.id;
@@ -19,40 +42,58 @@
     const path = currentPage.url.pathname;
     const urlSekolahId = currentPage.url.searchParams.get('sekolah_id');
     
-    if (path.startsWith('/guru/input-nilai') || path.startsWith('/guru/rapor') || (urlSekolahId && urlSekolahId !== String(sekolah.id))) {
+    if (path.startsWith('/guru/analitik')) {
+      const targetFitur = guruState.aksesMap[sekolah.id] || [];
+      goto(hasDiniyahFeature(targetFitur) ? '/guru/analitik' : '/guru');
+      return;
+    }
+
+    if (
+      path.startsWith('/guru/input-nilai') ||
+      path.startsWith('/guru/rapor') ||
+      (urlSekolahId && urlSekolahId !== String(sekolah.id))
+    ) {
       goto('/guru');
     }
   }
 </script>
 
+<svelte:window onkeydown={handleKeydown} />
+
 {#if guruState.showJenjangModal}
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="modal-backdrop" onclick={(e) => { if (e.target === e.currentTarget) guruState.showJenjangModal = false; }}>
-    <div class="modal-card">
+  <div class="modal-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) closeIfAllowed(); }}>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="jenjang-modal-title">
       <div class="modal-header">
         <div class="icon-circle">
           <Icon name="grid" size={24} />
         </div>
-        <h2>Pilih Jenjang Sekolah</h2>
+        <h2 id="jenjang-modal-title">Pilih Jenjang Sekolah</h2>
         <p>Silakan pilih jenjang sekolah yang ingin Anda kelola saat ini.</p>
       </div>
 
       <div class="modal-body">
         {#if guruState.sekolahList.length === 0}
           <div class="empty-state">
-            <p>Memuat jenjang...</p>
+            {#if loadTimedOut}
+              <p>Belum ada jenjang sekolah yang ditugaskan atau gagal memuat data.</p>
+              <button type="button" class="btn-retry" onclick={() => window.location.reload()}>
+                Muat Ulang Halaman
+              </button>
+            {:else}
+              <p>Memuat jenjang...</p>
+            {/if}
           </div>
         {:else}
           <div class="jenjang-grid">
             {#each guruState.sekolahList as sekolah (sekolah.id)}
               <button
+                type="button"
                 class="jenjang-card {guruState.activeSekolahId === sekolah.id ? 'active' : ''}"
                 onclick={() => selectSekolah(sekolah)}
               >
                 <div class="jenjang-info">
                   <span class="jenjang-name">{sekolah.nama_sekolah}</span>
-                  <span class="jenjang-type">{sekolah.tingkatan}</span>
+                  <span class="jenjang-type">{sekolah.jenjang || sekolah.tingkatan || '-'}</span>
                 </div>
                 {#if guruState.activeSekolahId === sekolah.id}
                   <div class="check-icon">
@@ -67,7 +108,7 @@
 
       {#if guruState.activeSekolahId}
         <div class="modal-footer">
-          <button class="btn-tutup" onclick={() => (guruState.showJenjangModal = false)}>
+          <button type="button" class="btn-tutup" onclick={() => (guruState.showJenjangModal = false)}>
             Batal
           </button>
         </div>
@@ -96,6 +137,9 @@
     border-radius: 1.5rem;
     width: 100%;
     max-width: 500px;
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
     box-shadow:
       0 20px 25px -5px rgba(0, 0, 0, 0.1),
       0 10px 10px -5px rgba(0, 0, 0, 0.04);
@@ -141,6 +185,17 @@
   .modal-body {
     padding: 1.5rem 2rem;
     background: #f8fafc;
+    overflow-y: auto;
+  }
+  .btn-retry {
+    margin-top: 0.75rem;
+    padding: 0.5rem 1rem;
+    background: #4f46e5;
+    color: white;
+    border: none;
+    border-radius: 0.5rem;
+    font-weight: 600;
+    cursor: pointer;
   }
   .jenjang-grid {
     display: flex;

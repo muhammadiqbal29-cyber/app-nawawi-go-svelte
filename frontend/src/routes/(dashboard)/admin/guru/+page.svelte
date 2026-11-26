@@ -7,8 +7,21 @@
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
   let guruList = $state([]);
   let sekolahList = $state([]);
+  let searchQuery = $state('');
   let loading = $state(true);
+  let deletingId = $state(null);
   let error = $state('');
+
+  let filteredGuru = $derived.by(() => {
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return guruList;
+    return guruList.filter((g) => {
+      const nama = (g.nama_lengkap || '').toLowerCase();
+      const email = (g.user?.email || '').toLowerCase();
+      const jenjangs = getJenjangList(g.akses_sekolah).join(' ').toLowerCase();
+      return nama.includes(q) || email.includes(q) || jenjangs.includes(q);
+    });
+  });
 
   onMount(async () => {
     await Promise.all([loadGuru(), loadSekolah()]);
@@ -61,33 +74,53 @@
     }
   }
 
-  async function deleteGuru(id) {
+  async function deleteGuru(guru) {
+    if (deletingId) return;
     if (
       !(await modalStore.show({
-        message:
-          'Apakah Anda yakin ingin menghapus data guru ini? Semua data terkait mungkin akan ikut terhapus atau bermasalah.'
+        title: 'Hapus Data Guru?',
+        message: `Apakah Anda yakin ingin menghapus data "${guru.nama_lengkap}"? Data dipindahkan ke Bak Sampah.`,
+        confirmText: 'Ya, Hapus',
+        variant: 'danger'
       }))
     )
       return;
+    deletingId = guru.id;
     try {
-      const res = await fetch(`${apiUrl}/api/guru/${id}`, {
+      const res = await fetch(`${apiUrl}/api/guru/${guru.id}`, {
         method: 'DELETE',
         credentials: 'include'
       });
       if (res.ok) {
-        toastStore.show('Berhasil dihapus', 'info');
-        loadGuru();
+        toastStore.show('Data guru berhasil dihapus', 'success');
+        await loadGuru();
       } else {
         const body = await res.json().catch(() => ({}));
-        toastStore.show('Gagal: ' + (body.message || res.statusText), 'info');
+        toastStore.show('Gagal: ' + (body.message || res.statusText), 'error');
       }
     } catch {
-      toastStore.show('Terjadi kesalahan jaringan', 'info');
+      toastStore.show('Terjadi kesalahan jaringan', 'error');
+    } finally {
+      deletingId = null;
     }
   }
 
-  function downloadTemplate() {
-    window.location.href = `${apiUrl}/api/guru/template-import`;
+  async function downloadTemplate() {
+    try {
+      const res = await fetch(`${apiUrl}/api/guru/template-import`, { credentials: 'include' });
+      if (!res.ok) throw new Error('Gagal mengunduh template');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'template_import_guru.xlsx';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      toastStore.show(e.message || 'Gagal mengunduh template', 'error');
+    }
   }
 
   let fileInput;
@@ -98,7 +131,8 @@
     if (!file) return;
 
     if (!file.name.endsWith('.xlsx')) {
-      toastStore.show('Hanya mendukung file Excel (.xlsx)', 'info');
+      toastStore.show('Hanya mendukung file Excel (.xlsx)', 'warning');
+      if (fileInput) fileInput.value = '';
       return;
     }
 
@@ -117,15 +151,17 @@
       if (res.ok) {
         let msg = `Import Selesai!\nBerhasil: ${data.data.berhasil}\nDilewati: ${data.data.dilewati}\nGagal: ${data.data.gagal}`;
         if (data.data.errors && data.data.errors.length > 0) {
-          msg += `\n\nDetail Error:\n${data.data.errors.join('\n')}`;
+          msg += `\n\nDetail Error:\n${data.data.errors.slice(0, 5).join('\n')}`;
         }
-        toastStore.show(msg, 'info');
+        toastStore.show(msg, data.data.gagal > 0 ? 'warning' : 'success', 6000);
         loadGuru();
       } else {
         error = data.message || 'Gagal melakukan import';
+        toastStore.show(error, 'error');
       }
-    } catch (err) {
+    } catch {
       error = 'Terjadi kesalahan saat mengunggah file';
+      toastStore.show(error, 'error');
     } finally {
       isImporting = false;
       if (fileInput) fileInput.value = '';
@@ -145,10 +181,15 @@
       </div>
     </div>
     <div class="header-actions">
-      <button class="btn-outline" onclick={downloadTemplate}>
+      <button type="button" class="btn-outline" onclick={downloadTemplate}>
         <Icon name="download" size={18} /> Template
       </button>
-      <button class="btn-secondary" onclick={() => fileInput.click()} disabled={isImporting}>
+      <button
+        type="button"
+        class="btn-secondary"
+        onclick={() => fileInput.click()}
+        disabled={isImporting}
+      >
         <Icon name="import" size={18} />
         {isImporting ? 'Mengimport...' : 'Import Excel'}
       </button>
@@ -166,14 +207,39 @@
   </div>
 
   {#if error}
-    <div class="alert alert-error">{error}</div>
+    <div class="alert alert-error" role="alert">{error}</div>
   {/if}
 
   <div class="card">
+    <div class="table-toolbar">
+      <div class="search-box">
+        <span class="search-icon"><Icon name="search" size={16} /></span>
+        <input
+          type="text"
+          class="search-input"
+          placeholder="Cari nama guru, email, atau jenjang..."
+          bind:value={searchQuery}
+        />
+        {#if searchQuery}
+          <button
+            type="button"
+            class="search-clear"
+            onclick={() => (searchQuery = '')}
+            aria-label="Hapus pencarian"
+          >
+            <Icon name="x" size={14} />
+          </button>
+        {/if}
+      </div>
+      <span class="count-meta">{filteredGuru.length} guru</span>
+    </div>
+
     {#if loading}
       <div class="loading">Memuat data guru...</div>
     {:else if guruList.length === 0}
       <div class="empty-state">Belum ada data guru yang terdaftar.</div>
+    {:else if filteredGuru.length === 0}
+      <div class="empty-state">Tidak ada guru yang cocok dengan "{searchQuery}".</div>
     {:else}
       <div class="table-container">
         <table>
@@ -189,7 +255,7 @@
             </tr>
           </thead>
           <tbody>
-            {#each guruList as guru, index (guru.id || index)}
+            {#each filteredGuru as guru, index (guru.id || index)}
               <tr>
                 <td>{index + 1}</td>
                 <td class="font-bold">{guru.nama_lengkap}</td>
@@ -217,13 +283,21 @@
                 </td>
                 <td>
                   <div class="action-buttons">
-                    <a href={`/admin/guru/${guru.id}`} class="btn-icon btn-edit" title="Edit">
+                    <a
+                      href={`/admin/guru/${guru.id}`}
+                      class="btn-icon btn-edit"
+                      title="Edit Guru"
+                      aria-label="Edit {guru.nama_lengkap}"
+                    >
                       <Icon name="edit" size={16} />
                     </a>
                     <button
+                      type="button"
                       class="btn-icon btn-delete"
-                      title="Hapus"
-                      onclick={() => deleteGuru(guru.id)}
+                      title="Hapus Guru"
+                      aria-label="Hapus {guru.nama_lengkap}"
+                      disabled={deletingId === guru.id}
+                      onclick={() => deleteGuru(guru)}
                     >
                       <Icon name="trash" size={16} />
                     </button>
@@ -246,9 +320,11 @@
   }
   .header {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 2rem;
+    gap: 1rem;
+    margin-bottom: 1.5rem;
   }
   .title-group {
     display: flex;
@@ -360,20 +436,64 @@
     color: #1e293b;
   }
 
+  .table-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 1rem 1.25rem;
+    border-bottom: 1px solid #f1f5f9;
+    background: #ffffff;
+  }
+  .search-box {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 1 1 240px;
+    max-width: 360px;
+  }
+  .search-icon {
+    position: absolute;
+    left: 0.75rem;
+    color: #94a3b8;
+    display: flex;
+    pointer-events: none;
+  }
+  .search-input {
+    width: 100%;
+    padding: 0.55rem 2rem 0.55rem 2.25rem;
+    border: 1px solid #cbd5e1;
+    border-radius: 0.5rem;
+    font-size: 0.875rem;
+  }
+  .search-clear {
+    position: absolute;
+    right: 0.45rem;
+    width: 24px;
+    height: 24px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #64748b;
+  }
+  .count-meta {
+    font-size: 0.85rem;
+    color: #64748b;
+    font-weight: 600;
+  }
   .badge {
     padding: 0.25rem 0.5rem;
     border-radius: 999px;
     font-size: 0.75rem;
     font-weight: 600;
   }
-  .badge-false {
-    background-color: var(--color-danger, #ef4444);
-    color: white;
-  }
 
   .header-actions {
     display: flex;
-    gap: 0.75rem;
+    flex-wrap: wrap;
+    gap: 0.65rem;
     align-items: center;
   }
   .badge-gray {

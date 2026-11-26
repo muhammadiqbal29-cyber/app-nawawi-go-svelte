@@ -4,6 +4,19 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import RaporSignatures from '$lib/components/rapor/RaporSignatures.svelte';
+  import KriteriaPenilaianBox from '$lib/components/rapor/KriteriaPenilaianBox.svelte';
+  import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
+  import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
+  import {
+    extractSekolahKopConfig,
+    fetchPeriodLabels,
+    formatJuzLabel,
+    formatKelasLabel,
+    formatNisNisn,
+    formatSemesterLabel,
+    formatTahunAjaranLabel
+  } from '$lib/components/rapor/raporUtils.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -18,6 +31,7 @@
   let error = $state('');
   let raporList = $state([]);
   let kriteriaPenilaian = $state([]);
+  let periodFallback = $state({ semesterLabel: '', tahunAjaranLabel: '' });
 
   let currentDate = new Date().toLocaleDateString('id-ID', {
     day: 'numeric',
@@ -32,12 +46,7 @@
   let customOrangTua = $state('____________________');
   let customSubJudul = $state("Evaluasi Ujian Kelulusan Tahfiz");
 
-  let logoX = $state(600);
-  let logoY = $state(20);
-  let logoSize = $state(80);
-  let dividerThickness = $state(3);
-  let customLogoUrl = $state('');
-  let kopLines = $state([]);
+  let kopConfig = $state(extractSekolahKopConfig(null));
 
   // Local Signature Settings
   let ttdMusyrif = $state('');
@@ -58,6 +67,11 @@
     reader.readAsDataURL(file);
   }
 
+  function clearTtdMusyrif() {
+    ttdMusyrif = '';
+    localStorage.removeItem('ttdMusyrif_global');
+  }
+
   $effect(() => {
     // Set default print settings based on first data if available
     customTanggalRapor = formatTanggal();
@@ -68,37 +82,20 @@
 
     if (raporList.length > 0 && raporList[0].sekolah) {
       const sekolah = raporList[0].sekolah;
-      customLogoUrl = sekolah.logo_base64 || '';
-      logoX = sekolah.logo_x || 600;
-      logoY = sekolah.logo_y || 20;
-      logoSize = sekolah.logo_size || 80;
-      dividerThickness = sekolah.divider_thickness || 3;
-      let localKop = [];
-      if (sekolah.kop_surat) {
-        try {
-          const parsed = JSON.parse(sekolah.kop_surat);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            localKop = parsed;
-          }
-        } catch (e) {}
-      }
-      if (localKop.length === 0) {
-        localKop = [
-          {
-            text: sekolah.nama_sekolah || 'SMP ISLAM IMAM NAWAWI',
-            color: '#000000',
-            size: 18,
-            bold: true
-          },
-          {
-            text: sekolah.alamat || 'Jl. Tjilik Riwut KM 8',
-            color: '#000000',
-            size: 12,
-            bold: false
-          }
-        ];
-      }
-      kopLines = localKop;
+      kopConfig = extractSekolahKopConfig(sekolah, [
+        {
+          text: sekolah.nama_sekolah || 'SMP ISLAM IMAM NAWAWI',
+          color: '#000000',
+          size: 18,
+          bold: true
+        },
+        {
+          text: sekolah.alamat || 'Jl. Tjilik Riwut KM 8',
+          color: '#000000',
+          size: 12,
+          bold: false
+        }
+      ]);
     }
   });
 
@@ -225,6 +222,14 @@
       }
       return r;
     });
+
+    if (
+      raporList.some(
+        (r) => !r?.tahun_ajaran?.nama_tahun || !(r?.semester?.nama_semester || r?.semester?.tipe_semester)
+      )
+    ) {
+      periodFallback = await fetchPeriodLabels(apiUrl, paramTaId, paramSemId);
+    }
 
     customTanggalRapor = formatTanggal();
   }
@@ -354,10 +359,10 @@
       dlCurrentName = zipFilename;
       await new Promise(r => setTimeout(r, 2000));
 
-      toastStore.show('Berhasil menyimpan semua file PDF dalam satu file ZIP!', 'info');
+      toastStore.show('Berhasil menyimpan semua file PDF dalam satu file ZIP!', 'success');
     } catch (err) {
       console.error(err);
-      toastStore.show('Terjadi kesalahan saat membuat ZIP PDF: ' + err.message, 'info');
+      toastStore.show('Terjadi kesalahan saat membuat ZIP PDF: ' + err.message, 'error');
     } finally {
       isDownloading = false;
       dlStage = '';
@@ -371,25 +376,26 @@
 </svelte:head>
 
 <div class="page-wrapper">
+  <div
+    class="controls no-print"
+    style="position: static; display: flex; justify-content: center; flex-wrap: wrap; gap: 0.75rem; align-items: center; max-width: 210mm; margin: 0 auto 1.5rem; padding: 0 0.75rem;"
+  >
+    <button type="button" class="btn-secondary" onclick={() => goto('/guru/rapor/kelulusan-v2')}>
+      <Icon name="arrowLeft" size={16} /> Kembali
+    </button>
+    <button type="button" class="btn-primary" onclick={() => window.print()} disabled={loading || !!error || raporList.length === 0}>
+      <Icon name="printer" size={16} /> Cetak Rapor (Print)
+    </button>
+    <button type="button" class="btn-download" onclick={downloadSemuaPDF} disabled={loading || !!error || raporList.length === 0 || isDownloading}>
+      {isDownloading ? '⏳ Memproses PDF...' : '📦 Download Semua PDF (.zip)'}
+    </button>
+  </div>
+
   {#if loading}
     <div class="loading-state">Memuat data rapor masal...</div>
   {:else if error}
     <div class="alert-error">{error}</div>
   {:else if raporList.length > 0}
-    <div
-      class="controls no-print"
-      style="position: static; display: flex; justify-content: center; gap: 1rem; align-items: center; max-width: 210mm; margin: 0 auto 1.5rem;"
-    >
-      <button class="btn-secondary" onclick={() => goto('/guru/rapor/kelulusan-v2')}>
-        <Icon name="arrowLeft" size={16} /> Kembali
-      </button>
-      <button class="btn-primary" onclick={() => window.print()}>
-        <Icon name="printer" size={16} /> Cetak Rapor (Print)
-      </button>
-      <button class="btn-download" onclick={downloadSemuaPDF} disabled={isDownloading}>
-        {isDownloading ? '⏳ Memproses PDF...' : '📦 Download Semua PDF (.zip)'}
-      </button>
-    </div>
 
     <!-- Edit Settings -->
     <div
@@ -428,7 +434,12 @@
           style="display: flex; flex-direction: column; font-size: 0.85rem; font-weight: 600; color: #475569; gap: 0.25rem;"
         >
           Ttd Guru Pembimbing:
-          <input type="file" class="form-input" accept="image/*" onchange={handleTtdMusyrif} />
+          <div style="display: flex; gap: 0.4rem; align-items: center;">
+            <input type="file" class="form-input" style="flex: 1; min-width: 0;" accept="image/*" onchange={handleTtdMusyrif} />
+            {#if ttdMusyrif}
+              <button type="button" class="btn-clear-ttd" onclick={clearTtdMusyrif}>Hapus</button>
+            {/if}
+          </div>
         </label>
         <label
           style="display: flex; flex-direction: column; font-size: 0.85rem; font-weight: 600; color: #475569; gap: 0.25rem;"
@@ -455,60 +466,23 @@
       <div class="page" id="rapor-container-{raporData.siswa.id}">
         <div style="position:relative;">
           <div class="report-header">
-            <div class="header-section" style="text-align: center; margin-bottom: 16px;">
-              {#if customLogoUrl}
-                <img
-                  src={customLogoUrl}
-                  alt="Logo"
-                  style="position:absolute; left: {logoX}px; top: {logoY}px; width: {logoSize}px; z-index: 50;"
-                />
-              {/if}
-              {#each kopLines as line}
-                <div
-                  style="color: {line.color}; font-size: {line.size}px; font-weight: {line.bold
-                    ? 'bold'
-                    : 'normal'}; margin: {line.bold ? '4px 0' : '0'}; letter-spacing: 1px;"
-                >
-                  {line.text}
-                </div>
-              {/each}
-            </div>
-            <!-- Double Border Line -->
-            <div
-              style="border-top: {dividerThickness}px double black; border-bottom: none; height: 0; margin-bottom: 24px;"
-            ></div>
+            <RaporKopHeader {...kopConfig} />
             <div class="report-title">
               <h2>RAPOR HAFALAN AL-QUR'AN</h2>
               <h3>{customSubJudul}</h3>
             </div>
           </div>
 
-          <div class="student-summary">
-            <table id="student-info-table">
-              <tbody>
-                <tr>
-                  <td class="label">Nama Siswa</td>
-                  <td>:</td>
-                  <td class="value">{raporData.siswa?.nama_lengkap || '-'}</td>
-                </tr>
-                <tr>
-                  <td class="label">NIS / NISN</td>
-                  <td>:</td>
-                  <td class="value">{raporData.siswa?.nisn || '-'}</td>
-                </tr>
-                <tr>
-                  <td class="label">Kelas</td>
-                  <td>:</td>
-                  <td class="value">{raporData.kelas?.nama_kelas || '-'}</td>
-                </tr>
-              </tbody>
-            </table>
-
-            <div class="predicate-box">
-              <div class="predicate-label">PREDIKAT</div>
-              <div class="arabic">{getPredicate(averageScore)}</div>
-            </div>
-          </div>
+          <RaporStudentForm
+            nama={raporData.siswa?.nama_lengkap || '-'}
+            nisNisn={formatNisNisn(raporData.siswa)}
+            kelas={formatKelasLabel(raporData)}
+            semester={formatSemesterLabel(raporData.semester, periodFallback.semesterLabel || '-')}
+            tahunAjaran={formatTahunAjaranLabel(raporData.tahun_ajaran, periodFallback.tahunAjaranLabel || '-')}
+            extraFields={[{ label: 'JUZ DIUJIKAN', value: formatJuzLabel(raporData.nilai, details) || '-', bold: true }]}
+            showPredicate={true}
+            predicate={getPredicate(averageScore)}
+          />
 
           {#if details.length > 0}
             <table id="kelulusan-table">
@@ -563,45 +537,21 @@
             </div>
 
             <div class="report-footer">
-              <div class="note-box">
-                <p class="note-title">Kriteria Penilaian Rapor:</p>
-                <table>
-                  <tbody>
-                    {#if kriteriaPenilaian && kriteriaPenilaian.length > 0}
-                      {#each kriteriaPenilaian as k, index (index)}
-                        <tr>
-                          <td>{k.min === 0 ? `< ${k.max + 1}` : `${k.min} - ${k.max}`}</td>
-                          <td>: {k.arab} ({k.indo})</td>
-                        </tr>
-                      {/each}
-                    {:else}
-                      <tr><td>90 - 100</td><td>: مُمْتَاز (Istimewa)</td></tr>
-                      <tr><td>80 - 89</td><td>: جَيِّد جِدًّا (Sangat Baik)</td></tr>
-                      <tr><td>70 - 79</td><td>: جَيِّد (Baik)</td></tr>
-                      <tr><td>60 - 69</td><td>: مَقْبُول (Cukup)</td></tr>
-                      <tr><td>&lt; 60</td><td>: رَاسِب (Mengulang)</td></tr>
-                    {/if}
-                  </tbody>
-                </table>
-              </div>
+              <KriteriaPenilaianBox {kriteriaPenilaian} />
               <div class="signatures">
-                <div>
-                  <p class="signature-label">Mengetahui,</p>
-                  <p class="signature-title">Orang Tua / Wali Siswa</p>
-                  <div class="signature-line">( {customOrangTua} )</div>
-                </div>
-                <div>
-                  <p>{customKota}, {customTanggalRapor}</p>
-                  <p class="signature-title">Guru Penguji</p>
-                  {#if ttdMusyrif}
-                    <div style="height: 3rem; margin-top: 0.5rem; display: flex; justify-content: center; align-items: center;">
-                      <img src={ttdMusyrif} alt="Ttd Musyrif" style="max-height: 100%; max-width: 100%; object-fit: contain; transform: scale({ttdMusyrifSize / 100}); transform-origin: center;" />
-                    </div>
-                    <div class="signature-line" style="margin-top: 0.5rem;">( {customGuruPembimbing} )</div>
-                  {:else}
-                    <div class="signature-line">( {customGuruPembimbing} )</div>
-                  {/if}
-                </div>
+                <RaporSignatures
+                  variant="footer"
+                  leftTopLabel="Mengetahui,"
+                  leftTitle="Orang Tua / Wali Siswa"
+                  leftName={`( ${customOrangTua || '____________________'} )`}
+                  rightKota={customKota}
+                  rightTanggal={customTanggalRapor}
+                  rightTitle="Guru Penguji"
+                  rightName={`( ${customGuruPembimbing || '____________________'} )`}
+                  rightTtd={ttdMusyrif}
+                  rightTtdAlt="Ttd Musyrif"
+                  rightTtdSize={ttdMusyrifSize}
+                />
               </div>
             </div>
           </div>
@@ -703,6 +653,21 @@
     gap: 0.5rem;
   }
 
+  .btn-clear-ttd {
+    background: #fee2e2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
+    border-radius: 6px;
+    padding: 0.45rem 0.65rem;
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-clear-ttd:hover {
+    background: #fecaca;
+  }
+
   .btn-primary,
   .btn-secondary {
     border: none;
@@ -781,19 +746,6 @@
     margin-bottom: 1.5rem;
   }
 
-  .header-section {
-    position: relative;
-    text-align: center;
-    margin-bottom: 16px;
-  }
-
-  .header-line {
-    border-top: 3px double black;
-    border-bottom: none;
-    height: 0;
-    margin-bottom: 24px;
-  }
-
   .report-title {
     margin-bottom: 0.25rem;
   }
@@ -814,67 +766,6 @@
     font-size: 0.95rem;
     font-weight: 600;
     color: #404040;
-  }
-
-  .student-summary {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 1.5rem;
-    margin-bottom: 1.5rem;
-  }
-
-  #student-info-table {
-    width: 55%;
-    border-collapse: collapse;
-    font-size: 0.875rem;
-  }
-
-  #student-info-table td {
-    border: none;
-    padding: 4px 0;
-    vertical-align: top;
-  }
-
-  .label {
-    width: 35%;
-    font-weight: 600;
-    color: #525252;
-  }
-
-  .value {
-    font-weight: 700;
-    color: #111827;
-    border-bottom: 1px solid #d1d5db;
-  }
-
-  .predicate-box {
-    width: 16rem;
-    padding: 0;
-    margin-top: 4px;
-    text-align: center;
-    display: flex;
-    flex-direction: column;
-    justify-content: flex-start;
-    align-items: center;
-  }
-
-  .predicate-label {
-    font-size: 0.75rem;
-    font-weight: 800;
-    letter-spacing: 0.15em;
-    text-transform: uppercase;
-    width: 100%;
-    padding-bottom: 0.25rem;
-  }
-
-  .arabic {
-    font-family: 'Aref Ruqaa', serif;
-    font-size: 3.5rem;
-    font-weight: 700;
-    line-height: 1.3;
-    padding-top: 0;
-    margin-top: -0.5rem;
   }
 
   #kelulusan-table {
@@ -938,17 +829,10 @@
 
   .report-footer {
     display: flex;
-    justify-content: space-between;
-    align-items: flex-end;
-    gap: 1rem;
-    margin-top: 1.5rem;
-  }
-
-  .note-box {
-    width: 41.666667%;
-    border: 1px solid #000;
-    padding: 0.625rem;
-    font-size: 8pt;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 1.25rem;
+    margin-top: 1rem;
   }
 
   .catatan-box {
@@ -963,60 +847,10 @@
     margin: 0;
   }
 
-  .note-title {
-    margin: 0 0 0.5rem;
-    font-weight: 800;
-  }
-
-  .note-box table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 7.5pt;
-  }
-
-  .note-box td {
-    border: none;
-    padding: 1px;
-    text-align: left;
-  }
-
   .signatures {
-    width: 58.333333%;
-    display: flex;
-    justify-content: space-between;
-    padding-left: 2rem;
-    font-size: 0.75rem;
+    width: 100%;
+    font-size: 13.5px;
     text-align: center;
-  }
-
-  .signatures > div {
-    width: 50%;
-  }
-
-  .signature-label,
-  .signature-title {
-    margin: 0;
-  }
-
-  .signature-title {
-    font-weight: 600;
-    margin-top: 0;
-    color: #000;
-  }
-
-  .signature-line {
-    display: inline-block;
-    margin-top: 3rem;
-    border-bottom: 1px solid #000;
-    width: 10rem;
-    padding-bottom: 0.25rem;
-    font-weight: 500;
-    color: #000;
-  }
-
-  .signatures > div:last-child .signature-line {
-    width: 11rem;
-    font-weight: 700;
   }
 
   @media print {

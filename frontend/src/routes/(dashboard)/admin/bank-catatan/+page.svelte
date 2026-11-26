@@ -4,7 +4,7 @@
   import KeseharianTab from './KeseharianTab.svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
 
-  let activeTab = 'alquran';
+  let activeTab = $state('alquran');
 </script>
 
 <svelte:head>
@@ -19,16 +19,16 @@
     </div>
   </div>
 
-  <div class="tabs">
-    <button class="tab-btn {activeTab === 'alquran' ? 'active' : ''}" onclick={() => activeTab = 'alquran'}>
+  <div class="tabs" role="tablist">
+    <button type="button" role="tab" aria-selected={activeTab === 'alquran'} class="tab-btn {activeTab === 'alquran' ? 'active' : ''}" onclick={() => activeTab = 'alquran'}>
       <Icon name="fileText" size={18} />
       Alquran (Tahfiz)
     </button>
-    <button class="tab-btn {activeTab === 'diniyah' ? 'active' : ''}" onclick={() => activeTab = 'diniyah'}>
+    <button type="button" role="tab" aria-selected={activeTab === 'diniyah'} class="tab-btn {activeTab === 'diniyah' ? 'active' : ''}" onclick={() => activeTab = 'diniyah'}>
       <Icon name="bookOpen" size={18} />
       Diniyah
     </button>
-    <button class="tab-btn {activeTab === 'keseharian' ? 'active' : ''}" onclick={() => activeTab = 'keseharian'}>
+    <button type="button" role="tab" aria-selected={activeTab === 'keseharian'} class="tab-btn {activeTab === 'keseharian' ? 'active' : ''}" onclick={() => activeTab = 'keseharian'}>
       <Icon name="clipboard" size={18} />
       Keseharian
     </button>
@@ -73,10 +73,16 @@
 
   .tabs {
     display: flex;
-    gap: 1rem;
+    flex-wrap: wrap;
+    gap: 0.5rem;
     margin-bottom: 1.5rem;
     border-bottom: 1px solid var(--color-border, #e2e8f0);
     padding-bottom: 0.5rem;
+  }
+  @media (max-width: 640px) {
+    .page-container {
+      padding: 0.75rem 0;
+    }
   }
 
   .tab-btn {

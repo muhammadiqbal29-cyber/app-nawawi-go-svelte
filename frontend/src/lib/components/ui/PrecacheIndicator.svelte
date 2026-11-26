@@ -1,20 +1,29 @@
 <script>
   import { precacheState } from '$lib/offlinePrecacher.svelte.js';
   import Icon from '$lib/components/ui/Icon.svelte';
+
+  let isError = $derived(
+    (precacheState.label || '').toLowerCase().includes('gagal') ||
+      (precacheState.label || '').toLowerCase().includes('error')
+  );
+  let percent = $derived(
+    precacheState.total
+      ? Math.min(100, Math.round((precacheState.progress / precacheState.total) * 100))
+      : 0
+  );
 </script>
 
 {#if precacheState.isPrecaching}
-  <div class="precache-indicator">
-    <div class="icon-spin">
-      <Icon name="refreshCw" size={14} />
+  <div class="precache-indicator" class:is-error={isError} role="status" aria-live="polite" title={precacheState.label}>
+    <div class:icon-spin={!isError}>
+      <Icon name={isError ? 'alertTriangle' : 'refreshCw'} size={14} />
     </div>
     <span class="label">{precacheState.label}</span>
-    <div class="progress-bar-container">
-      <div 
-        class="progress-bar-fill" 
-        style="width: {precacheState.total ? Math.min(100, Math.round((precacheState.progress / precacheState.total) * 100)) : 0}%">
+    {#if !isError}
+      <div class="progress-bar-container" aria-hidden="true">
+        <div class="progress-bar-fill" style="width: {percent}%"></div>
       </div>
-    </div>
+    {/if}
   </div>
 {/if}
 
@@ -22,14 +31,20 @@
   .precache-indicator {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.45rem;
     background: #f0fdf4;
     border: 1px solid #bbf7d0;
-    padding: 0.35rem 0.75rem;
+    padding: 0.35rem 0.7rem;
     border-radius: 20px;
-    font-size: 0.8rem;
+    font-size: 0.78rem;
     color: #166534;
     font-weight: 600;
+  }
+
+  .precache-indicator.is-error {
+    background: #fef2f2;
+    border-color: #fecaca;
+    color: #b91c1c;
   }
 
   .icon-spin {
@@ -51,12 +66,11 @@
   }
 
   .progress-bar-container {
-    width: 60px;
+    width: 56px;
     height: 6px;
     background: #dcfce7;
     border-radius: 3px;
     overflow: hidden;
-    margin-left: 0.25rem;
   }
 
   .progress-bar-fill {
@@ -67,7 +81,13 @@
 
   @media (max-width: 768px) {
     .precache-indicator {
-      display: none; /* Sembunyikan di header sempit, atau bisa digabung ke hamburger menu nanti */
+      padding: 0.3rem 0.5rem;
+    }
+    .label {
+      display: none;
+    }
+    .progress-bar-container {
+      width: 34px;
     }
   }
 </style>

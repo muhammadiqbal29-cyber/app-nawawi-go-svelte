@@ -564,3 +564,186 @@ func TestDecodeTingkatLevelKelulusan(t *testing.T) {
 	}
 }
 
+func TestGetKelasBySekolahForGuruHandler_ExcludesEmptyHeadersAndRespectsVersion(t *testing.T) {
+	setupTestDB()
+	sekolahID, siswa1ID, _ := seedNilaiData()
+
+	siswa2 := models.Siswa{NamaLengkap: "Candra", NISN: "1234567899", Status: "Aktif"}
+	database.DB.Create(&siswa2)
+	kelas1ID := 1
+	database.DB.Create(&models.RiwayatKelas{
+		SiswaID:       int(siswa2.ID),
+		KelasID:       &kelas1ID,
+		TahunAjaranID: 1,
+		StatusAkhir:   "Aktif",
+		SekolahID:     sekolahID,
+		CreatedAt:     time.Now(),
+	})
+
+	// Siswa 1 hanya punya header kosong (hasil pilih juz/jilid/reset) -> TIDAK boleh dihitung
+	database.DB.Create(&models.NilaiTahfiz{
+		SiswaID: siswa1ID, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
+		JenisPenilaian: "semester", MataPelajaran: "Tahfiz", JuzYangDiujikan: "30",
+	})
+	database.DB.Create(&models.NilaiTahfizV2{
+		SiswaID: siswa1ID, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
+		JenisPenilaian: "semester", MataPelajaran: "Tahfiz", JuzYangDiujikan: "30",
+	})
+	database.DB.Create(&models.NilaiTahsin{
+		SiswaID: siswa1ID, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
+		JenisPenilaian: "semester", MataPelajaran: "Tahsin", Jilid: 2,
+	})
+	database.DB.Create(&models.NilaiTahsinV2{
+		SiswaID: siswa1ID, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
+		JenisPenilaian: "semester", MataPelajaran: "Tahsin", Jilid: 2,
+	})
+	database.DB.Create(&models.NilaiTasmi{
+		SiswaID: siswa1ID, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
+		JenisPenilaian: "semester", MataPelajaran: "Ujian Tasmi", Tahap: 1, JuzYangDiujikan: "30",
+	})
+
+	// Siswa 2 benar-benar memiliki detail nilai untuk V1 (Tahfiz, Tahsin, Tasmi)
+	skor4 := 4
+	tahfiz2 := models.NilaiTahfiz{
+		SiswaID: int(siswa2.ID), SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
+		JenisPenilaian: "semester", MataPelajaran: "Tahfiz", JuzYangDiujikan: "30",
+	}
+	database.DB.Create(&tahfiz2)
+	database.DB.Create(&models.NilaiTahfizDetail{
+		NilaiTahfizID: tahfiz2.ID, NamaMateri: "An-Naba", Juz: 30, SkorHafalan: &skor4,
+	})
+
+	tahsin2 := models.NilaiTahsin{
+		SiswaID: int(siswa2.ID), SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
+		JenisPenilaian: "semester", MataPelajaran: "Tahsin", Jilid: 1,
+	}
+	database.DB.Create(&tahsin2)
+	database.DB.Create(&models.NilaiTahsinDetail{
+		NilaiTahsinID: tahsin2.ID, Jilid: 1, Kode: "J1.1", Indikator: "Huruf", Nilai: &skor4,
+	})
+
+	tasmi2 := models.NilaiTasmi{
+		SiswaID: int(siswa2.ID), SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
+		JenisPenilaian: "semester", MataPelajaran: "Ujian Tasmi", Tahap: 1, JuzYangDiujikan: "30",
+	}
+	database.DB.Create(&tasmi2)
+	database.DB.Create(&models.NilaiTasmiDetail{
+		NilaiTasmiID: tasmi2.ID, NamaMateri: "An-Naba", Juz: 30, SkorHafalan: &skor4,
+	})
+
+	fetchCount := func(mapel, versi string) int {
+		req, _ := http.NewRequest("GET", "/api/guru/sekolah/1/kelas?jenis_penilaian=semester&mata_pelajaran="+mapel+"&versi="+versi, nil)
+		req = mux.SetURLVars(req, map[string]string{"sekolah_id": "1"})
+		rr := httptest.NewRecorder()
+		http.HandlerFunc(GetKelasBySekolahForGuruHandler).ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+		}
+		var body []struct {
+			JumlahDinilai int `json:"jumlah_dinilai"`
+		}
+		if err := json.NewDecoder(rr.Body).Decode(&body); err != nil || len(body) == 0 {
+			t.Fatalf("invalid body: %v", err)
+		}
+		return body[0].JumlahDinilai
+	}
+
+	if got := fetchCount("Tahfiz", "v1"); got != 1 {
+		t.Errorf("Tahfiz V1 expected jumlah_dinilai=1, got %d", got)
+	}
+	if got := fetchCount("Tahfiz", "v2"); got != 0 {
+		t.Errorf("Tahfiz V2 expected jumlah_dinilai=0 (no V1 leak, no empty header), got %d", got)
+	}
+	if got := fetchCount("Tahsin", "v1"); got != 1 {
+		t.Errorf("Tahsin V1 expected jumlah_dinilai=1, got %d", got)
+	}
+	if got := fetchCount("Tahsin", "v2"); got != 0 {
+		t.Errorf("Tahsin V2 expected jumlah_dinilai=0, got %d", got)
+	}
+	if got := fetchCount("Ujian%20Tasmi", "v1"); got != 1 {
+		t.Errorf("Tasmi V1 expected jumlah_dinilai=1, got %d", got)
+	}
+	if got := fetchCount("Ujian%20Tasmi", "v2"); got != 0 {
+		t.Errorf("Tasmi V2 expected jumlah_dinilai=0, got %d", got)
+	}
+
+	// Tambah sambung ayat V2 pada Siswa 2 -> Tahfiz V2 harus menjadi 1
+	tahfizV2 := models.NilaiTahfizV2{
+		SiswaID: int(siswa2.ID), SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
+		JenisPenilaian: "semester", MataPelajaran: "Tahfiz", JuzYangDiujikan: "30",
+	}
+	database.DB.Create(&tahfizV2)
+	database.DB.Create(&models.NilaiTahfizSambungAyatV2{
+		NilaiTahfizV2ID: tahfizV2.ID, Juz: 30, Predikat: "A",
+	})
+	if got := fetchCount("Tahfiz", "v2"); got != 1 {
+		t.Errorf("Tahfiz V2 with SambungAyat expected jumlah_dinilai=1, got %d", got)
+	}
+}
+
+func TestGetNilaiByKelasHandler_FiltersTasmiPeriodAndEmptyHeaders(t *testing.T) {
+	setupTestDB()
+	sekolahID, siswaID, _ := seedNilaiData()
+
+	// Tambah semester 2
+	database.DB.Create(&models.Semester{TipeSemester: "Genap", StatusAktif: false, TahunAjaranID: 1})
+
+	skor5 := 5
+	// Siswa punya Tasmi di Semester 1 saja
+	tasmiSem1 := models.NilaiTasmi{
+		SiswaID: siswaID, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
+		JenisPenilaian: "semester", MataPelajaran: "Ujian Tasmi", Tahap: 1, JuzYangDiujikan: "30",
+	}
+	database.DB.Create(&tasmiSem1)
+	database.DB.Create(&models.NilaiTasmiDetail{
+		NilaiTasmiID: tasmiSem1.ID, NamaMateri: "An-Naba", Juz: 30, SkorHafalan: &skor5,
+	})
+
+	// Siswa punya header kosong Tahfiz V1
+	database.DB.Create(&models.NilaiTahfiz{
+		SiswaID: siswaID, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
+		JenisPenilaian: "semester", MataPelajaran: "Tahfiz", JuzYangDiujikan: "30",
+	})
+
+	// Cek Tasmi di Semester 2 -> harus kosong!
+	reqSem2, _ := http.NewRequest("GET", "/api/guru/kelas/1/nilai?mata_pelajaran=Ujian%20Tasmi&jenis_penilaian=semester&tahun_ajaran_id=1&semester_id=2", nil)
+	reqSem2 = mux.SetURLVars(reqSem2, map[string]string{"kelas_id": "1"})
+	rrSem2 := httptest.NewRecorder()
+	http.HandlerFunc(GetNilaiByKelasHandler).ServeHTTP(rrSem2, reqSem2)
+	var bodySem2 struct {
+		NilaiMap map[string]interface{} `json:"nilai_map"`
+	}
+	if err := json.NewDecoder(rrSem2.Body).Decode(&bodySem2); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if len(bodySem2.NilaiMap) != 0 {
+		t.Errorf("Expected empty nilai_map in semester 2, got %v", bodySem2.NilaiMap)
+	}
+
+	// Cek Tasmi di Semester 1 -> harus muncul tahap 1
+	reqSem1, _ := http.NewRequest("GET", "/api/guru/kelas/1/nilai?mata_pelajaran=Ujian%20Tasmi&jenis_penilaian=semester&tahun_ajaran_id=1&semester_id=1", nil)
+	reqSem1 = mux.SetURLVars(reqSem1, map[string]string{"kelas_id": "1"})
+	rrSem1 := httptest.NewRecorder()
+	http.HandlerFunc(GetNilaiByKelasHandler).ServeHTTP(rrSem1, reqSem1)
+	var bodySem1 struct {
+		NilaiMap map[string]interface{} `json:"nilai_map"`
+	}
+	_ = json.NewDecoder(rrSem1.Body).Decode(&bodySem1)
+	if _, ok := bodySem1.NilaiMap["1_Ujian Tasmi"]; !ok {
+		t.Errorf("Expected 1_Ujian Tasmi in semester 1, got %v", bodySem1.NilaiMap)
+	}
+
+	// Cek Tahfiz header kosong di Semester 1 -> harus kosong!
+	reqTahfiz, _ := http.NewRequest("GET", "/api/guru/kelas/1/nilai?mata_pelajaran=Tahfiz&jenis_penilaian=semester&tahun_ajaran_id=1&semester_id=1&versi=v1", nil)
+	reqTahfiz = mux.SetURLVars(reqTahfiz, map[string]string{"kelas_id": "1"})
+	rrTahfiz := httptest.NewRecorder()
+	http.HandlerFunc(GetNilaiByKelasHandler).ServeHTTP(rrTahfiz, reqTahfiz)
+	var bodyTahfiz struct {
+		NilaiMap map[string]interface{} `json:"nilai_map"`
+	}
+	_ = json.NewDecoder(rrTahfiz.Body).Decode(&bodyTahfiz)
+	if len(bodyTahfiz.NilaiMap) != 0 {
+		t.Errorf("Expected empty nilai_map for empty Tahfiz header, got %v", bodyTahfiz.NilaiMap)
+	}
+}
+

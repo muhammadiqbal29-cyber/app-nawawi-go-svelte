@@ -524,6 +524,100 @@ func TestGetDashboardDiniyahHandler(t *testing.T) {
 	}
 }
 
+func TestGetDashboardDiniyahHandler_ReadsAllValidStudentScopes(t *testing.T) {
+	setupTestDB()
+	seedGuruData()
+
+	database.DB.Create(&models.Sekolah{ID: 1, NamaSekolah: "SMP Nawawi", NPSN: "11111111", Jenjang: "SMP", Status: "Swasta", Alamat: "Jl 1", Fitur: `["input_diniyah"]`})
+	database.DB.Create(&models.Sekolah{ID: 2, NamaSekolah: "SD Nawawi", NPSN: "22222222", Jenjang: "SD", Status: "Swasta", Alamat: "Jl 2", Fitur: `["input_diniyah"]`})
+	database.DB.Create(&models.TahunAjaran{ID: 1, TahunAwal: 2025, TahunAkhir: 2026, NamaTahun: "2025/2026", Status: "Active"})
+	database.DB.Create(&models.Semester{ID: 1, TahunAjaranID: 1, TipeSemester: "Ganjil", StatusAktif: true})
+
+	database.DB.Create(&models.Kelas{ID: 10, SekolahID: 1, Tingkat: "7", TingkatLevel: 1, NamaKelas: "7A"})
+	database.DB.Create(&models.Kelas{ID: 20, SekolahID: 2, Tingkat: "1", TingkatLevel: 1, NamaKelas: "1A"})
+
+	// Siswa 101: berasal dari sekolah master 2 (SD), status Lulus, dan deleted_at sentinel 0001-01-01 seperti data DB MySQL
+	zeroSentinel := time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
+	database.DB.Create(&models.Siswa{ID: 101, NIS: "S101", NamaLengkap: "Ahmad Lulus", Status: "Lulus", JenisKelamin: "L", SekolahID: 2, DeletedAt: &zeroSentinel})
+	database.DB.Create(&models.RiwayatKelas{SiswaID: 101, SekolahID: 1, KelasID: intPtr(10), Rombel: "A", TahunAjaranID: 1, StatusAkhir: "Aktif"})
+
+	// Siswa 102: nilai_rapor 0 di DB meskipun komponen terisi (harus dihitung otomatis oleh query)
+	database.DB.Create(&models.Siswa{ID: 102, NIS: "S102", NamaLengkap: "Budi Aktif", Status: "Aktif", JenisKelamin: "L", SekolahID: 1})
+	database.DB.Create(&models.RiwayatKelas{SiswaID: 102, SekolahID: 1, KelasID: intPtr(10), Rombel: "B", TahunAjaranID: 1, StatusAkhir: "Aktif"})
+
+	// Siswa 103: soft-deleted sungguhan dan siswa 104: placeholder nilai nol semua (tidak boleh tampil)
+	deletedNow := time.Now()
+	database.DB.Create(&models.Siswa{ID: 103, NIS: "S103", NamaLengkap: "Terhapus", Status: "Aktif", JenisKelamin: "L", SekolahID: 1, DeletedAt: &deletedNow})
+	database.DB.Create(&models.RiwayatKelas{SiswaID: 103, SekolahID: 1, KelasID: intPtr(10), Rombel: "A", TahunAjaranID: 1, StatusAkhir: "Aktif"})
+	database.DB.Create(&models.Siswa{ID: 104, NIS: "S104", NamaLengkap: "Kosong", Status: "Aktif", JenisKelamin: "L", SekolahID: 1, DeletedAt: &zeroSentinel})
+	database.DB.Create(&models.RiwayatKelas{SiswaID: 104, SekolahID: 1, KelasID: intPtr(10), Rombel: "A", TahunAjaranID: 1, StatusAkhir: "Aktif"})
+
+	// Siswa 201: milik Sekolah 2, tidak boleh bocor ke Sekolah 1
+	database.DB.Create(&models.Siswa{ID: 201, NIS: "S201", NamaLengkap: "Cici SD", Status: "Aktif", JenisKelamin: "P", SekolahID: 2})
+	database.DB.Create(&models.RiwayatKelas{SiswaID: 201, SekolahID: 2, KelasID: intPtr(20), Rombel: "A", TahunAjaranID: 1, StatusAkhir: "Aktif"})
+
+	database.DB.Create(&models.MapelDiniyah{ID: 1, SekolahID: 1, NamaMapel: "Fiqih", Aktif: true})
+	database.DB.Create(&models.MapelDiniyah{ID: 2, SekolahID: 2, NamaMapel: "Tauhid SD", Aktif: true})
+
+	database.DB.Create(&models.NilaiDiniyah{
+		SiswaID: 101, SekolahID: 1, TahunAjaranID: 1, SemesterID: 1, MapelDiniyahID: 1,
+		UhScores: "[90]", RataUh: 90, MurniPts: 80, NaPts: 80, Pas: 90, NilaiRapor: 87,
+	})
+	database.DB.Create(&models.NilaiDiniyah{
+		SiswaID: 102, SekolahID: 1, TahunAjaranID: 1, SemesterID: 1, MapelDiniyahID: 1,
+		UhScores: "[80]", RataUh: 80, MurniPts: 70, NaPts: 70, Pas: 90, NilaiRapor: 0,
+	})
+	database.DB.Create(&models.NilaiDiniyah{
+		SiswaID: 103, SekolahID: 1, TahunAjaranID: 1, SemesterID: 1, MapelDiniyahID: 1,
+		UhScores: "[75]", RataUh: 75, MurniPts: 75, NaPts: 75, Pas: 75, NilaiRapor: 75,
+	})
+	database.DB.Create(&models.NilaiDiniyah{
+		SiswaID: 104, SekolahID: 1, TahunAjaranID: 1, SemesterID: 1, MapelDiniyahID: 1,
+		UhScores: "[0,0,0,0]", RataUh: 0, MurniPts: 0, NaPts: 0, Pas: 0, NilaiRapor: 0,
+	})
+	database.DB.Create(&models.NilaiDiniyah{
+		SiswaID: 201, SekolahID: 2, TahunAjaranID: 1, SemesterID: 1, MapelDiniyahID: 2,
+		UhScores: "[95]", RataUh: 95, MurniPts: 90, NaPts: 90, Pas: 95, NilaiRapor: 93.5,
+	})
+
+	req, _ := http.NewRequest("GET", "/api/guru/sekolah/1/dashboard/diniyah?tahun_ajaran_id=1&semester_id=1", nil)
+	req = mux.SetURLVars(req, map[string]string{"sekolah_id": "1"})
+	req = setGuruContext(req, "budi@test.com")
+	rr := httptest.NewRecorder()
+
+	GetDashboardDiniyahHandler(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d (%s)", rr.Code, rr.Body.String())
+	}
+
+	var rows []DashboardDiniyahStudentScore
+	if err := json.Unmarshal(rr.Body.Bytes(), &rows); err != nil {
+		t.Fatalf("invalid json response: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 diniyah rows for sekolah 1, got %d (%+v)", len(rows), rows)
+	}
+
+	scoreByID := map[int]DashboardDiniyahStudentScore{}
+	for _, r := range rows {
+		scoreByID[r.SiswaID] = r
+	}
+	if scoreByID[101].Nilai != 87 || scoreByID[101].Mapel != "Fiqih" || scoreByID[101].Tingkat != "7" {
+		t.Errorf("unexpected row for student 101: %+v", scoreByID[101])
+	}
+	// Fallback calc: (80*0.4) + (70*0.3) + (90*0.3) = 32 + 21 + 27 = 80
+	if scoreByID[102].Nilai != 80 {
+		t.Errorf("expected calculated fallback nilai 80 for student 102, got %v", scoreByID[102].Nilai)
+	}
+	if _, leaked := scoreByID[201]; leaked {
+		t.Errorf("school 2 student leaked into school 1 dashboard")
+	}
+}
+
+func intPtr(v int) *int {
+	return &v
+}
+
 func TestDownloadTemplateGuruHandler(t *testing.T) {
 	setupTestDB()
 

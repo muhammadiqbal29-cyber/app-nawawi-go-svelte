@@ -82,7 +82,7 @@ func GetNilaiTahfizV2BySiswaHandler(w http.ResponseWriter, r *http.Request) {
 
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			response.JSON(w, http.StatusOK, map[string]interface{}{
+			resp := map[string]interface{}{
 				"nilai":           nil,
 				"details":         []models.NilaiTahfizDetailV2{},
 				"sambung_ayat":    []models.NilaiTahfizSambungAyatV2{},
@@ -92,14 +92,16 @@ func GetNilaiTahfizV2BySiswaHandler(w http.ResponseWriter, r *http.Request) {
 				"semester_id":     scope.SemesterID,
 				"jenis_penilaian": scope.JenisPenilaian,
 				"mata_pelajaran":  scope.MataPelajaran,
-			})
+			}
+			applyRaporStudentContext(resp, scope.SiswaID, scope.TahunAjaranID, scope.SemesterID)
+			response.JSON(w, http.StatusOK, resp)
 			return
 		}
 		response.Error(w, http.StatusInternalServerError, "Gagal mengambil nilai tahfiz v2", err)
 		return
 	}
 
-	response.JSON(w, http.StatusOK, map[string]interface{}{
+	resp := map[string]interface{}{
 		"nilai":           header,
 		"details":         header.Details,
 		"sambung_ayat":    header.SambungAyat,
@@ -109,7 +111,9 @@ func GetNilaiTahfizV2BySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		"semester_id":     scope.SemesterID,
 		"jenis_penilaian": scope.JenisPenilaian,
 		"mata_pelajaran":  scope.MataPelajaran,
-	})
+	}
+	applyRaporStudentContext(resp, scope.SiswaID, scope.TahunAjaranID, scope.SemesterID)
+	response.JSON(w, http.StatusOK, resp)
 }
 
 type SambungAyatItemPayload struct {

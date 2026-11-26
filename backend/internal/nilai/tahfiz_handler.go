@@ -151,6 +151,34 @@ func SetJuzTahfizHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func applyRaporStudentContext(resp map[string]interface{}, siswaID, taID, semID int) {
+	var siswa models.Siswa
+	if err := database.DB.First(&siswa, siswaID).Error; err == nil && siswa.ID > 0 {
+		resp["siswa"] = siswa
+	}
+
+	var riwayat models.RiwayatKelas
+	if err := database.DB.Where("siswa_id = ? AND tahun_ajaran_id = ?", siswaID, taID).First(&riwayat).Error; err == nil && riwayat.ID > 0 {
+		resp["riwayat"] = riwayat
+		if riwayat.KelasID != nil && *riwayat.KelasID > 0 {
+			var kelas models.Kelas
+			if err := database.DB.First(&kelas, *riwayat.KelasID).Error; err == nil && kelas.ID > 0 {
+				resp["kelas"] = kelas
+			}
+		}
+	}
+
+	var semester models.Semester
+	if err := database.DB.First(&semester, semID).Error; err == nil && semester.ID > 0 {
+		resp["semester"] = semester
+	}
+
+	var tahunAjaran models.TahunAjaran
+	if err := database.DB.First(&tahunAjaran, taID).Error; err == nil && tahunAjaran.ID > 0 {
+		resp["tahun_ajaran"] = tahunAjaran
+	}
+}
+
 func GetNilaiTahfizBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 	siswaID, err := siswaIDFromRequest(r)
 	if err != nil {
@@ -174,7 +202,7 @@ func GetNilaiTahfizBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			response.JSON(w, http.StatusOK, map[string]interface{}{
+			resp := map[string]interface{}{
 				"nilai":           nil,
 				"details":         []models.NilaiTahfizDetail{},
 				"siswa_id":        scope.SiswaID,
@@ -183,14 +211,16 @@ func GetNilaiTahfizBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 				"semester_id":     scope.SemesterID,
 				"jenis_penilaian": scope.JenisPenilaian,
 				"mata_pelajaran":  scope.MataPelajaran,
-			})
+			}
+			applyRaporStudentContext(resp, scope.SiswaID, scope.TahunAjaranID, scope.SemesterID)
+			response.JSON(w, http.StatusOK, resp)
 			return
 		}
 		response.Error(w, http.StatusInternalServerError, "Gagal mengambil nilai tahfiz", err)
 		return
 	}
 
-	response.JSON(w, http.StatusOK, map[string]interface{}{
+	resp := map[string]interface{}{
 		"nilai":           header,
 		"details":         header.Details,
 		"siswa_id":        scope.SiswaID,
@@ -199,7 +229,9 @@ func GetNilaiTahfizBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		"semester_id":     scope.SemesterID,
 		"jenis_penilaian": scope.JenisPenilaian,
 		"mata_pelajaran":  scope.MataPelajaran,
-	})
+	}
+	applyRaporStudentContext(resp, scope.SiswaID, scope.TahunAjaranID, scope.SemesterID)
+	response.JSON(w, http.StatusOK, resp)
 }
 
 func AutosaveNilaiTahfizDetailHandler(w http.ResponseWriter, r *http.Request) {

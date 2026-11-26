@@ -106,9 +106,10 @@ func GetRaporKeseharianMasalHandler(w http.ResponseWriter, r *http.Request) {
 			"rekaps":      rekaps,
 			"pelanggaran": riwayatPelanggaran,
 			"iqob":        riwayatIqob,
-			"sekolah":     sekolah,
-			"kelas":       kelas,
-			"semester":    semester,
+			"sekolah":      sekolah,
+			"kelas":        kelas,
+			"semester":     semester,
+			"tahun_ajaran": tahunAjaran,
 		})
 	}
 

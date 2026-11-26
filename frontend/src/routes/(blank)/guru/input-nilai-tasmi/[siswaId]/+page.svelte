@@ -1,10 +1,11 @@
 <script>
-  import { SvelteMap } from 'svelte/reactivity';
+  import { SvelteMap, SvelteSet, SvelteURLSearchParams } from 'svelte/reactivity';
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { syncManager } from '$lib/syncManager.svelte.js';
+  import { modalStore } from '$lib/modal.svelte.js';
   import '$lib/components/guru/AlquranMobileUI.css';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
@@ -20,6 +21,7 @@
 	let jenisPenilaian = $derived($page.url.searchParams.get('jenis_penilaian') || 'semester');
   let tahunAjaranId = $derived($page.url.searchParams.get('tahun_ajaran_id'));
   let semesterId = $derived($page.url.searchParams.get('semester_id'));
+  let tahapParam = $derived(Number($page.url.searchParams.get('tahap')) || 0);
 	let pageTitle = $derived(jenisPenilaian === 'kelulusan' ? 'Ujian Kelulusan Tasmi' : 'Ujian Tasmi');
 	
 	let tahap = $state(1);
@@ -48,7 +50,7 @@
 
   $effect(() => {
     if (typeof window !== 'undefined' && allRows.length > 0) {
-      const cacheKey = `siakad_offline_tasmi_v1_detail_${siswaId}_${jenisPenilaian}`;
+      const cacheKey = `siakad_offline_tasmi_v1_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}_tahap${tahap}`;
       localStorage.setItem(cacheKey, JSON.stringify({
         allRows,
         rows,
@@ -84,12 +86,26 @@
     return Number.isFinite(numberValue) ? numberValue : null;
   }
 
+  function hasScoredTasmiV1Detail(d) {
+    return (
+      d &&
+      (d.skor_hafalan != null ||
+        d.skor_kelancaran != null ||
+        d.skor_mad != null ||
+        d.skor_tajwid != null ||
+        d.skor_makharijul_huruf != null)
+    );
+  }
+
   async function init() {
     loadError = '';
+    if (tahapParam >= 1 && tahapParam <= 5) {
+      tahap = tahapParam;
+    }
 
     // 0. OFFLINE-FIRST UX (Stale-While-Revalidate)
     if (typeof window !== 'undefined') {
-      const cacheKey = `siakad_offline_tasmi_v1_detail_${siswaId}_${jenisPenilaian}`;
+      const cacheKey = `siakad_offline_tasmi_v1_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}_tahap${tahap}`;
       const cached = localStorage.getItem(cacheKey);
       if (cached) {
         try {
@@ -98,13 +114,15 @@
             allRows = data.allRows;
             rows = data.rows || [];
             selectedJuz = data.selectedJuz || [];
-            tahap = data.tahap || 1;
+            tahap = data.tahap || tahap || 1;
             lastSavedSummary = data.lastSavedSummary || null;
             showJuzSelection = data.showJuzSelection ?? true;
             materiTidakAda = false;
             loading = false;
           }
-        } catch (e) {}
+        } catch {
+          // Abaikan cache korup
+        }
       }
     }
 
@@ -129,7 +147,7 @@
       }
 
       // Collect available Juz
-      const juzSet = new Set();
+      const juzSet = new SvelteSet();
       materiData.forEach(m => {
         if (m.juz > 0) juzSet.add(m.juz);
       });
@@ -150,29 +168,34 @@
         }));
       }
 
-      
-      // 3. Fetch riwayat to determine maxTahap
-      try {
-        const riwayatRes = await fetch(`${apiUrl}/api/guru/siswa/${siswaId}/riwayat-tasmi?sekolah_id=${sekolahId}`, {
-          credentials: 'include'
-        });
-        if (riwayatRes.ok) {
-          const rData = await riwayatRes.json();
-          const rList = rData.riwayat || [];
-          if (rList.length > 0) {
-            let maxTahap = 0;
-            for (const r of rList) {
-              if (r.tahap > maxTahap) maxTahap = r.tahap;
-            }
-            if (maxTahap < 5) {
-                tahap = maxTahap + 1;
+      // 3. Tentukan tahap awal: pakai ?tahap= bila ada, else buka tahap terakhir yg punya nilai di periode ini
+      if (tahapParam >= 1 && tahapParam <= 5) {
+        tahap = tahapParam;
+      } else {
+        try {
+          const rParams = new SvelteURLSearchParams({
+            sekolah_id: String(sekolahId),
+            jenis_penilaian: jenisPenilaian
+          });
+          if (tahunAjaranId) rParams.append('tahun_ajaran_id', tahunAjaranId);
+          if (semesterId) rParams.append('semester_id', semesterId);
+          const riwayatRes = await fetch(`${apiUrl}/api/guru/siswa/${siswaId}/riwayat-tasmi?${rParams.toString()}`, {
+            credentials: 'include'
+          });
+          if (riwayatRes.ok) {
+            const rData = await riwayatRes.json();
+            const scoredTahaps = (rData.riwayat || [])
+              .filter((r) => Array.isArray(r.details) && r.details.some(hasScoredTasmiV1Detail))
+              .map((r) => r.tahap);
+            if (scoredTahaps.length > 0) {
+              tahap = Math.max(...scoredTahaps);
             } else {
-                tahap = 5;
+              tahap = 1;
             }
           }
+        } catch (e) {
+          console.error(e);
         }
-      } catch (e) {
-        console.error(e);
       }
 
       // 4. Fetch nilai yang sudah ada
@@ -186,6 +209,10 @@
   }
 
   async function handleTahapChange() {
+    for (const timer of saveTimers.values()) {
+      clearTimeout(timer);
+    }
+    saveTimers.clear();
     // Reset state before loading new tahap
     allRows = allRows.map(r => ({ ...r, hafalan: '', kelancaran: '', mad: '', tajwid: '', makharijulHuruf: '', saveStatus: '' }));
     selectedJuz = [];
@@ -196,7 +223,7 @@
 
   async function loadNilaiTasmi() {
     try {
-      const params = new URLSearchParams({
+      const params = new SvelteURLSearchParams({
         mata_pelajaran: mataPelajaran,
         jenis_penilaian: jenisPenilaian,
         tahap: String(tahap)
@@ -215,13 +242,21 @@
       }
 
       const body = await res.json();
-      
-
 
       const detailMap = new Map((body.details || []).map((detail) => [detail.nama_materi, detail]));
       allRows = allRows.map((row) => {
         const detail = detailMap.get(row.namaMateri);
-        if (!detail) return row;
+        if (!detail) {
+          return {
+            ...row,
+            hafalan: '',
+            kelancaran: '',
+            mad: '',
+            tajwid: '',
+            makharijulHuruf: '',
+            saveStatus: ''
+          };
+        }
         return {
           ...row,
           hafalan: toInputValue(detail.skor_hafalan),
@@ -238,6 +273,8 @@
         selectedJuz = lastSavedSummary.juz_yang_diujikan.split(',').map(s => parseInt(s.trim())).filter(n => !isNaN(n));
         applyJuzFilter();
       } else {
+        selectedJuz = [];
+        rows = [];
         showJuzSelection = true;
       }
     } catch (err) {
@@ -254,8 +291,22 @@
     showJuzSelection = false;
   }
   
-  function toggleJuz(j) {
+  async function toggleJuz(j) {
     if (selectedJuz.includes(j)) {
+      const hasScores = allRows.some(
+        (r) =>
+          r.juz === j &&
+          (r.hafalan !== '' || r.kelancaran !== '' || r.mad !== '' || r.tajwid !== '' || r.makharijulHuruf !== '')
+      );
+      if (hasScores) {
+        const confirmed = await modalStore.show({
+          title: `Lepas Juz ${j} dari Daftar Ujian?`,
+          message: `Juz ${j} sudah memiliki nilai pada Tahap ${tahap}. Jika dilepas, nilai Juz ${j} tidak akan tampil di lembar ini.`,
+          confirmText: 'Ya, Lepas Juz',
+          variant: 'warning'
+        });
+        if (!confirmed) return;
+      }
       selectedJuz = selectedJuz.filter(x => x !== j);
     } else {
       selectedJuz = [...selectedJuz, j];
@@ -463,7 +514,7 @@
         <p>Pilih satu atau beberapa juz untuk ujian Tasmi siswa ini.</p>
       </div>
       <div class="juz-grid">
-        {#each availableJuz as juz}
+        {#each availableJuz as juz (juz)}
           <button 
             class="juz-btn {selectedJuz.includes(juz) ? 'active' : ''}" 
             onclick={() => toggleJuz(juz)}
@@ -628,8 +679,8 @@
                 <div class="footer-total">
                   <span class="total-num" data-total>{total(row) !== '' ? total(row) : 0}</span>
                   <span class="total-tag" style:opacity={row.saveStatus === 'Menunggu...' || row.saveStatus === 'Menyimpan...' ? '0.35' : '1'}>
-                    {#if row.saveStatus === 'Tersimpan'}
-                      <svg viewBox="0 0 12 12" fill="none"><path d="M2.5 6.2L4.8 8.5L9.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg> Tersimpan
+                    {#if row.saveStatus === 'Tersimpan' || row.saveStatus === 'Tersimpan (Auto)'}
+                      <svg viewBox="0 0 12 12" fill="none"><path d="M2.5 6.2L4.8 8.5L9.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg> {row.saveStatus}
                     {:else if row.saveStatus}
                       {row.saveStatus}
                     {/if}
