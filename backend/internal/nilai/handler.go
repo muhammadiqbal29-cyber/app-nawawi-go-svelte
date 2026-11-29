@@ -27,8 +27,10 @@ func hasScoredTahfizV1Details(details []models.NilaiTahfizDetail) bool {
 }
 
 func hasScoredTahfizV2Data(details []models.NilaiTahfizDetailV2, sambung []models.NilaiTahfizSambungAyatV2) bool {
-	if len(sambung) > 0 {
-		return true
+	for _, sa := range sambung {
+		if sa.Nilai != nil || strings.TrimSpace(sa.Predikat) != "" {
+			return true
+		}
 	}
 	for _, d := range details {
 		if d.SkorKelancaran != nil || d.SkorTajwid != nil || d.SkorMakharijulHuruf != nil {
@@ -554,7 +556,7 @@ func GetKelasBySekolahForGuruHandler(w http.ResponseWriter, r *http.Request) {
 		if includeV2 {
 			accumulateDinilaiStats(
 				"JOIN nilai_tahfiz_v2 AS n ON n.siswa_id = rk.siswa_id AND n.sekolah_id = ? AND n.tahun_ajaran_id = ? AND n.semester_id = ? AND n.jenis_penilaian = ?",
-				"(EXISTS (SELECT 1 FROM nilai_tahfiz_detail_v2 d WHERE d.nilai_tahfiz_v2_id = n.id AND (d.skor_kelancaran IS NOT NULL OR d.skor_tajwid IS NOT NULL OR d.skor_makharijul_huruf IS NOT NULL)) OR EXISTS (SELECT 1 FROM nilai_tahfiz_sambung_ayat_v2 sa WHERE sa.nilai_tahfiz_v2_id = n.id))",
+				"(EXISTS (SELECT 1 FROM nilai_tahfiz_detail_v2 d WHERE d.nilai_tahfiz_v2_id = n.id AND (d.skor_kelancaran IS NOT NULL OR d.skor_tajwid IS NOT NULL OR d.skor_makharijul_huruf IS NOT NULL)) OR EXISTS (SELECT 1 FROM nilai_tahfiz_sambung_ayat_v2 sa WHERE sa.nilai_tahfiz_v2_id = n.id AND (sa.nilai IS NOT NULL OR TRIM(COALESCE(sa.predikat, '')) <> '')))",
 				sekolahID, taID, semID, jenisPenilaian, dinilaiMap,
 			)
 		}

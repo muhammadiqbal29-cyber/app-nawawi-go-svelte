@@ -2,6 +2,11 @@
   import { onMount, onDestroy } from 'svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { modalStore } from '$lib/modal.svelte.js';
+  import {
+    getPushState,
+    subscribeToPresensiPush,
+    unsubscribeFromPresensiPush
+  } from '$lib/pushNotifications.js';
   
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -23,10 +28,23 @@
   // Lokasi Presensi (Konfigurasi)
   let allowedLocations = $state([]);
 
+  // Pengingat Notifikasi Web Push (VAPID)
+  let pushState = $state(null);
+  let pushLoading = $state(true);
+  let pushActionLoading = $state(false);
+  let pushError = $state('');
+  let pushInfo = $state('');
+
+  function handlePushEvent() {
+    refreshPushState();
+  }
+
   onMount(async () => {
     startClock();
-    await fetchTodayStatus();
-    await fetchKonfigurasi();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('siakad-push-updated', handlePushEvent);
+    }
+    await Promise.all([fetchTodayStatus(), fetchKonfigurasi(), refreshPushState()]);
   });
 
   onDestroy(() => {
@@ -34,7 +52,41 @@
       clearInterval(clockInterval);
       clockInterval = null;
     }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('siakad-push-updated', handlePushEvent);
+    }
   });
+
+  async function refreshPushState() {
+    pushLoading = true;
+    try {
+      pushState = await getPushState(apiUrl);
+    } catch {
+      // Abaikan kegagalan sinkronisasi status push
+    } finally {
+      pushLoading = false;
+    }
+  }
+
+  async function togglePushReminder() {
+    pushError = '';
+    pushInfo = '';
+    pushActionLoading = true;
+    try {
+      if (pushState?.localSubscribed) {
+        await unsubscribeFromPresensiPush(apiUrl);
+        pushInfo = 'Pengingat notifikasi di perangkat ini dinonaktifkan.';
+      } else {
+        await subscribeToPresensiPush(apiUrl, pushState?.publicKey || '');
+        pushInfo = 'Pengingat notifikasi berhasil diaktifkan! HP akan berbunyi saat jam masuk/pulang.';
+      }
+      await refreshPushState();
+    } catch (e) {
+      pushError = e.message || 'Gagal mengatur notifikasi perangkat.';
+    } finally {
+      pushActionLoading = false;
+    }
+  }
 
   function updateClock() {
     const now = new Date();
@@ -168,6 +220,9 @@
       }
 
       await fetchTodayStatus();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('siakad-presensi-updated'));
+      }
 
     } catch (e) {
       if (e.code === 1) { // PERMISSION_DENIED
@@ -291,6 +346,58 @@
       {/if}
     </div>
   {/if}
+
+  <div class="reminder-card" data-testid="guru-push-reminder-card">
+    <div class="reminder-head">
+      <div class="reminder-title-group">
+        <span class="reminder-icon-badge" class:active={pushState?.localSubscribed}>
+          <Icon name={pushState?.localSubscribed ? 'bell' : 'smartphone'} size={18} />
+        </span>
+        <div>
+          <h4 class="reminder-title">Pengingat Notif HP</h4>
+          <p class="reminder-desc">
+            {#if pushState && !pushState.serverAktif}
+              Fitur pengingat otomatis sedang dinonaktifkan oleh admin.
+            {:else if pushState?.iosNeedsInstall}
+              Untuk iPhone/iPad: ketuk <strong>Bagikan</strong> lalu pilih <strong>Tambahkan ke Layar Utama</strong> agar notifikasi bisa masuk.
+            {:else if pushState?.localSubscribed}
+              Aktif untuk jadwal masuk ({pushState.jamMasuk}) &amp; pulang ({pushState.jamPulang}).
+            {:else if pushState?.permission === 'denied'}
+              Izin notifikasi diblokir browser. Izinkan notifikasi di pengaturan situs.
+            {:else}
+              Aktifkan notifikasi otomatis saat jam masuk ({pushState?.jamMasuk || '07:00'}) &amp; pulang ({pushState?.jamPulang || '16:00'}).
+            {/if}
+          </p>
+        </div>
+      </div>
+
+      {#if !pushLoading && pushState && pushState.serverAktif && !pushState.iosNeedsInstall && pushState.supported && pushState.permission !== 'denied'}
+        <button
+          type="button"
+          class={pushState.localSubscribed ? 'btn-push-off' : 'btn-push-on'}
+          onclick={togglePushReminder}
+          disabled={pushActionLoading}
+        >
+          {#if pushActionLoading}
+            Memproses...
+          {:else if pushState.localSubscribed}
+            Matikan Notif
+          {:else}
+            Aktifkan Notif
+          {/if}
+        </button>
+      {:else if !pushLoading && pushState && !pushState.supported && !pushState.iosNeedsInstall}
+        <span class="push-chip">Browser tidak mendukung</span>
+      {/if}
+    </div>
+
+    {#if pushError}
+      <p class="push-feedback error">{pushError}</p>
+    {/if}
+    {#if pushInfo}
+      <p class="push-feedback success">{pushInfo}</p>
+    {/if}
+  </div>
 </div>
 
 <style>
@@ -477,6 +584,99 @@
     font-size: 0.78rem;
     font-weight: 600;
     cursor: pointer;
+  }
+
+  .reminder-card {
+    margin-top: 1rem;
+    padding: 1rem 1.25rem;
+    background: var(--color-surface, #ffffff);
+    border: 1px solid var(--color-border, #e2e8f0);
+    border-radius: 1rem;
+  }
+  .reminder-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+  .reminder-title-group {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    flex: 1;
+    min-width: 220px;
+  }
+  .reminder-icon-badge {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: #eff6ff;
+    color: #0284c7;
+    flex-shrink: 0;
+  }
+  .reminder-icon-badge.active {
+    background: #dcfce7;
+    color: #15803d;
+  }
+  .reminder-title {
+    margin: 0;
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: var(--color-text-main, #1e293b);
+  }
+  .reminder-desc {
+    margin: 0.2rem 0 0;
+    font-size: 0.8rem;
+    color: var(--color-text-muted, #64748b);
+    line-height: 1.4;
+  }
+  .btn-push-on {
+    background: #0ea5e9;
+    color: white;
+    border: none;
+    padding: 0.5rem 0.9rem;
+    border-radius: 0.6rem;
+    font-size: 0.82rem;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-push-on:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+  .btn-push-off {
+    background: #f1f5f9;
+    color: #475569;
+    border: 1px solid #cbd5e1;
+    padding: 0.45rem 0.85rem;
+    border-radius: 0.6rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .push-chip {
+    font-size: 0.75rem;
+    color: #64748b;
+    background: #f1f5f9;
+    padding: 0.25rem 0.6rem;
+    border-radius: 9999px;
+  }
+  .push-feedback {
+    margin: 0.65rem 0 0;
+    font-size: 0.8rem;
+    font-weight: 500;
+  }
+  .push-feedback.error {
+    color: #b91c1c;
+  }
+  .push-feedback.success {
+    color: #15803d;
   }
 
   :global(.spin) {

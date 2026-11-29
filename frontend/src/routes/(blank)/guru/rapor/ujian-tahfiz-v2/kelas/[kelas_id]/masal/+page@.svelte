@@ -11,9 +11,11 @@
   import {
     extractSekolahKopConfig,
     fetchPeriodLabels,
+    filterScoredSambungAyat,
     formatJuzLabel,
     formatKelasLabel,
     formatNisNisn,
+    formatSambungAyatValue,
     formatSemesterLabel,
     formatTahunAjaranLabel
   } from '$lib/components/rapor/raporUtils.js';
@@ -262,14 +264,6 @@
     return '';
   }
 
-  function getPredikatSambungAyatLabel(pred) {
-    if (pred === 'A') return 'Mumtaz';
-    if (pred === 'B') return 'Jayyid Jiddan';
-    if (pred === 'C') return 'Jayyid';
-    if (pred === 'D') return 'Maqbul';
-    return '';
-  }
-
   let isDownloading = $state(false);
   let dlProgress = $state(0);
   let dlTotal = $state(0);
@@ -462,6 +456,7 @@
           : details.length > 0
             ? Math.round(totalPoin / 3 / details.length)
             : 0}
+      {@const saList = filterScoredSambungAyat(raporData.sambung_ayat || raporData.nilai?.sambung_ayat || [])}
 
       <!-- A4 Paper Container -->
       <div class="page" id="rapor-container-{raporData.siswa.id}">
@@ -538,8 +533,7 @@
 
           <!-- Wrapper Footer Rapor supaya tidak terpotong -->
           <div style="page-break-inside: avoid; break-inside: avoid;">
-            {#if (raporData.sambung_ayat || raporData.nilai?.sambung_ayat || []).length > 0}
-              {@const saList = (raporData.sambung_ayat || raporData.nilai?.sambung_ayat || [])}
+            {#if saList.length > 0}
               <div class="sambung-ayat-report-section">
                 <table class="sambung-ayat-table">
                   <thead>
@@ -549,19 +543,16 @@
                     <tr>
                       <th style="width: 45px; text-align: center;">No</th>
                       <th style="text-align: left;">Juz yang Diuji</th>
-                      <th style="width: 200px; text-align: center;">Predikat</th>
+                      <th style="width: 140px; text-align: center;">Nilai</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {#each saList as sa, sIndex (sIndex)}
+                    {#each saList as sa, sIndex (sa.juz)}
                       <tr>
                         <td style="text-align: center;">{sIndex + 1}</td>
                         <td style="text-align: left; font-weight: 600;">Juz {sa.juz}</td>
                         <td style="text-align: center;">
-                          <strong>{sa.predikat}</strong>
-                          {#if getPredikatSambungAyatLabel(sa.predikat)}
-                            <span style="font-size: 11px; color: #475569; margin-left: 4px;">({getPredikatSambungAyatLabel(sa.predikat)})</span>
-                          {/if}
+                          <strong>{formatSambungAyatValue(sa)}</strong>
                         </td>
                       </tr>
                     {/each}

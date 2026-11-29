@@ -241,7 +241,8 @@ type NilaiTahfizSambungAyatV2 struct {
 	ID              int       `gorm:"primaryKey;autoIncrement" json:"id"`
 	NilaiTahfizV2ID int       `gorm:"not null;index;uniqueIndex:idx_nilai_tahfiz_sambung_ayat_v2" json:"nilai_tahfiz_v2_id"`
 	Juz             int       `gorm:"type:int;not null;uniqueIndex:idx_nilai_tahfiz_sambung_ayat_v2" json:"juz"`
-	Predikat        string    `gorm:"type:varchar(10);not null;default:'A'" json:"predikat"`
+	Nilai           *int      `gorm:"type:int;default:null" json:"nilai"`
+	Predikat        string    `gorm:"type:varchar(10);not null;default:''" json:"predikat"`
 	Keterangan      string    `gorm:"type:varchar(100);default:''" json:"keterangan"`
 	CreatedAt       time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
 	UpdatedAt       time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"updated_at"`
@@ -537,6 +538,8 @@ type PresensiGuru struct {
 	DeviceInfo           *string   `gorm:"type:varchar(255)" json:"device_info"`
 	IPAddress            *string   `gorm:"type:varchar(50)" json:"ip_address"`
 	DistanceFromLocation *float64  `gorm:"type:decimal(10,2)" json:"distance_from_location"`
+	SumberMasuk          string    `gorm:"type:varchar(20);not null;default:'manual'" json:"sumber_masuk"`
+	SumberPulang         string    `gorm:"type:varchar(20);not null;default:'manual'" json:"sumber_pulang"`
 
 	CreatedAt            time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
 	UpdatedAt            time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"updated_at"`
@@ -554,6 +557,43 @@ func (p *PresensiGuru) AfterFind(tx *gorm.DB) (err error) {
 		p.Tanggal = p.Tanggal[:10]
 	}
 	return nil
+}
+
+// KonfigurasiPengingatPresensi menyimpan pengaturan notifikasi pengingat presensi (VAPID Web Push).
+type KonfigurasiPengingatPresensi struct {
+	ID                int       `gorm:"primaryKey;autoIncrement" json:"id"`
+	Aktif             bool      `gorm:"type:tinyint(1);not null;default:1" json:"aktif"`
+	IngatkanMasuk     bool      `gorm:"type:tinyint(1);not null;default:1" json:"ingatkan_masuk"`
+	OffsetMasukMenit  int       `gorm:"type:int;not null;default:0" json:"offset_masuk_menit"`
+	IngatkanPulang    bool      `gorm:"type:tinyint(1);not null;default:1" json:"ingatkan_pulang"`
+	OffsetPulangMenit int       `gorm:"type:int;not null;default:5" json:"offset_pulang_menit"`
+	VapidPublicKey    string    `gorm:"type:varchar(255);not null" json:"vapid_public_key"`
+	VapidPrivateKey   string    `gorm:"type:varchar(255);not null" json:"-"`
+	VapidSubject      string    `gorm:"type:varchar(150);not null;default:'mailto:admin@siakad-nawawi.local'" json:"vapid_subject"`
+	CreatedAt         time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
+	UpdatedAt         time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"updated_at"`
+}
+
+// PushSubscription menyimpan langganan Web Push browser/PWA per perangkat guru.
+type PushSubscription struct {
+	ID           int       `gorm:"primaryKey;autoIncrement" json:"id"`
+	GuruID       int       `gorm:"not null;index" json:"guru_id"`
+	EndpointHash string    `gorm:"type:varchar(64);not null;uniqueIndex" json:"-"`
+	Endpoint     string    `gorm:"type:text;not null" json:"endpoint"`
+	P256dh       string    `gorm:"type:varchar(255);not null" json:"-"`
+	Auth         string    `gorm:"type:varchar(255);not null" json:"-"`
+	UserAgent    string    `gorm:"type:varchar(255)" json:"user_agent"`
+	CreatedAt    time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
+	UpdatedAt    time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"updated_at"`
+}
+
+// PresensiReminderLog mencegah pengiriman ganda pengingat otomatis pada hari yang sama.
+type PresensiReminderLog struct {
+	ID      int       `gorm:"primaryKey;autoIncrement" json:"id"`
+	GuruID  int       `gorm:"not null;uniqueIndex:idx_presensi_reminder_unik" json:"guru_id"`
+	Tanggal string    `gorm:"type:varchar(10);not null;uniqueIndex:idx_presensi_reminder_unik" json:"tanggal"`
+	Tipe    string    `gorm:"type:varchar(20);not null;uniqueIndex:idx_presensi_reminder_unik" json:"tipe"`
+	SentAt  time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"sent_at"`
 }
 
 type SetoranTahfizHarian struct {

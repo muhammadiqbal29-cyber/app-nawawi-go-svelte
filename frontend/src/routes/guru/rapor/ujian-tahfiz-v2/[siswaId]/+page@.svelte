@@ -11,7 +11,9 @@
   import {
     extractSekolahKopConfig,
     fetchPeriodLabels,
+    filterScoredSambungAyat,
     formatJuzLabel,
+    formatSambungAyatValue,
     resolveSingleRaporFormData
   } from '$lib/components/rapor/raporUtils.js';
 
@@ -40,6 +42,7 @@
   let independentCatatan = $state('');
   let details = $state([]);
   let sambungAyat = $state([]);
+  let scoredSambungAyat = $derived(filterScoredSambungAyat(sambungAyat));
   let kriteriaPenilaian = $state([]);
   let loading = $state(true);
   let error = $state('');
@@ -252,14 +255,6 @@
     return '';
   }
 
-  function getPredikatSambungAyatLabel(pred) {
-    if (pred === 'A') return 'Mumtaz';
-    if (pred === 'B') return 'Jayyid Jiddan';
-    if (pred === 'C') return 'Jayyid';
-    if (pred === 'D') return 'Maqbul';
-    return '';
-  }
-
   function goBack() {
     goto(`/guru/rapor/ujian-tahfiz-v2`);
   }
@@ -406,7 +401,7 @@
 
       <!-- Wrapper Footer Rapor supaya tidak terpotong -->
       <div style="page-break-inside: avoid; break-inside: avoid;">
-        {#if sambungAyat && sambungAyat.length > 0}
+        {#if scoredSambungAyat.length > 0}
           <div class="sambung-ayat-report-section">
             <table class="sambung-ayat-table">
               <thead>
@@ -416,19 +411,16 @@
                 <tr>
                   <th style="width: 45px; text-align: center;">No</th>
                   <th style="text-align: left;">Juz yang Diuji</th>
-                  <th style="width: 200px; text-align: center;">Predikat</th>
+                  <th style="width: 140px; text-align: center;">Nilai</th>
                 </tr>
               </thead>
               <tbody>
-                {#each sambungAyat as sa, sIndex (sIndex)}
+                {#each scoredSambungAyat as sa, sIndex (sa.juz)}
                   <tr>
                     <td style="text-align: center;">{sIndex + 1}</td>
                     <td style="text-align: left; font-weight: 600;">Juz {sa.juz}</td>
                     <td style="text-align: center;">
-                      <strong>{sa.predikat}</strong>
-                      {#if getPredikatSambungAyatLabel(sa.predikat)}
-                        <span style="font-size: 11px; color: #475569; margin-left: 4px;">({getPredikatSambungAyatLabel(sa.predikat)})</span>
-                      {/if}
+                      <strong>{formatSambungAyatValue(sa)}</strong>
                     </td>
                   </tr>
                 {/each}

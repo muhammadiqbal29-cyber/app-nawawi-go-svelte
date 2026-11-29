@@ -105,3 +105,48 @@ self.addEventListener('message', (event) => {
 		self.skipWaiting();
 	}
 });
+
+self.addEventListener('push', (event) => {
+	let data;
+	try {
+		data = event.data ? event.data.json() : {};
+	} catch {
+		data = { body: event.data ? event.data.text() : 'Jangan lupa lakukan presensi hari ini.' };
+	}
+
+	const title = data.title || 'Pengingat Presensi SIAKAD';
+	const options = {
+		body: data.body || 'Ketuk untuk membuka halaman presensi guru.',
+		icon: '/icon-192.png',
+		badge: '/icon-192.png',
+		tag: data.tag || 'presensi-reminder',
+		renotify: true,
+		data: {
+			url: data.url || '/guru'
+		}
+	};
+
+	event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+	event.notification.close();
+	const targetUrl = (event.notification.data && event.notification.data.url) || '/guru';
+
+	event.waitUntil(
+		self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+			for (const client of clientList) {
+				if ('focus' in client) {
+					if ('navigate' in client && client.url && !client.url.endsWith(targetUrl)) {
+						return client.navigate(targetUrl).then((navClient) => (navClient || client).focus());
+					}
+					return client.focus();
+				}
+			}
+			if (self.clients.openWindow) {
+				return self.clients.openWindow(targetUrl);
+			}
+			return undefined;
+		})
+	);
+});

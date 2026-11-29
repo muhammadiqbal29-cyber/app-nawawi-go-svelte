@@ -1,5 +1,6 @@
 import { guruState } from './guruState.svelte.js';
 import { SvelteMap, SvelteSet, SvelteURLSearchParams } from 'svelte/reactivity';
+import { hasScoredSambungAyat } from './components/rapor/raporUtils.js';
 
 const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -140,7 +141,7 @@ function hasScoredTahfizV1Details(details) {
 }
 
 function hasScoredTahfizV2Data(details, sambungAyat) {
-  if (Array.isArray(sambungAyat) && sambungAyat.length > 0) return true;
+  if (hasScoredSambungAyat(sambungAyat)) return true;
   return (
     Array.isArray(details) &&
     details.some(
@@ -387,7 +388,7 @@ export async function startPrecache() {
                 const hasData =
                   Boolean(item.nilai?.juz_yang_diujikan) ||
                   (Array.isArray(item.details) && item.details.length > 0) ||
-                  (Array.isArray(item.sambung_ayat) && item.sambung_ayat.length > 0);
+                  hasScoredSambungAyat(item.sambung_ayat);
                 if (!sId || !hasData) continue;
 
                 const detailMap = new SvelteMap((item.details || []).map((d) => [d.nama_materi, d]));

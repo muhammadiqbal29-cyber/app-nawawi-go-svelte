@@ -356,3 +356,68 @@ export function extractSekolahKopConfig(sekolah, fallbackLines = []) {
     dividerSpacingBottom: kop.divider_spacing_bottom
   };
 }
+
+const LEGACY_SAMBUNG_PREDIKAT = {
+  A: 'Mumtaz',
+  B: 'Jayyid Jiddan',
+  C: 'Jayyid',
+  D: 'Maqbul'
+};
+
+/**
+ * Cek apakah satu item sambung ayat sudah bernilai (angka 1-100 atau predikat lama).
+ *
+ * @param {any} item
+ * @returns {boolean}
+ */
+export function isScoredSambungAyatItem(item) {
+  if (!item) return false;
+  if (item.nilai !== null && item.nilai !== undefined && item.nilai !== '') {
+    const num = Number(item.nilai);
+    return Number.isFinite(num) && num >= 1 && num <= 100;
+  }
+  return Boolean(String(item.predikat || '').trim());
+}
+
+/**
+ * Cek apakah daftar sambung ayat memiliki minimal satu juz yang sudah dinilai.
+ *
+ * @param {Array<any>} sambungList
+ * @returns {boolean}
+ */
+export function hasScoredSambungAyat(sambungList) {
+  return Array.isArray(sambungList) && sambungList.some(isScoredSambungAyatItem);
+}
+
+/**
+ * Saring hanya item sambung ayat yang sudah bernilai dan urutkan per nomor juz.
+ *
+ * @param {Array<any>} sambungList
+ * @returns {Array<any>}
+ */
+export function filterScoredSambungAyat(sambungList) {
+  if (!Array.isArray(sambungList)) return [];
+  return sambungList
+    .filter(isScoredSambungAyatItem)
+    .slice()
+    .sort((a, b) => Number(a.juz || 0) - Number(b.juz || 0));
+}
+
+/**
+ * Format tampilan nilai sambung ayat di rapor (angka 1-100 saja;
+ * mendukung fallback predikat A-D untuk data lama sebelum pembaruan).
+ *
+ * @param {any} item
+ * @returns {string}
+ */
+export function formatSambungAyatValue(item) {
+  if (!item) return '-';
+  if (item.nilai !== null && item.nilai !== undefined && item.nilai !== '') {
+    return String(item.nilai);
+  }
+  const pred = String(item.predikat || '').trim().toUpperCase();
+  if (pred && LEGACY_SAMBUNG_PREDIKAT[pred]) {
+    return `${pred} (${LEGACY_SAMBUNG_PREDIKAT[pred]})`;
+  }
+  return pred || '-';
+}

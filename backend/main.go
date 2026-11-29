@@ -144,6 +144,9 @@ func main() {
 	// Inisialisasi Scheduler Backup Otomatis
 	backup.InitScheduler()
 
+	// Inisialisasi Scheduler Pengingat Presensi Web Push
+	presensi.InitReminderScheduler()
+
 	// Inisialisasi Router
 	r := mux.NewRouter()
 
@@ -206,6 +209,9 @@ func main() {
 	// Rute Presensi - Konfigurasi (Hanya Admin)
 	adminRouter.HandleFunc("/presensi/konfigurasi", middleware.RequireRole("admin")(presensi.GetKonfigurasiHandler)).Methods("GET")
 	adminRouter.HandleFunc("/presensi/konfigurasi", middleware.RequireRole("admin")(presensi.UpdateKonfigurasiHandler)).Methods("PUT")
+	adminRouter.HandleFunc("/presensi/pengingat/konfigurasi", middleware.RequireRole("admin")(presensi.GetPengingatKonfigurasiAdminHandler)).Methods("GET")
+	adminRouter.HandleFunc("/presensi/pengingat/konfigurasi", middleware.RequireRole("admin")(presensi.UpdatePengingatKonfigurasiAdminHandler)).Methods("PUT")
+	adminRouter.HandleFunc("/presensi/pengingat/kirim-sekarang", middleware.RequireRole("admin")(presensi.KirimPengingatSekarangAdminHandler)).Methods("POST")
 	adminRouter.HandleFunc("/presensi/riwayat", middleware.RequireRole("admin")(presensi.GetRiwayatPresensiAdminHandler)).Methods("GET")
 	adminRouter.HandleFunc("/presensi/manual", middleware.RequireRole("admin")(presensi.ManualUpsertHandler)).Methods("POST")
 	adminRouter.HandleFunc("/presensi/generate-acak", middleware.RequireRole("admin")(presensi.GenerateAcakHandler)).Methods("POST")
@@ -420,10 +426,15 @@ func main() {
 	guruRouter.HandleFunc("/me/presensi/hari-ini", guru.GetPresensiTodayHandler).Methods("GET", "OPTIONS")
 	guruRouter.HandleFunc("/me/presensi/masuk", guru.PresensiMasukHandler).Methods("POST", "OPTIONS")
 	guruRouter.HandleFunc("/me/presensi/pulang", guru.PresensiPulangHandler).Methods("POST")
+	guruRouter.HandleFunc("/me/presensi/auto-pulang", guru.PresensiAutoPulangHandler).Methods("POST")
 	guruRouter.HandleFunc("/me/presensi/izin", presensi.BuatPengajuanIzinHandler).Methods("POST")
 	guruRouter.HandleFunc("/me/presensi/izin", presensi.GetRiwayatIzinGuruHandler).Methods("GET")
 	guruRouter.HandleFunc("/me/presensi/riwayat", guru.GetPresensiHistoryHandler).Methods("GET")
 	guruRouter.HandleFunc("/me/presensi/konfigurasi", presensi.GetKonfigurasiHandler).Methods("GET")
+	guruRouter.HandleFunc("/me/presensi/push/vapid-public-key", presensi.GetVapidPublicKeyHandler).Methods("GET")
+	guruRouter.HandleFunc("/me/presensi/push/status", presensi.GetGuruPushStatusHandler).Methods("GET")
+	guruRouter.HandleFunc("/me/presensi/push/subscribe", presensi.SubscribePushHandler).Methods("POST")
+	guruRouter.HandleFunc("/me/presensi/push/unsubscribe", presensi.UnsubscribePushHandler).Methods("POST")
 	// Pengelolaan presensi untuk guru yang ditunjuk admin per sekolah.
 	guruRouter.HandleFunc("/presensi/kelola/guru", middleware.RequirePresensiManager(presensi.GetGuruPresensiManagerHandler)).Methods("GET")
 	guruRouter.HandleFunc("/presensi/kelola/riwayat", middleware.RequirePresensiManager(presensi.GetRiwayatPresensiManagerHandler)).Methods("GET")

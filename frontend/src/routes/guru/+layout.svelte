@@ -9,6 +9,7 @@
   import JenjangModal from '$lib/components/guru/JenjangModal.svelte';
   import TahunModal from '$lib/components/guru/TahunModal.svelte';
   import HelpModal from '$lib/components/ui/HelpModal.svelte';
+  import Icon from '$lib/components/ui/Icon.svelte';
   import { guruState, clearGuruSessionStorage } from '$lib/guruState.svelte.js';
   import { parseFiturList } from '$lib/diniyahAnalitik.js';
   import { startPrecache } from '$lib/offlinePrecacher.svelte.js';
@@ -21,6 +22,82 @@
   let showHelpModal = $state(false);
   let currentPath = $derived($page.url.pathname);
 
+  function getWIBTimeInfo() {
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Jakarta',
+        weekday: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      }).formatToParts(new Date());
+      const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+      const hour = map.hour === '24' ? '00' : map.hour || '00';
+      const minute = map.minute || '00';
+      return {
+        isSunday: map.weekday === 'Sun',
+        hhmm: `${hour}:${minute}`
+      };
+    } catch {
+      return { isSunday: false, hhmm: '07:00' };
+    }
+  }
+
+  let todayPresensi = $state(undefined);
+  let scheduleInfo = $state({ jamMasuk: '07:00', jamPulang: '16:00', isLiburToday: false });
+  let nowWIBClock = $state(getWIBTimeInfo());
+  let dismissedReminderKey = $state('');
+
+  async function refreshPresensiBanner() {
+    if (auth.role !== 'guru' || typeof window === 'undefined') return;
+    const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
+    try {
+      const [resToday, resStatus] = await Promise.all([
+        fetch(`${apiUrl}/api/guru/me/presensi/hari-ini`, { credentials: 'include' }),
+        fetch(`${apiUrl}/api/guru/me/presensi/push/status`, { credentials: 'include' })
+      ]);
+      if (resToday.ok) {
+        todayPresensi = await resToday.json();
+      }
+      if (resStatus.ok) {
+        const statusData = await resStatus.json();
+        scheduleInfo = {
+          jamMasuk: statusData.jam_masuk || '07:00',
+          jamPulang: statusData.jam_pulang || '16:00',
+          isLiburToday: Boolean(statusData.is_libur_today)
+        };
+      }
+    } catch {
+      // Lewati pembaruan banner saat offline
+    }
+  }
+
+  let presensiReminder = $derived.by(() => {
+    if (auth.role !== 'guru') return null;
+    if (currentPath === '/guru' || currentPath === '/guru/') return null;
+    if (todayPresensi === undefined) return null;
+    if (nowWIBClock.isSunday || scheduleInfo.isLiburToday) return null;
+    if (['Izin', 'Sakit', 'Cuti', 'Libur'].includes(todayPresensi?.status)) return null;
+
+    if (!todayPresensi || !todayPresensi.waktu_masuk) {
+      return {
+        key: 'masuk',
+        title: 'Belum Absen Masuk',
+        message: `Anda belum mencatat presensi masuk hari ini (jadwal ${scheduleInfo.jamMasuk} WIB).`,
+        cta: 'Absen Sekarang'
+      };
+    }
+    if (todayPresensi.waktu_masuk && !todayPresensi.waktu_pulang && nowWIBClock.hhmm >= scheduleInfo.jamPulang) {
+      return {
+        key: 'pulang',
+        title: 'Waktunya Absen Pulang',
+        message: `Jam pulang (${scheduleInfo.jamPulang} WIB) sudah tiba. Jangan lupa absen pulang.`,
+        cta: 'Absen Pulang'
+      };
+    }
+    return null;
+  });
+
   onMount(() => {
     if (typeof window !== 'undefined') {
       if (window.innerWidth <= 768) {
@@ -29,6 +106,31 @@
         const saved = localStorage.getItem('guru_sidebar_open');
         sidebarOpen = saved !== null ? saved === 'true' : true;
       }
+
+      const handlePresensiUpdated = () => refreshPresensiBanner();
+      const handleVisibility = () => {
+        if (document.visibilityState === 'visible') {
+          nowWIBClock = getWIBTimeInfo();
+          refreshPresensiBanner();
+        }
+      };
+      const clockTick = setInterval(() => {
+        nowWIBClock = getWIBTimeInfo();
+      }, 60 * 1000);
+
+      window.addEventListener('siakad-presensi-updated', handlePresensiUpdated);
+      document.addEventListener('visibilitychange', handleVisibility);
+      return () => {
+        clearInterval(clockTick);
+        window.removeEventListener('siakad-presensi-updated', handlePresensiUpdated);
+        document.removeEventListener('visibilitychange', handleVisibility);
+      };
+    }
+  });
+
+  $effect(() => {
+    if (auth.role === 'guru') {
+      untrack(() => refreshPresensiBanner());
     }
   });
 
@@ -371,6 +473,30 @@
     />
 
     <main class="content-area">
+      {#if presensiReminder && dismissedReminderKey !== presensiReminder.key}
+        <div class="sticky-presensi-banner" role="status" data-testid="sticky-presensi-banner">
+          <div class="sticky-banner-content">
+            <span class="sticky-banner-icon">
+              <Icon name="clock" size={18} />
+            </span>
+            <div class="sticky-banner-text">
+              <strong>{presensiReminder.title}:</strong>
+              <span>{presensiReminder.message}</span>
+            </div>
+          </div>
+          <div class="sticky-banner-actions">
+            <a href="/guru" class="sticky-banner-cta">{presensiReminder.cta}</a>
+            <button
+              type="button"
+              class="sticky-banner-close"
+              aria-label="Tutup pengingat presensi"
+              onclick={() => (dismissedReminderKey = presensiReminder.key)}
+            >
+              <Icon name="x" size={16} />
+            </button>
+          </div>
+        </div>
+      {/if}
       {@render children()}
     </main>
   </div>
@@ -444,6 +570,77 @@
   .content-area {
     padding: 2rem;
     flex: 1;
+  }
+  .sticky-presensi-banner {
+    position: sticky;
+    top: 0.75rem;
+    z-index: 40;
+    margin-bottom: 1rem;
+    padding: 0.75rem 1rem;
+    border-radius: 0.85rem;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    color: #92400e;
+    box-shadow: 0 6px 16px -4px rgba(217, 119, 6, 0.16);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.85rem;
+    flex-wrap: wrap;
+  }
+  .sticky-banner-content {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex: 1;
+    min-width: 220px;
+  }
+  .sticky-banner-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: #fef3c7;
+    color: #d97706;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .sticky-banner-text {
+    font-size: 0.875rem;
+    line-height: 1.35;
+  }
+  .sticky-banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .sticky-banner-cta {
+    background: #d97706;
+    color: #ffffff;
+    text-decoration: none;
+    padding: 0.42rem 0.85rem;
+    border-radius: 0.5rem;
+    font-size: 0.8rem;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .sticky-banner-cta:hover {
+    background: #b45309;
+  }
+  .sticky-banner-close {
+    background: transparent;
+    border: none;
+    color: #b45309;
+    cursor: pointer;
+    padding: 0.3rem;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .sticky-banner-close:hover {
+    background: #fef3c7;
   }
   .mobile-overlay {
     display: none;

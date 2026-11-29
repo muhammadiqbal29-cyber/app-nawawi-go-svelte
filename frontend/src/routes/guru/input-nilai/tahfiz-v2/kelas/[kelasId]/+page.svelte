@@ -3,6 +3,7 @@
   import { page } from '$app/stores';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
+  import { hasScoredSambungAyat } from '$lib/components/rapor/raporUtils.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -55,7 +56,7 @@
           d.skor_tajwid != null ||
           d.skor_makharijul_huruf != null
       );
-    const hasSambung = Array.isArray(sambungAyat) && sambungAyat.length > 0;
+    const hasSambung = hasScoredSambungAyat(sambungAyat);
     return hasDetails || hasSambung;
   }
 

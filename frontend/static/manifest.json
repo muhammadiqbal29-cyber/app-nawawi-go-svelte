@@ -29,5 +29,14 @@
       "type": "image/png",
       "purpose": "maskable"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "Absen Masuk / Pulang",
+      "short_name": "Absen",
+      "description": "Buka halaman presensi kehadiran guru",
+      "url": "/guru",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    }
   ]
 }

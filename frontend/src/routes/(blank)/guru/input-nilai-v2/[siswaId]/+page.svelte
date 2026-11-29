@@ -44,6 +44,7 @@
   let warningTimer = null;
   let sambungAyatList = $state([]);
   let selectedJuzForSambung = $state('');
+  let sambungSaveTimer = null;
 
   let distinctJuzList = $derived(
     Array.from(new Set(rows.map((r) => r.juz).filter((j) => j > 0))).sort((a, b) => a - b)
@@ -104,6 +105,35 @@
     return Number(value);
   }
 
+  function clampSambungScore(value) {
+    if (value === '' || value === null || value === undefined) return '';
+    const num = Math.round(Number(value));
+    if (Number.isNaN(num) || num < 1) return '';
+    return Math.min(100, num);
+  }
+
+  function normalizeSambungAyatItems(list) {
+    if (!Array.isArray(list)) return [];
+    return list
+      .map((item) => {
+        const numericScore =
+          item?.nilai !== null && item?.nilai !== undefined && item?.nilai !== ''
+            ? clampSambungScore(item.nilai)
+            : '';
+        const predikat = item?.predikat ? String(item.predikat).trim().toUpperCase() : '';
+        return {
+          juz: Number(item?.juz),
+          nilai: numericScore,
+          predikat: numericScore !== '' ? '' : predikat,
+          keterangan: item?.keterangan || '',
+          saveStatus:
+            numericScore !== '' || predikat ? item?.saveStatus || 'Tersimpan' : item?.saveStatus || ''
+        };
+      })
+      .filter((item) => item.juz >= 1 && item.juz <= 30)
+      .sort((a, b) => a.juz - b.juz);
+  }
+
   function scoreNumber(value) {
     if (value === '' || value === null || value === undefined) return null;
     const numberValue = Number(value);
@@ -137,7 +167,7 @@
             ).sort((a, b) => a - b);
             lastSavedSummary = data.lastSavedSummary || null;
             if (Array.isArray(data.sambungAyatList)) {
-              sambungAyatList = data.sambungAyatList;
+              sambungAyatList = normalizeSambungAyatItems(data.sambungAyatList);
             }
             if (isKelulusan) {
               rows = allRows;
@@ -260,9 +290,9 @@
       });
       lastSavedSummary = body.nilai || null;
       if (Array.isArray(body.sambung_ayat)) {
-        sambungAyatList = body.sambung_ayat;
+        sambungAyatList = normalizeSambungAyatItems(body.sambung_ayat);
       } else if (Array.isArray(body.nilai?.sambung_ayat)) {
-        sambungAyatList = body.nilai.sambung_ayat;
+        sambungAyatList = normalizeSambungAyatItems(body.nilai.sambung_ayat);
       }
 
       const pendingSambungItem = syncManager.queue.find(
@@ -272,7 +302,7 @@
           (item.payload?.jenis_penilaian || 'semester') === jenisPenilaian
       );
       if (pendingSambungItem?.payload?.items) {
-        sambungAyatList = pendingSambungItem.payload.items;
+        sambungAyatList = normalizeSambungAyatItems(pendingSambungItem.payload.items);
       }
 
       if (isKelulusan) {
@@ -417,48 +447,112 @@
   function addSambungAyat(juzNum) {
     if (!juzNum || juzNum < 1 || juzNum > 30) return;
     if (sambungAyatList.some((s) => s.juz === juzNum)) return;
-    sambungAyatList = [...sambungAyatList, { juz: juzNum, predikat: 'A', keterangan: '' }].sort(
-      (a, b) => a.juz - b.juz
-    );
+    sambungAyatList = [
+      ...sambungAyatList,
+      { juz: juzNum, nilai: '', predikat: '', keterangan: '', saveStatus: 'Isi nilai 1-100' }
+    ].sort((a, b) => a.juz - b.juz);
     selectedJuzForSambung = '';
-    saveSambungAyatQuietly();
   }
 
-  function setSambungAyatPredikat(juzNum, pred) {
+  function scheduleSambungAutosave() {
+    if (sambungSaveTimer) clearTimeout(sambungSaveTimer);
+    sambungSaveTimer = setTimeout(() => {
+      sambungSaveTimer = null;
+      saveSambungAyatQuietly();
+    }, 600);
+  }
+
+  function flushSambungAutosave() {
+    if (sambungSaveTimer) {
+      clearTimeout(sambungSaveTimer);
+      sambungSaveTimer = null;
+      saveSambungAyatQuietly();
+    }
+  }
+
+  function handleSambungScoreInput(event, juzNum) {
+    let raw = String(event.target.value ?? '');
+    if (raw.length > 1 && raw.startsWith('0')) {
+      raw = Number(raw).toString();
+    }
+    const parsed = clampSambungScore(raw);
+    if (raw !== '' && parsed === '') {
+      event.target.value = '';
+    } else if (parsed !== '' && String(parsed) !== raw) {
+      event.target.value = String(parsed);
+    }
+
     sambungAyatList = sambungAyatList.map((item) =>
-      item.juz === juzNum ? { ...item, predikat: pred } : item
+      item.juz === juzNum
+        ? {
+            ...item,
+            nilai: parsed,
+            predikat: parsed !== '' ? '' : item.predikat,
+            saveStatus: parsed !== '' ? 'Menunggu...' : 'Isi nilai 1-100'
+          }
+        : item
     );
-    saveSambungAyatQuietly();
+    scheduleSambungAutosave();
   }
 
   async function removeSambungAyat(juzNum) {
     const confirmed = await modalStore.show({
       title: `Hapus Juz ${juzNum} dari Sambung Ayat?`,
-      message: `Catatan predikat sambung ayat untuk Juz ${juzNum} akan dihapus.`,
+      message: `Nilai sambung ayat untuk Juz ${juzNum} akan dihapus.`,
       confirmText: 'Ya, Hapus',
       variant: 'danger'
     });
     if (!confirmed) return;
+    if (sambungSaveTimer) {
+      clearTimeout(sambungSaveTimer);
+      sambungSaveTimer = null;
+    }
     sambungAyatList = sambungAyatList.filter((item) => item.juz !== juzNum);
     saveSambungAyatQuietly();
   }
 
   async function saveSambungAyatQuietly() {
     try {
+      const itemsToPersist = sambungAyatList
+        .map((item) => {
+          const numericVal = scoreNumber(item.nilai);
+          if (numericVal !== null && numericVal >= 1 && numericVal <= 100) {
+            return {
+              juz: item.juz,
+              nilai: numericVal,
+              predikat: '',
+              keterangan: item.keterangan || ''
+            };
+          }
+          if (item.predikat) {
+            return {
+              juz: item.juz,
+              nilai: null,
+              predikat: item.predikat,
+              keterangan: item.keterangan || ''
+            };
+          }
+          return null;
+        })
+        .filter(Boolean);
+
       const payload = {
         siswa_id: Number(siswaId),
         mata_pelajaran: mataPelajaran,
         jenis_penilaian: jenisPenilaian,
         tahun_ajaran_id: tahunAjaranId ? Number(tahunAjaranId) : undefined,
         semester_id: semesterId ? Number(semesterId) : undefined,
-        items: sambungAyatList.map((item) => ({
-          juz: item.juz,
-          predikat: item.predikat,
-          keterangan: item.keterangan || ''
-        }))
+        items: itemsToPersist
       };
       syncManager.enqueue(`${apiUrl}/api/guru/siswa/${siswaId}/nilai-tahfiz-v2/sambung-ayat`, payload, {
         method: 'POST'
+      });
+      sambungAyatList = sambungAyatList.map((item) => {
+        const numericVal = scoreNumber(item.nilai);
+        if ((numericVal !== null && numericVal >= 1 && numericVal <= 100) || item.predikat) {
+          return { ...item, saveStatus: 'Tersimpan (Auto)' };
+        }
+        return item;
       });
     } catch (err) {
       console.error('Gagal menyimpan nilai sambung ayat:', err);
@@ -697,7 +791,7 @@
                 </span>
               </div>
               <div class="sambung-subtitle">
-                Pilih juz hafalan sebelumnya yang diuji, lalu pilih predikat A / B / C / D. Nilai tersimpan otomatis.
+                Pilih juz hafalan sebelumnya yang diuji, lalu masukkan nilai angka 1–100. Nilai tersimpan otomatis.
               </div>
             </div>
           </div>
@@ -733,46 +827,26 @@
                 <div class="sambung-item-juz">
                   <span class="juz-tag">Juz {item.juz}</span>
                 </div>
-                <div class="sambung-predikat-group">
-                  <span class="predikat-label">Predikat:</span>
-                  <div class="predikat-buttons">
-                    <button
-                      type="button"
-                      class="btn-predikat"
-                      class:active-a={item.predikat === 'A'}
-                      onclick={() => setSambungAyatPredikat(item.juz, 'A')}
-                      title="A - Mumtaz (Istimewa)"
-                    >
-                      A <span>(Mumtaz)</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn-predikat"
-                      class:active-b={item.predikat === 'B'}
-                      onclick={() => setSambungAyatPredikat(item.juz, 'B')}
-                      title="B - Jayyid Jiddan (Sangat Baik)"
-                    >
-                      B <span>(Jayyid Jiddan)</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn-predikat"
-                      class:active-c={item.predikat === 'C'}
-                      onclick={() => setSambungAyatPredikat(item.juz, 'C')}
-                      title="C - Jayyid (Baik)"
-                    >
-                      C <span>(Jayyid)</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn-predikat"
-                      class:active-d={item.predikat === 'D'}
-                      onclick={() => setSambungAyatPredikat(item.juz, 'D')}
-                      title="D - Maqbul (Cukup)"
-                    >
-                      D <span>(Maqbul)</span>
-                    </button>
-                  </div>
+                <div class="sambung-score-group">
+                  <label class="predikat-label" for="sambung-nilai-{item.juz}">Nilai (1-100):</label>
+                  <input
+                    id="sambung-nilai-{item.juz}"
+                    type="number"
+                    min="1"
+                    max="100"
+                    step="1"
+                    class="sambung-score-input"
+                    placeholder="1-100"
+                    value={item.nilai}
+                    oninput={(e) => handleSambungScoreInput(e, item.juz)}
+                    onblur={flushSambungAutosave}
+                  />
+                  {#if item.nilai === '' && item.predikat}
+                    <span class="sambung-legacy-badge">Data lama: {item.predikat}</span>
+                  {/if}
+                  {#if item.saveStatus}
+                    <span class="sambung-save-status">{item.saveStatus}</span>
+                  {/if}
                 </div>
                 <button
                   type="button"
@@ -1595,7 +1669,7 @@
     padding: 0.3rem 0.7rem;
     border-radius: 6px;
   }
-  .sambung-predikat-group {
+  .sambung-score-group {
     display: flex;
     align-items: center;
     gap: 0.6rem;
@@ -1606,50 +1680,33 @@
     font-weight: 600;
     color: #475569;
   }
-  .predikat-buttons {
-    display: flex;
-    gap: 0.35rem;
-    flex-wrap: wrap;
-  }
-  .btn-predikat {
-    padding: 0.35rem 0.65rem;
+  .sambung-score-input {
+    width: 96px;
+    padding: 0.38rem 0.6rem;
     border-radius: 6px;
     border: 1px solid #cbd5e1;
     background: #ffffff;
-    font-size: 0.82rem;
+    font-size: 0.95rem;
     font-weight: 700;
-    color: #475569;
-    cursor: pointer;
-    transition: all 0.15s ease;
+    color: #0f172a;
+    text-align: center;
+    outline: none;
   }
-  .btn-predikat span {
-    font-weight: 400;
+  .sambung-score-input:focus {
+    border-color: #2563eb;
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15);
+  }
+  .sambung-legacy-badge {
     font-size: 0.75rem;
-    opacity: 0.85;
+    font-weight: 600;
+    color: #92400e;
+    background: #fef3c7;
+    padding: 0.2rem 0.5rem;
+    border-radius: 4px;
   }
-  .btn-predikat:hover {
-    border-color: #94a3b8;
-    background: #f1f5f9;
-  }
-  .btn-predikat.active-a {
-    background: #16a34a;
-    border-color: #15803d;
-    color: #ffffff;
-  }
-  .btn-predikat.active-b {
-    background: #2563eb;
-    border-color: #1d4ed8;
-    color: #ffffff;
-  }
-  .btn-predikat.active-c {
-    background: #d97706;
-    border-color: #b45309;
-    color: #ffffff;
-  }
-  .btn-predikat.active-d {
-    background: #dc2626;
-    border-color: #b91c1c;
-    color: #ffffff;
+  .sambung-save-status {
+    font-size: 0.78rem;
+    color: #64748b;
   }
   .btn-remove-sambung {
     background: #fee2e2;

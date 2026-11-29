@@ -118,6 +118,7 @@ func GetNilaiTahfizV2BySiswaHandler(w http.ResponseWriter, r *http.Request) {
 
 type SambungAyatItemPayload struct {
 	Juz        int    `json:"juz"`
+	Nilai      *int   `json:"nilai"`
 	Predikat   string `json:"predikat"`
 	Keterangan string `json:"keterangan"`
 }
@@ -164,7 +165,48 @@ func SaveSambungAyatTahfizV2Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	savedItems := make([]models.NilaiTahfizSambungAyatV2, 0)
+	// Validasi & deduplikasi per juz (entri terakhir per juz yang dipakai)
+	normalizedOrder := make([]int, 0, len(payload.Items))
+	normalizedByJuz := make(map[int]models.NilaiTahfizSambungAyatV2, len(payload.Items))
+	for _, item := range payload.Items {
+		if item.Juz < 1 || item.Juz > 30 {
+			continue
+		}
+		if item.Nilai != nil {
+			if *item.Nilai < 1 || *item.Nilai > 100 {
+				response.Error(w, http.StatusBadRequest, "Nilai sambung ayat harus berada pada rentang 1 sampai 100", nil)
+				return
+			}
+			val := *item.Nilai
+			if _, exists := normalizedByJuz[item.Juz]; !exists {
+				normalizedOrder = append(normalizedOrder, item.Juz)
+			}
+			normalizedByJuz[item.Juz] = models.NilaiTahfizSambungAyatV2{
+				Juz:        item.Juz,
+				Nilai:      &val,
+				Predikat:   "",
+				Keterangan: item.Keterangan,
+			}
+			continue
+		}
+
+		// Kompatibilitas baris lama berpredikat A/B/C/D bila belum diisi angka 1-100
+		pred := strings.ToUpper(strings.TrimSpace(item.Predikat))
+		if pred != "A" && pred != "B" && pred != "C" && pred != "D" {
+			continue
+		}
+		if _, exists := normalizedByJuz[item.Juz]; !exists {
+			normalizedOrder = append(normalizedOrder, item.Juz)
+		}
+		normalizedByJuz[item.Juz] = models.NilaiTahfizSambungAyatV2{
+			Juz:        item.Juz,
+			Nilai:      nil,
+			Predikat:   pred,
+			Keterangan: item.Keterangan,
+		}
+	}
+
+	savedItems := make([]models.NilaiTahfizSambungAyatV2, 0, len(normalizedOrder))
 	err = database.DB.Transaction(func(tx *gorm.DB) error {
 		header, err := getOrCreateNilaiTahfizV2Header(tx, scope, true)
 		if err != nil {
@@ -175,20 +217,9 @@ func SaveSambungAyatTahfizV2Handler(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 
-		for _, item := range payload.Items {
-			if item.Juz < 1 || item.Juz > 30 {
-				continue
-			}
-			pred := strings.ToUpper(strings.TrimSpace(item.Predikat))
-			if pred != "A" && pred != "B" && pred != "C" && pred != "D" {
-				pred = "A"
-			}
-			newItem := models.NilaiTahfizSambungAyatV2{
-				NilaiTahfizV2ID: header.ID,
-				Juz:             item.Juz,
-				Predikat:        pred,
-				Keterangan:      item.Keterangan,
-			}
+		for _, juz := range normalizedOrder {
+			newItem := normalizedByJuz[juz]
+			newItem.NilaiTahfizV2ID = header.ID
 			if err := tx.Create(&newItem).Error; err != nil {
 				return err
 			}

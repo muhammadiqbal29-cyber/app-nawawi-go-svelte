@@ -19,10 +19,33 @@
   let pdfRows = $state([]);
   let downloadingTemplate = $state(false);
 
-  let currentTab = $state('lokasi'); // 'lokasi' | 'riwayat'
+  let currentTab = $state('lokasi'); // 'lokasi' | 'riwayat' | 'pengingat'
   let riwayatList = $state([]);
   let loadingRiwayat = $state(false);
   let errorRiwayat = $state('');
+
+  // State Pengingat Notif (Web Push VAPID)
+  let loadingPengingat = $state(false);
+  let savingPengingat = $state(false);
+  let sendingPengingatType = $state('');
+  let pengingatError = $state('');
+  let pengingatRingkasan = $state({
+    total_guru_aktif: 0,
+    guru_terdaftar_notif: 0,
+    total_perangkat: 0,
+    terkirim_masuk_hari_ini: 0,
+    terkirim_pulang_hari_ini: 0
+  });
+  let pengingatJamKerja = $state({ jam_masuk: '07:00', jam_pulang: '16:00' });
+  let pengingatDaftarGuru = $state([]);
+  let pengingatForm = $state({
+    aktif: true,
+    ingatkan_masuk: true,
+    offset_masuk_menit: 0,
+    ingatkan_pulang: true,
+    offset_pulang_menit: 5,
+    vapid_public_key: ''
+  });
 
   // Import State
   let fileInputPresensi = $state(null);
@@ -101,6 +124,114 @@
       }
     } else if (tab === 'riwayat') {
       loadRiwayat();
+    } else if (tab === 'pengingat') {
+      loadPengingatKonfigurasi();
+    }
+  }
+
+  function formatJadwalMenit(hhmm, offsetMin) {
+    const parts = (hhmm || '07:00').split(':').map((v) => parseInt(v, 10));
+    if (parts.length !== 2 || Number.isNaN(parts[0]) || Number.isNaN(parts[1])) {
+      return `${hhmm || '--:--'} WIB`;
+    }
+    const total = parts[0] * 60 + parts[1] + (parseInt(offsetMin, 10) || 0);
+    const wrapped = ((total % 1440) + 1440) % 1440;
+    const h = String(Math.floor(wrapped / 60)).padStart(2, '0');
+    const m = String(wrapped % 60).padStart(2, '0');
+    return `${h}:${m} WIB`;
+  }
+
+  async function loadPengingatKonfigurasi() {
+    loadingPengingat = true;
+    pengingatError = '';
+    try {
+      const res = await fetchWithTimeout(`${apiUrl}/api/presensi/pengingat/konfigurasi`, {
+        credentials: 'include'
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.message || 'Gagal memuat pengaturan pengingat.');
+      }
+      const data = await res.json();
+      if (data.konfigurasi) {
+        pengingatForm = {
+          aktif: Boolean(data.konfigurasi.aktif),
+          ingatkan_masuk: Boolean(data.konfigurasi.ingatkan_masuk),
+          offset_masuk_menit: Number(data.konfigurasi.offset_masuk_menit ?? 0),
+          ingatkan_pulang: Boolean(data.konfigurasi.ingatkan_pulang),
+          offset_pulang_menit: Number(data.konfigurasi.offset_pulang_menit ?? 5),
+          vapid_public_key: data.konfigurasi.vapid_public_key || ''
+        };
+      }
+      if (data.jam_kerja) {
+        pengingatJamKerja = {
+          jam_masuk: data.jam_kerja.jam_masuk || '07:00',
+          jam_pulang: data.jam_kerja.jam_pulang || '16:00'
+        };
+      }
+      if (data.ringkasan) {
+        pengingatRingkasan = data.ringkasan;
+      }
+      pengingatDaftarGuru = Array.isArray(data.daftar_guru) ? data.daftar_guru : [];
+    } catch (err) {
+      pengingatError = err.message || 'Gagal terhubung ke server.';
+    } finally {
+      loadingPengingat = false;
+    }
+  }
+
+  async function savePengingatKonfigurasi() {
+    savingPengingat = true;
+    pengingatError = '';
+    try {
+      const res = await fetchWithTimeout(`${apiUrl}/api/presensi/pengingat/konfigurasi`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          aktif: pengingatForm.aktif,
+          ingatkan_masuk: pengingatForm.ingatkan_masuk,
+          offset_masuk_menit: parseInt(pengingatForm.offset_masuk_menit, 10) || 0,
+          ingatkan_pulang: pengingatForm.ingatkan_pulang,
+          offset_pulang_menit: parseInt(pengingatForm.offset_pulang_menit, 10) || 0
+        })
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(body.message || 'Gagal menyimpan konfigurasi pengingat.');
+      }
+      toastStore.show(body.message || 'Konfigurasi pengingat disimpan.', 'success');
+      await loadPengingatKonfigurasi();
+    } catch (err) {
+      pengingatError = err.message || 'Gagal menyimpan konfigurasi pengingat.';
+      toastStore.show(pengingatError, 'error');
+    } finally {
+      savingPengingat = false;
+    }
+  }
+
+  async function triggerPengingatManual(tipe, guruId = null) {
+    sendingPengingatType = guruId ? `${tipe}-${guruId}` : tipe;
+    pengingatError = '';
+    try {
+      const payload = guruId ? { tipe, guru_id: guruId } : { tipe };
+      const res = await fetchWithTimeout(`${apiUrl}/api/presensi/pengingat/kirim-sekarang`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload)
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(body.message || 'Gagal mengirim notifikasi pengingat.');
+      }
+      toastStore.show(body.message || 'Pengingat berhasil diproses.', body.terkirim > 0 ? 'success' : 'info');
+      await loadPengingatKonfigurasi();
+    } catch (err) {
+      pengingatError = err.message || 'Gagal memproses pengiriman pengingat.';
+      toastStore.show(pengingatError, 'error');
+    } finally {
+      sendingPengingatType = '';
     }
   }
 
@@ -647,7 +778,7 @@
     <div class="page-header" style="margin-bottom: 0.5rem;">
       <div>
         <h2>Presensi</h2>
-        <p class="page-subtitle">Kelola lokasi dan riwayat kehadiran guru.</p>
+        <p class="page-subtitle">Kelola lokasi, riwayat kehadiran, dan pengingat notifikasi guru.</p>
       </div>
     </div>
 
@@ -671,6 +802,16 @@
         onclick={() => changeTab('riwayat')}
       >
         Lihat Riwayat
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={currentTab === 'pengingat'}
+        class="tab-btn"
+        class:active={currentTab === 'pengingat'}
+        onclick={() => changeTab('pengingat')}
+      >
+        Pengingat Notif
       </button>
     </div>
 
@@ -886,6 +1027,225 @@
           >
             Selanjutnya →
           </button>
+        </div>
+      </div>
+    {:else if currentTab === 'pengingat'}
+      <div class="page-header" style="margin-bottom: 1rem;">
+        <div>
+          <h3 style="margin: 0; font-size: 1.1rem;">Pengingat Notifikasi Presensi (Web Push VAPID)</h3>
+          <p class="page-subtitle">
+            Atur pengingat otomatis ke HP/browser guru agar tidak lupa absen masuk dan pulang (Minggu &amp; Hari Libur dilewati otomatis).
+          </p>
+        </div>
+        <div class="toolbar-group">
+          <button
+            type="button"
+            class="btn-primary btn-amber"
+            disabled={sendingPengingatType !== '' || loadingPengingat}
+            onclick={() => triggerPengingatManual('masuk')}
+          >
+            <Icon name="bell" size={16} />
+            {sendingPengingatType === 'masuk' ? 'Mengirim...' : 'Ingatkan Belum Masuk'}
+          </button>
+          <button
+            type="button"
+            class="btn-primary btn-purple"
+            disabled={sendingPengingatType !== '' || loadingPengingat}
+            onclick={() => triggerPengingatManual('pulang')}
+          >
+            <Icon name="clock" size={16} />
+            {sendingPengingatType === 'pulang' ? 'Mengirim...' : 'Ingatkan Belum Pulang'}
+          </button>
+          <button
+            type="button"
+            class="btn-secondary"
+            disabled={sendingPengingatType !== '' || loadingPengingat}
+            onclick={() => triggerPengingatManual('test')}
+          >
+            <Icon name="send" size={16} />
+            {sendingPengingatType === 'test' ? 'Mengirim...' : 'Kirim Notif Uji Coba'}
+          </button>
+        </div>
+      </div>
+
+      {#if pengingatError}
+        <div class="alert-error">{pengingatError}</div>
+      {/if}
+
+      <div class="reminder-kpi-grid">
+        <div class="card reminder-kpi-card">
+          <span class="kpi-label">Status Otomatis</span>
+          <strong class="kpi-value" class:kpi-active={pengingatForm.aktif}>
+            {pengingatForm.aktif ? 'Aktif (WIB)' : 'Nonaktif'}
+          </strong>
+          <span class="kpi-sub">Jam kerja: {pengingatJamKerja.jam_masuk} – {pengingatJamKerja.jam_pulang} WIB</span>
+        </div>
+        <div class="card reminder-kpi-card">
+          <span class="kpi-label">Guru Terdaftar Notif HP</span>
+          <strong class="kpi-value">
+            {pengingatRingkasan.guru_terdaftar_notif} / {pengingatRingkasan.total_guru_aktif}
+          </strong>
+          <span class="kpi-sub">{pengingatRingkasan.total_perangkat} perangkat aktif</span>
+        </div>
+        <div class="card reminder-kpi-card">
+          <span class="kpi-label">Terkirim Otomatis Hari Ini</span>
+          <strong class="kpi-value">
+            {pengingatRingkasan.terkirim_masuk_hari_ini + pengingatRingkasan.terkirim_pulang_hari_ini}
+          </strong>
+          <span class="kpi-sub">
+            Masuk: {pengingatRingkasan.terkirim_masuk_hari_ini} · Pulang: {pengingatRingkasan.terkirim_pulang_hari_ini}
+          </span>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 1.5rem;">
+        {#if loadingPengingat}
+          <p class="text-muted text-center" style="padding: 1.5rem 0;">Memuat konfigurasi pengingat...</p>
+        {:else}
+          <div class="reminder-switch-row">
+            <div>
+              <strong style="font-size: 0.95rem; color: var(--color-text-main);">
+                Aktifkan Pengingat Otomatis
+              </strong>
+              <p class="page-subtitle" style="margin-top: 0.2rem;">
+                Jika aktif, server mengirim push notification otomatis ke guru yang belum absen.
+              </p>
+            </div>
+            <label class="toggle-pill">
+              <input type="checkbox" bind:checked={pengingatForm.aktif} />
+              <span>{pengingatForm.aktif ? 'Aktif' : 'Nonaktif'}</span>
+            </label>
+          </div>
+
+          <div class="form-grid" style="margin-top: 1.25rem;">
+            <div class="reminder-rule-box">
+              <label class="rule-check">
+                <input type="checkbox" bind:checked={pengingatForm.ingatkan_masuk} />
+                <span>Pengingat Absen Masuk</span>
+              </label>
+              <div class="form-group" style="margin-top: 0.75rem;">
+                <label for="offset-masuk">Selisih dari Jam Masuk (menit)</label>
+                <input
+                  id="offset-masuk"
+                  type="number"
+                  min="-60"
+                  max="120"
+                  class="form-input"
+                  bind:value={pengingatForm.offset_masuk_menit}
+                />
+                <small class="text-muted">
+                  Contoh: 0 = tepat {pengingatJamKerja.jam_masuk}, -5 = 5 menit sebelum, 10 = 10 menit setelah.
+                  <br />
+                  Estimasi kirim: <strong>{formatJadwalMenit(pengingatJamKerja.jam_masuk, pengingatForm.offset_masuk_menit)}</strong>
+                </small>
+              </div>
+            </div>
+
+            <div class="reminder-rule-box">
+              <label class="rule-check">
+                <input type="checkbox" bind:checked={pengingatForm.ingatkan_pulang} />
+                <span>Pengingat Absen Pulang</span>
+              </label>
+              <div class="form-group" style="margin-top: 0.75rem;">
+                <label for="offset-pulang">Selisih dari Jam Pulang (menit)</label>
+                <input
+                  id="offset-pulang"
+                  type="number"
+                  min="-60"
+                  max="180"
+                  class="form-input"
+                  bind:value={pengingatForm.offset_pulang_menit}
+                />
+                <small class="text-muted">
+                  Hanya dikirim ke guru yang sudah absen masuk hari ini namun belum absen pulang.
+                  <br />
+                  Estimasi kirim: <strong>{formatJadwalMenit(pengingatJamKerja.jam_pulang, pengingatForm.offset_pulang_menit)}</strong>
+                </small>
+              </div>
+            </div>
+          </div>
+
+          <div class="reminder-footer-bar">
+            <span class="text-sm text-muted">
+              VAPID Public Key:
+              <code>{pengingatForm.vapid_public_key ? `${pengingatForm.vapid_public_key.slice(0, 18)}...` : 'Belum tersedia'}</code>
+            </span>
+            <button
+              type="button"
+              class="btn-primary"
+              onclick={savePengingatKonfigurasi}
+              disabled={savingPengingat}
+            >
+              <Icon name="save" size={16} />
+              {savingPengingat ? 'Menyimpan...' : 'Simpan Pengaturan Pengingat'}
+            </button>
+          </div>
+        {/if}
+      </div>
+
+      <div class="card">
+        <div class="page-header" style="margin-bottom: 1rem;">
+          <div>
+            <h3 style="margin: 0; font-size: 1rem;">Status Perangkat Notifikasi Guru</h3>
+            <p class="page-subtitle">Guru mengaktifkan pengingat melalui tombol "Aktifkan Notif" di Beranda Guru.</p>
+          </div>
+          <button type="button" class="btn-secondary" onclick={loadPengingatKonfigurasi} disabled={loadingPengingat}>
+            <Icon name="refreshCw" size={15} /> Refresh
+          </button>
+        </div>
+
+        <div class="table-wrapper">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Nama Guru</th>
+                <th>Status Perangkat</th>
+                <th>Terakhir Diperbarui</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#if pengingatDaftarGuru.length === 0}
+                <tr>
+                  <td colspan="5" class="text-center text-muted" style="padding: 1.5rem;">
+                    Belum ada data guru aktif.
+                  </td>
+                </tr>
+              {:else}
+                {#each pengingatDaftarGuru as g, idx (g.guru_id)}
+                  <tr>
+                    <td>{idx + 1}</td>
+                    <td class="font-medium">{g.nama_lengkap}</td>
+                    <td>
+                      {#if g.jumlah_perangkat > 0}
+                        <span class="status-badge hadir">{g.jumlah_perangkat} perangkat aktif</span>
+                      {:else}
+                        <span class="status-badge muted-badge">Belum diaktifkan</span>
+                      {/if}
+                    </td>
+                    <td class="text-sm text-muted">
+                      {g.terakhir_aktif ? new Date(g.terakhir_aktif).toLocaleString('id-ID') : '-'}
+                    </td>
+                    <td>
+                      {#if g.jumlah_perangkat > 0}
+                        <button
+                          type="button"
+                          class="btn-secondary btn-xs"
+                          disabled={sendingPengingatType !== ''}
+                          onclick={() => triggerPengingatManual('test', g.guru_id)}
+                        >
+                          {sendingPengingatType === `test-${g.guru_id}` ? 'Mengirim...' : 'Tes Notif'}
+                        </button>
+                      {:else}
+                        <span class="text-sm text-muted">—</span>
+                      {/if}
+                    </td>
+                  </tr>
+                {/each}
+              {/if}
+            </tbody>
+          </table>
         </div>
       </div>
     {/if}
@@ -1511,5 +1871,89 @@
     to {
       opacity: 1;
     }
+  }
+  .reminder-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+  }
+  .reminder-kpi-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+  }
+  .kpi-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--color-text-muted, #64748b);
+  }
+  .kpi-value {
+    font-size: 1.35rem;
+    font-weight: 800;
+    color: var(--color-text-main, #1e293b);
+  }
+  .kpi-value.kpi-active {
+    color: #16a34a;
+  }
+  .kpi-sub {
+    font-size: 0.8rem;
+    color: var(--color-text-muted, #64748b);
+  }
+  .reminder-switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-bottom: 1rem;
+    border-bottom: 1px solid var(--color-border, #e2e8f0);
+    flex-wrap: wrap;
+  }
+  .toggle-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.45rem 0.9rem;
+    border-radius: 9999px;
+    background: #f1f5f9;
+    font-weight: 700;
+    font-size: 0.85rem;
+    cursor: pointer;
+    color: var(--color-text-main, #1e293b);
+  }
+  .reminder-rule-box {
+    background: #f8fafc;
+    border: 1px solid var(--color-border, #e2e8f0);
+    border-radius: 10px;
+    padding: 1rem;
+  }
+  .rule-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 700;
+    font-size: 0.92rem;
+    color: var(--color-text-main, #1e293b);
+    cursor: pointer;
+  }
+  .reminder-footer-bar {
+    margin-top: 1.25rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--color-border, #e2e8f0);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+  .status-badge.muted-badge {
+    background: #f1f5f9;
+    color: #64748b;
+  }
+  .btn-xs {
+    padding: 0.35rem 0.7rem;
+    font-size: 0.78rem;
   }
 </style>

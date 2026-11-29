@@ -400,6 +400,7 @@ test.describe('Konfigurasi Kop Surat: Spasi Atas/Bawah & Italic', () => {
 
     // Mode Nonaktif -> rombel tidak muncul pada berbagai rapor
     await page.goto('/guru/rapor/diniyah/1?sekolah_id=1', { waitUntil: 'networkidle' });
+    await page.locator('#student-class').waitFor({ state: 'visible', timeout: 10000 });
     await expect(page.locator('#student-class')).toHaveText('VIII');
 
     await page.goto('/guru/rapor/keseharian/kelas/1/masal?sekolah_id=1', { waitUntil: 'networkidle' });

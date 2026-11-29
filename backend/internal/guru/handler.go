@@ -386,78 +386,124 @@ type PresensiRequest struct {
 	Speed     *float64 `json:"speed"`
 	Heading   *float64 `json:"heading"`
 	IsMocked  *bool    `json:"is_mocked"`
+	Source    string   `json:"source"`
 }
 
-func PresensiMasukHandler(w http.ResponseWriter, r *http.Request) {
+var presensiNowWIB = func() time.Time {
+	loc, _ := time.LoadLocation("Asia/Jakarta")
+	return time.Now().In(loc)
+}
+
+func normalizePresensiSource(raw string, fallback string) string {
+	switch raw {
+	case "auto_apk", "manual":
+		return raw
+	default:
+		return fallback
+	}
+}
+
+func parsePresensiSubmission(w http.ResponseWriter, r *http.Request) (*models.Guru, PresensiRequest, models.KonfigurasiPresensi, float64, bool) {
 	guru, err := GetGuruFromContext(r)
 	if err != nil {
 		http.Error(w, "Guru not found", http.StatusUnauthorized)
-		return
+		return nil, PresensiRequest{}, models.KonfigurasiPresensi{}, 0, false
 	}
 
 	var req PresensiRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid request", http.StatusBadRequest)
-		return
+		return nil, PresensiRequest{}, models.KonfigurasiPresensi{}, 0, false
 	}
 
 	if err := utils.ValidateStruct(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return nil, PresensiRequest{}, models.KonfigurasiPresensi{}, 0, false
 	}
 
 	var config models.KonfigurasiPresensi
 	if err := database.DB.First(&config).Error; err != nil {
 		http.Error(w, "Konfigurasi presensi belum diatur admin", http.StatusInternalServerError)
-		return
+		return nil, PresensiRequest{}, models.KonfigurasiPresensi{}, 0, false
 	}
 
-	// 10. Null Island Bug Fix
 	if req.Latitude == 0 && req.Longitude == 0 {
 		http.Error(w, "Koordinat lokasi tidak valid (0,0)", http.StatusBadRequest)
-		return
-	}
-
-	// 7. Radius 0 Fix
-	radiusLimit := config.RadiusMeter
-	if radiusLimit == 0 {
-		radiusLimit = 100 // default 100 meter jika tidak diset
+		return nil, PresensiRequest{}, models.KonfigurasiPresensi{}, 0, false
 	}
 
 	distance := haversine(req.Latitude, req.Longitude, config.Latitude, config.Longitude)
+	return guru, req, config, distance, true
+}
 
-	var suspiciousReasons []string
-	if distance > float64(radiusLimit) {
+func collectSuspiciousReasons(req PresensiRequest, config models.KonfigurasiPresensi, suffix string) []string {
+	var reasons []string
+	if req.Accuracy != nil && *req.Accuracy > 150.0 {
+		reasons = append(reasons, "poor_gps_accuracy_"+suffix)
+	}
+	if req.Speed != nil && *req.Speed > 20.0 {
+		reasons = append(reasons, "impossible_speed_"+suffix)
+	}
+	if req.IsMocked != nil && *req.IsMocked {
+		reasons = append(reasons, "mock_location_detected_"+suffix)
+	}
+	if req.Latitude == config.Latitude && req.Longitude == config.Longitude {
+		reasons = append(reasons, "possible_mock_location_exact_match_"+suffix)
+	}
+	if req.Accuracy == nil || req.Speed == nil || req.IsMocked == nil {
+		reasons = append(reasons, "missing_fraud_metrics_"+suffix)
+	}
+	return reasons
+}
+
+func mergeSuspiciousReasons(existing *string, added []string) (*string, bool) {
+	if len(added) == 0 {
+		return existing, existing != nil
+	}
+	var merged []string
+	if existing != nil {
+		if err := json.Unmarshal([]byte(*existing), &merged); err != nil {
+			merged = []string{}
+		}
+	}
+	merged = append(merged, added...)
+	b, _ := json.Marshal(merged)
+	str := string(b)
+	return &str, true
+}
+
+func formatCoordString(lat, lon float64) string {
+	return strconv.FormatFloat(lat, 'f', -1, 64) + "," + strconv.FormatFloat(lon, 'f', -1, 64)
+}
+
+func resolveRadiusLimit(config models.KonfigurasiPresensi) int {
+	if config.RadiusMeter == 0 {
+		return 100
+	}
+	return config.RadiusMeter
+}
+
+func PresensiMasukHandler(w http.ResponseWriter, r *http.Request) {
+	guru, req, config, distance, ok := parsePresensiSubmission(w, r)
+	if !ok {
+		return
+	}
+
+	if distance > float64(resolveRadiusLimit(config)) {
 		http.Error(w, "Anda berada di luar radius presensi", http.StatusForbidden)
 		return
 	}
 
-	if req.Accuracy != nil && *req.Accuracy > 150.0 {
-		suspiciousReasons = append(suspiciousReasons, "poor_gps_accuracy_checkin")
-	}
-	// 8. Speed Fraud Fix (20 m/s ~ 72 km/h)
-	if req.Speed != nil && *req.Speed > 20.0 {
-		suspiciousReasons = append(suspiciousReasons, "impossible_speed_checkin")
-	}
-	if req.IsMocked != nil && *req.IsMocked {
-		suspiciousReasons = append(suspiciousReasons, "mock_location_detected_checkin")
-	}
-	if req.Latitude == config.Latitude && req.Longitude == config.Longitude {
-		suspiciousReasons = append(suspiciousReasons, "possible_mock_location_exact_match_checkin")
-	}
-	if req.Accuracy == nil || req.Speed == nil || req.IsMocked == nil {
-		suspiciousReasons = append(suspiciousReasons, "missing_fraud_metrics_checkin")
-	}
+	suspiciousReasons := collectSuspiciousReasons(req, config, "checkin")
 
-	// 4. Timezone Fix
-	loc, _ := time.LoadLocation("Asia/Jakarta")
-	now := time.Now().In(loc)
+	now := presensiNowWIB()
+	loc := now.Location()
 	today := now.Format("2006-01-02")
 	currentTime := now.Format("15:04:05")
-	lokasi := strconv.FormatFloat(req.Latitude, 'f', -1, 64) + "," + strconv.FormatFloat(req.Longitude, 'f', -1, 64)
+	lokasi := formatCoordString(req.Latitude, req.Longitude)
 
 	var presensi models.PresensiGuru
-	err = database.DB.Where("guru_id = ? AND tanggal = ?", guru.ID, today).First(&presensi).Error
+	err := database.DB.Where("guru_id = ? AND tanggal = ?", guru.ID, today).First(&presensi).Error
 
 	// 2. Izin/Sakit Terblokir Fix
 	if err == nil {
@@ -478,12 +524,8 @@ func PresensiMasukHandler(w http.ResponseWriter, r *http.Request) {
 	if jamMasukStr != "" {
 		// 5. Silent Parsing Error & 6. Midnight Boundary Fix
 		jamMasukConfig, errParse := time.ParseInLocation("2006-01-02 15:04", today+" "+jamMasukStr, loc)
-		if errParse != nil {
-			// Jika gagal parse, kita abaikan toleransi (Hadir)
-		} else {
+		if errParse == nil {
 			batasToleransi := jamMasukConfig.Add(time.Duration(config.BatasTelat) * time.Minute)
-
-			// Bandingkan dengan waktu saat ini yang penuh (tanggal+jam)
 			if now.After(batasToleransi) {
 				status = "Terlambat"
 			}
@@ -496,13 +538,8 @@ func PresensiMasukHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	ipAddress := utils.GetClientIP(r)
 
-	var suspiciousReasonsJSON *string
-	isSuspicious := len(suspiciousReasons) > 0
-	if isSuspicious {
-		b, _ := json.Marshal(suspiciousReasons)
-		str := string(b)
-		suspiciousReasonsJSON = &str
-	}
+	suspiciousReasonsJSON, isSuspicious := mergeSuspiciousReasons(nil, suspiciousReasons)
+	sumberMasuk := normalizePresensiSource(req.Source, "manual")
 
 	presensi = models.PresensiGuru{
 		GuruID:               guru.ID,
@@ -519,6 +556,7 @@ func PresensiMasukHandler(w http.ResponseWriter, r *http.Request) {
 		DeviceInfo:           &deviceInfo,
 		IPAddress:            &ipAddress,
 		DistanceFromLocation: &distance,
+		SumberMasuk:          sumberMasuk,
 	}
 
 	if err := database.DB.Create(&presensi).Error; err != nil {
@@ -530,147 +568,138 @@ func PresensiMasukHandler(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(map[string]interface{}{
 		"message":       "Presensi masuk berhasil dicatat",
 		"status":        status,
+		"waktu_masuk":   currentTime,
+		"sumber_masuk":  sumberMasuk,
 		"is_suspicious": isSuspicious,
 	}); err != nil {
 		slog.Error("Gagal encode response", "error", err)
 	}
 }
 
-func PresensiPulangHandler(w http.ResponseWriter, r *http.Request) {
-	guru, err := GetGuruFromContext(r)
-	if err != nil {
-		http.Error(w, "Guru not found", http.StatusUnauthorized)
-		return
-	}
-
-	var req PresensiRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid request", http.StatusBadRequest)
-		return
-	}
-
-	if err := utils.ValidateStruct(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	var config models.KonfigurasiPresensi
-	if err := database.DB.First(&config).Error; err != nil {
-		http.Error(w, "Konfigurasi presensi belum diatur admin", http.StatusInternalServerError)
-		return
-	}
-
-	// 10. Null Island Bug Fix
-	if req.Latitude == 0 && req.Longitude == 0 {
-		http.Error(w, "Koordinat lokasi tidak valid (0,0)", http.StatusBadRequest)
-		return
-	}
-
-	// 7. Radius 0 Fix
-	radiusLimit := config.RadiusMeter
-	if radiusLimit == 0 {
-		radiusLimit = 100
-	}
-
-	distance := haversine(req.Latitude, req.Longitude, config.Latitude, config.Longitude)
-
-	var suspiciousReasons []string
-	if distance > float64(radiusLimit) {
-		http.Error(w, "Anda berada di luar radius presensi", http.StatusForbidden)
-		return
-	}
-
-	if req.Accuracy != nil && *req.Accuracy > 150.0 {
-		suspiciousReasons = append(suspiciousReasons, "poor_gps_accuracy_checkout")
-	}
-	// 8. Speed Fraud Fix (20 m/s ~ 72 km/h)
-	if req.Speed != nil && *req.Speed > 20.0 {
-		suspiciousReasons = append(suspiciousReasons, "impossible_speed_checkout")
-	}
-	if req.IsMocked != nil && *req.IsMocked {
-		suspiciousReasons = append(suspiciousReasons, "mock_location_detected_checkout")
-	}
-	if req.Latitude == config.Latitude && req.Longitude == config.Longitude {
-		suspiciousReasons = append(suspiciousReasons, "possible_mock_location_exact_match_checkout")
-	}
-	if req.Accuracy == nil || req.Speed == nil || req.IsMocked == nil {
-		suspiciousReasons = append(suspiciousReasons, "missing_fraud_metrics_checkout")
-	}
-
-	// 4. Timezone Fix
-	loc, _ := time.LoadLocation("Asia/Jakarta")
-	now := time.Now().In(loc)
-	today := now.Format("2006-01-02")
-	currentTime := now.Format("15:04:05")
-	lokasi := strconv.FormatFloat(req.Latitude, 'f', -1, 64) + "," + strconv.FormatFloat(req.Longitude, 'f', -1, 64)
-
-	var presensi models.PresensiGuru
-	err = database.DB.Where("guru_id = ? AND tanggal = ?", guru.ID, today).First(&presensi).Error
-	if err != nil {
-		// 3. Lupa Absen Masuk Fix
-		// Jika belum absen masuk, buatkan record baru namun WaktuMasuk tetap null
-		presensi = models.PresensiGuru{
-			GuruID:  guru.ID,
-			Tanggal: today,
-			Status:  "Hadir", // Asumsi hadir jika dia pulang dari sekolah
-		}
-	} else {
-		// Jika sudah absen masuk, cek apakah sudah absen pulang
-		if presensi.WaktuPulang != nil {
-			http.Error(w, "Anda sudah melakukan presensi pulang hari ini", http.StatusConflict)
-			return
-		}
-
-		// 1. Bug Kutu Loncat Fix (Minimal 1 jam)
-		if presensi.WaktuMasuk != nil {
-			waktuMasukTime, errParse := time.ParseInLocation("2006-01-02 15:04:05", today+" "+*presensi.WaktuMasuk, loc)
-			if errParse == nil {
-				if now.Sub(waktuMasukTime) < 1*time.Hour {
-					http.Error(w, "Anda baru saja absen masuk. Silakan tunggu minimal 1 jam untuk absen pulang.", http.StatusForbidden)
-					return
-				}
-			}
-		}
-	}
-
+func saveCheckoutRecord(w http.ResponseWriter, presensi *models.PresensiGuru, req PresensiRequest, today, currentTime, sumberPulang string, suspiciousReasons []string, message string) {
+	lokasi := formatCoordString(req.Latitude, req.Longitude)
 	presensi.WaktuPulang = &currentTime
 	presensi.LokasiPulang = lokasi
 	presensi.CheckOutLatitude = &req.Latitude
 	presensi.CheckOutLongitude = &req.Longitude
 	presensi.CheckOutAccuracy = req.Accuracy
 	presensi.CheckOutSpeed = req.Speed
+	presensi.SumberPulang = sumberPulang
 
-	// Gabungkan jika sebelumnya sudah suspicious
+	mergedReasons, hasSuspicious := mergeSuspiciousReasons(presensi.SuspiciousReasons, suspiciousReasons)
 	if len(suspiciousReasons) > 0 {
-		var existingReasons []string
-		if presensi.SuspiciousReasons != nil {
-			// 9. JSON Unmarshal Silent Fail Fix
-			errJson := json.Unmarshal([]byte(*presensi.SuspiciousReasons), &existingReasons)
-			if errJson != nil {
-				existingReasons = []string{} // Reset aman jika rusak
-			}
-		}
-		existingReasons = append(existingReasons, suspiciousReasons...)
-
-		b, _ := json.Marshal(existingReasons)
-		str := string(b)
-		presensi.SuspiciousReasons = &str
-		presensi.IsSuspicious = true
+		presensi.SuspiciousReasons = mergedReasons
+		presensi.IsSuspicious = hasSuspicious
 	}
 
 	presensi.Tanggal = today
-	if err := database.DB.Save(&presensi).Error; err != nil {
+	if err := database.DB.Save(presensi).Error; err != nil {
 		http.Error(w, "Gagal mencatat presensi pulang", http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(map[string]interface{}{
-		"message":       "Presensi pulang berhasil dicatat",
+		"message":       message,
+		"waktu_pulang":  currentTime,
+		"sumber_pulang": sumberPulang,
 		"is_suspicious": len(suspiciousReasons) > 0,
 	}); err != nil {
 		slog.Error("Gagal encode response", "error", err)
 	}
+}
+
+func PresensiPulangHandler(w http.ResponseWriter, r *http.Request) {
+	guru, req, config, distance, ok := parsePresensiSubmission(w, r)
+	if !ok {
+		return
+	}
+
+	if distance > float64(resolveRadiusLimit(config)) {
+		http.Error(w, "Anda berada di luar radius presensi", http.StatusForbidden)
+		return
+	}
+
+	suspiciousReasons := collectSuspiciousReasons(req, config, "checkout")
+
+	now := presensiNowWIB()
+	loc := now.Location()
+	today := now.Format("2006-01-02")
+	currentTime := now.Format("15:04:05")
+
+	var presensi models.PresensiGuru
+	err := database.DB.Where("guru_id = ? AND tanggal = ?", guru.ID, today).First(&presensi).Error
+	if err != nil {
+		presensi = models.PresensiGuru{
+			GuruID:  guru.ID,
+			Tanggal: today,
+			Status:  "Hadir",
+		}
+	} else {
+		if presensi.WaktuPulang != nil {
+			http.Error(w, "Anda sudah melakukan presensi pulang hari ini", http.StatusConflict)
+			return
+		}
+
+		// Minimal 1 jam dari absen masuk
+		if presensi.WaktuMasuk != nil {
+			waktuMasukTime, errParse := time.ParseInLocation("2006-01-02 15:04:05", today+" "+*presensi.WaktuMasuk, loc)
+			if errParse == nil && now.Sub(waktuMasukTime) < 1*time.Hour {
+				http.Error(w, "Anda baru saja absen masuk. Silakan tunggu minimal 1 jam untuk absen pulang.", http.StatusForbidden)
+				return
+			}
+		}
+	}
+
+	sumberPulang := normalizePresensiSource(req.Source, "manual")
+	saveCheckoutRecord(w, &presensi, req, today, currentTime, sumberPulang, suspiciousReasons, "Presensi pulang berhasil dicatat")
+}
+
+// PresensiAutoPulangHandler mencatat absen pulang otomatis dari APK pendamping saat guru keluar area sekolah setelah jam pulang.
+func PresensiAutoPulangHandler(w http.ResponseWriter, r *http.Request) {
+	guru, req, config, _, ok := parsePresensiSubmission(w, r)
+	if !ok {
+		return
+	}
+
+	now := presensiNowWIB()
+	loc := now.Location()
+	today := now.Format("2006-01-02")
+	currentTime := now.Format("15:04:05")
+
+	var presensi models.PresensiGuru
+	if err := database.DB.Where("guru_id = ? AND tanggal = ?", guru.ID, today).First(&presensi).Error; err != nil || presensi.WaktuMasuk == nil {
+		http.Error(w, "Belum ada catatan absen masuk hari ini untuk pulang otomatis", http.StatusConflict)
+		return
+	}
+
+	if presensi.Status == "Izin" || presensi.Status == "Sakit" || presensi.Status == "Cuti" || presensi.Status == "Libur" {
+		http.Error(w, "Status hari ini tidak memerlukan absen pulang otomatis", http.StatusConflict)
+		return
+	}
+
+	if presensi.WaktuPulang != nil {
+		http.Error(w, "Anda sudah melakukan presensi pulang hari ini", http.StatusConflict)
+		return
+	}
+
+	jamPulangStr := guru.JamPulang
+	if jamPulangStr == "" {
+		jamPulangStr = config.JamPulang
+	}
+	if jamPulangStr == "" {
+		jamPulangStr = "16:00"
+	}
+
+	jamPulangTime, errParse := time.ParseInLocation("2006-01-02 15:04", today+" "+jamPulangStr, loc)
+	if errParse == nil && now.Before(jamPulangTime) {
+		http.Error(w, "Belum waktunya jam pulang ("+jamPulangStr+" WIB). Silakan ajukan izin jika keluar area sebelum jam pulang.", http.StatusForbidden)
+		return
+	}
+
+	suspiciousReasons := collectSuspiciousReasons(req, config, "checkout")
+	sumberPulang := normalizePresensiSource(req.Source, "auto_apk")
+	saveCheckoutRecord(w, &presensi, req, today, currentTime, sumberPulang, suspiciousReasons, "Presensi pulang otomatis berhasil dicatat")
 }
 
 func GetPresensiHistoryHandler(w http.ResponseWriter, r *http.Request) {

@@ -144,6 +144,9 @@ func migrateAndSeed() {
 		models.BankCatatanKeseharian{},
 		&models.LogAktivitasGuru{},
 		&models.SystemConfig{},
+		&models.KonfigurasiPengingatPresensi{},
+		&models.PushSubscription{},
+		&models.PresensiReminderLog{},
 	)
 	if err != nil {
 		slog.Error("Gagal melakukan migrasi tabel", "error", err)

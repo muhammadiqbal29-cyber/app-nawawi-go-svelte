@@ -720,3 +720,99 @@ func TestImportGuruExcelHandler_Success(t *testing.T) {
 		t.Errorf("status code: mendapat %d, diharapkan %d, body: %s", rr.Code, http.StatusOK, rr.Body.String())
 	}
 }
+
+func TestPresensiAutoApkFlow(t *testing.T) {
+	setupTestDB()
+	_, guruID := seedGuruData()
+
+	database.DB.Create(&models.KonfigurasiPresensi{
+		JamMasuk:    "07:00",
+		JamPulang:   "15:00",
+		BatasTelat:  15,
+		Latitude:    -6.200000,
+		Longitude:   106.816666,
+		RadiusMeter: 100,
+	})
+
+	origNow := presensiNowWIB
+	defer func() { presensiNowWIB = origNow }()
+	loc, _ := time.LoadLocation("Asia/Jakarta")
+
+	// 1. Auto-pulang sebelum pernah absen masuk -> 409 Conflict
+	presensiNowWIB = func() time.Time {
+		return time.Date(2026, 11, 27, 15, 5, 0, 0, loc)
+	}
+	farPayload, _ := json.Marshal(map[string]interface{}{
+		"latitude":  -6.250000,
+		"longitude": 106.850000,
+		"accuracy":  12.0,
+		"speed":     1.5,
+		"is_mocked": false,
+		"source":    "auto_apk",
+	})
+	reqNoMasuk, _ := http.NewRequest("POST", "/api/guru/me/presensi/auto-pulang", bytes.NewBuffer(farPayload))
+	reqNoMasuk = setGuruContext(reqNoMasuk, "budi@test.com")
+	rrNoMasuk := httptest.NewRecorder()
+	http.HandlerFunc(PresensiAutoPulangHandler).ServeHTTP(rrNoMasuk, reqNoMasuk)
+	if rrNoMasuk.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when no check-in exists, got %d: %s", rrNoMasuk.Code, rrNoMasuk.Body.String())
+	}
+
+	// 2. Masuk otomatis (source: auto_apk) saat pagi dalam radius -> 200 OK
+	presensiNowWIB = func() time.Time {
+		return time.Date(2026, 11, 27, 7, 12, 0, 0, loc)
+	}
+	inPayload, _ := json.Marshal(map[string]interface{}{
+		"latitude":  -6.200100,
+		"longitude": 106.816700,
+		"accuracy":  10.0,
+		"speed":     0.4,
+		"is_mocked": false,
+		"source":    "auto_apk",
+	})
+	reqIn, _ := http.NewRequest("POST", "/api/guru/me/presensi/masuk", bytes.NewBuffer(inPayload))
+	reqIn = setGuruContext(reqIn, "budi@test.com")
+	rrIn := httptest.NewRecorder()
+	http.HandlerFunc(PresensiMasukHandler).ServeHTTP(rrIn, reqIn)
+	if rrIn.Code != http.StatusOK {
+		t.Fatalf("expected 200 on auto check-in, got %d: %s", rrIn.Code, rrIn.Body.String())
+	}
+
+	// 3. Auto-pulang sebelum jam_pulang (14:00 < 15:00) -> 403 Forbidden
+	presensiNowWIB = func() time.Time {
+		return time.Date(2026, 11, 27, 14, 0, 0, 0, loc)
+	}
+	reqEarly, _ := http.NewRequest("POST", "/api/guru/me/presensi/auto-pulang", bytes.NewBuffer(farPayload))
+	reqEarly = setGuruContext(reqEarly, "budi@test.com")
+	rrEarly := httptest.NewRecorder()
+	http.HandlerFunc(PresensiAutoPulangHandler).ServeHTTP(rrEarly, reqEarly)
+	if rrEarly.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 before jam_pulang, got %d: %s", rrEarly.Code, rrEarly.Body.String())
+	}
+
+	// 4. Auto-pulang di luar radius setelah jam_pulang (15:05) -> 200 OK
+	presensiNowWIB = func() time.Time {
+		return time.Date(2026, 11, 27, 15, 5, 0, 0, loc)
+	}
+	reqOut, _ := http.NewRequest("POST", "/api/guru/me/presensi/auto-pulang", bytes.NewBuffer(farPayload))
+	reqOut = setGuruContext(reqOut, "budi@test.com")
+	rrOut := httptest.NewRecorder()
+	http.HandlerFunc(PresensiAutoPulangHandler).ServeHTTP(rrOut, reqOut)
+	if rrOut.Code != http.StatusOK {
+		t.Fatalf("expected 200 after jam_pulang outside radius, got %d: %s", rrOut.Code, rrOut.Body.String())
+	}
+
+	var saved models.PresensiGuru
+	if err := database.DB.Where("guru_id = ? AND tanggal = ?", guruID, "2026-11-27").First(&saved).Error; err != nil {
+		t.Fatalf("failed loading saved record: %v", err)
+	}
+	if saved.SumberMasuk != "auto_apk" || saved.SumberPulang != "auto_apk" {
+		t.Fatalf("expected auto_apk sources, got masuk=%q pulang=%q", saved.SumberMasuk, saved.SumberPulang)
+	}
+	if saved.WaktuMasuk == nil || *saved.WaktuMasuk != "07:12:00" {
+		t.Fatalf("unexpected waktu_masuk: %v", saved.WaktuMasuk)
+	}
+	if saved.WaktuPulang == nil || *saved.WaktuPulang != "15:05:00" {
+		t.Fatalf("unexpected waktu_pulang: %v", saved.WaktuPulang)
+	}
+}
