@@ -96,7 +96,7 @@
 
   function total(row) {
     const fields = [row.kelancaran, row.tajwid, row.makharijulHuruf];
-    if (fields.some((value) => value === '')) return '';
+    if (fields.some((value) => value === '' || value === null || value === undefined)) return '';
     return fields.reduce((sum, value) => sum + Number(value), 0);
   }
 
@@ -616,7 +616,7 @@
   let submittedRows = $derived(rows.filter((row) => total(row) !== ''));
   let totalPoin = $derived(submittedRows.reduce((sum, row) => sum + total(row), 0));
   let pembagiPreview = $derived(
-    isKelulusan || selectedJuz.length > 0 ? rows.length || 1 : submittedRows.length || 1
+    isKelulusan ? rows.length || 1 : submittedRows.length || 1
   );
   let rataRataPoin = $derived(
     submittedRows.length > 0 ? Number(((totalPoin / pembagiPreview) / 3).toFixed(2)) : ''

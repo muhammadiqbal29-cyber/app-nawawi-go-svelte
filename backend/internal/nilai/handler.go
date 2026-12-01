@@ -154,13 +154,15 @@ func GetNilaiByKelasHandler(w http.ResponseWriter, r *http.Request) {
 				if err := database.DB.Preload("Details").
 					Where("tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND siswa_id IN ?", taID, semID, jenisPenilaian, siswaIDs).
 					Find(&tahfizList).Error; err == nil {
-					for _, n := range tahfizList {
+					for i := range tahfizList {
+						n := &tahfizList[i]
 						if !hasScoredTahfizV1Details(n.Details) {
 							continue
 						}
+						_ = syncSemesterTahfizHeaderIfStale(database.DB, n)
 						key := strconv.Itoa(n.SiswaID) + "_" + n.MataPelajaran
-						nilaiMap[key] = n
-						nilaiMap[strconv.Itoa(n.SiswaID)+"_TahfizV1"] = n
+						nilaiMap[key] = *n
+						nilaiMap[strconv.Itoa(n.SiswaID)+"_TahfizV1"] = *n
 					}
 				}
 			}
@@ -170,11 +172,13 @@ func GetNilaiByKelasHandler(w http.ResponseWriter, r *http.Request) {
 				if err := database.DB.Preload("Details").Preload("SambungAyat").
 					Where("tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND siswa_id IN ?", taID, semID, jenisPenilaian, siswaIDs).
 					Find(&tahfizV2List).Error; err == nil {
-					for _, n := range tahfizV2List {
+					for i := range tahfizV2List {
+						n := &tahfizV2List[i]
 						if !hasScoredTahfizV2Data(n.Details, n.SambungAyat) {
 							continue
 						}
-						nilaiMap[strconv.Itoa(n.SiswaID)+"_TahfizV2"] = n
+						_ = syncSemesterTahfizV2HeaderIfStale(database.DB, n)
+						nilaiMap[strconv.Itoa(n.SiswaID)+"_TahfizV2"] = *n
 					}
 				}
 			}

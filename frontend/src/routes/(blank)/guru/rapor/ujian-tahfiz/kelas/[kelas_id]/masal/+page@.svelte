@@ -15,7 +15,8 @@
     formatKelasLabel,
     formatNisNisn,
     formatSemesterLabel,
-    formatTahunAjaranLabel
+    formatTahunAjaranLabel,
+    resolveTahfizSubJudul
   } from '$lib/components/rapor/raporUtils.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
@@ -161,40 +162,17 @@
       }
     } catch {}
 
-    if (list.some((r) => r.nilai?.juz_yang_diujikan) || jenisPenilaian === 'kelulusan') {
+    if (jenisPenilaian === 'kelulusan') {
       try {
-        const mUrl = jenisPenilaian === 'kelulusan'
-          ? `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz?jenis_penilaian=kelulusan`
-          : `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz`;
+        const mUrl = `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz?jenis_penilaian=kelulusan`;
         const mRes = await fetch(mUrl, {
           credentials: 'include'
         });
         if (mRes.ok) {
           const materiData = (await mRes.json()) || [];
-          list = list.map((r) => {
-            const detailMap = new Map((r.details || []).map((d) => [d.nama_materi, d]));
-            if (r.nilai?.juz_yang_diujikan) {
-              const selectedJuz = r.nilai.juz_yang_diujikan
-                .split(',')
-                .map((s) => parseInt(s.trim()))
-                .filter((n) => !isNaN(n));
-              if (selectedJuz.length > 0) {
-                const filteredMateri = materiData.filter((m) => selectedJuz.includes(m.juz));
-                r.details = filteredMateri.map((m) =>
-                  detailMap.get(m.nama_materi) || {
-                    nama_materi: m.nama_materi,
-                    juz: m.juz,
-                    urutan: m.urutan,
-                    skor_hafalan: 0,
-                    skor_kelancaran: 0,
-                    skor_mad: 0,
-                    skor_tajwid: 0,
-                    skor_makharijul_huruf: 0,
-                    total_poin: 0
-                  }
-                );
-              }
-            } else if (jenisPenilaian === 'kelulusan' && materiData.length > 0) {
+          if (materiData.length > 0) {
+            list = list.map((r) => {
+              const detailMap = new Map((r.details || []).map((d) => [d.nama_materi, d]));
               r.details = materiData.map((m) =>
                 detailMap.get(m.nama_materi) || {
                   nama_materi: m.nama_materi,
@@ -208,9 +186,9 @@
                   total_poin: 0
                 }
               );
-            }
-            return r;
-          });
+              return r;
+            });
+          }
         }
       } catch {}
     }
@@ -479,11 +457,8 @@
             <div class="report-title">
               <h2>RAPOR HAFALAN AL-QUR'AN</h2>
               <h3>
-                {raporData.nilai?.juz_yang_diujikan &&
-                customSubJudul === "Evaluasi Pembelajaran Juz 30 (Juz 'Amma)"
-                  ? raporData.nilai.juz_yang_diujikan === '30'
-                    ? customSubJudul
-                    : `Evaluasi Pembelajaran Juz ${raporData.nilai.juz_yang_diujikan.split(',').join(', ')}`
+                {customSubJudul === "Evaluasi Pembelajaran Juz 30 (Juz 'Amma)"
+                  ? resolveTahfizSubJudul(raporData.nilai, customSubJudul)
                   : customSubJudul}
               </h3>
             </div>

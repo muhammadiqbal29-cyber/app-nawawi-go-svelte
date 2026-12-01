@@ -134,6 +134,9 @@ func main() {
 
 	// Inisialisasi Database
 	database.InitDB()
+	if err := nilai.RepairSemesterTahfizDivisors(database.DB); err != nil {
+		slog.Warn("Gagal menyinkronkan pembagi nilai tahfiz semester", "error", err)
+	}
 
 	// Inisialisasi Redis Caching untuk AI (jika tersedia)
 	redis.Connect()

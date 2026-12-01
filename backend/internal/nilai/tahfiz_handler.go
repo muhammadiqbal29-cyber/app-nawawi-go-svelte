@@ -220,6 +220,8 @@ func GetNilaiTahfizBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	_ = syncSemesterTahfizHeaderIfStale(database.DB, &header)
+
 	resp := map[string]interface{}{
 		"nilai":           header,
 		"details":         header.Details,
@@ -470,6 +472,10 @@ func getOrCreateNilaiTahfizHeader(tx *gorm.DB, scope tahfizScope, createIfMissin
 }
 
 func resolveTahfizJuzAndPembagi(tx *gorm.DB, sekolahID int, jenisPenilaian string, juzYangDiujikan *string, pembagi *int) map[int]bool {
+	return resolveTahfizJuzSelection(tx, sekolahID, jenisPenilaian, juzYangDiujikan, pembagi, true)
+}
+
+func resolveTahfizJuzSelection(tx *gorm.DB, sekolahID int, jenisPenilaian string, juzYangDiujikan *string, pembagi *int, countSelectedJuzAsPembagi bool) map[int]bool {
 	if jenisPenilaian == JenisPenilaianKelulusan && *juzYangDiujikan == "" {
 		var konfig models.KonfigurasiNilaiTahfiz
 		if err := tx.Where("sekolah_id = ? AND jenis_penilaian = ? AND aktif = ?", sekolahID, JenisPenilaianKelulusan, true).First(&konfig).Error; err == nil {
@@ -480,6 +486,11 @@ func resolveTahfizJuzAndPembagi(tx *gorm.DB, sekolahID int, jenisPenilaian strin
 		}
 	}
 
+	if jenisPenilaian != JenisPenilaianKelulusan && !countSelectedJuzAsPembagi {
+		// Ujian Tahfiz semester membagi nilai berdasarkan jumlah surah yang disetor, bukan seluruh surah dalam Juz.
+		*pembagi = 0
+	}
+
 	if *juzYangDiujikan != "" {
 		validInts, normalizedStr, err := normalizeJuzSelectionList(*juzYangDiujikan)
 		if err == nil && len(validInts) > 0 {
@@ -488,9 +499,11 @@ func resolveTahfizJuzAndPembagi(tx *gorm.DB, sekolahID int, jenisPenilaian strin
 			for _, j := range validInts {
 				validSet[j] = true
 			}
-			var count int64
-			if err := tx.Model(&models.MateriTahfiz{}).Where("sekolah_id = ? AND juz IN ? AND aktif = ?", sekolahID, validInts, true).Count(&count).Error; err == nil && count > 0 {
-				*pembagi = int(count)
+			if jenisPenilaian == JenisPenilaianKelulusan || countSelectedJuzAsPembagi {
+				var count int64
+				if err := tx.Model(&models.MateriTahfiz{}).Where("sekolah_id = ? AND juz IN ? AND aktif = ?", sekolahID, validInts, true).Count(&count).Error; err == nil && count > 0 {
+					*pembagi = int(count)
+				}
 			}
 			return validSet
 		}
@@ -511,7 +524,7 @@ func recalculateAndSaveNilaiTahfizHeader(tx *gorm.DB, header *models.NilaiTahfiz
 		return err
 	}
 
-	validSet := resolveTahfizJuzAndPembagi(tx, header.SekolahID, header.JenisPenilaian, &header.JuzYangDiujikan, &header.PembaginYangDigunakan)
+	validSet := resolveTahfizJuzSelection(tx, header.SekolahID, header.JenisPenilaian, &header.JuzYangDiujikan, &header.PembaginYangDigunakan, false)
 	if len(validSet) > 0 {
 		filtered := make([]models.NilaiTahfizDetail, 0, len(details))
 		for _, d := range details {
@@ -534,4 +547,48 @@ func recalculateAndSaveNilaiTahfizHeader(tx *gorm.DB, header *models.NilaiTahfiz
 			"pembagin_yang_digunakan": header.PembaginYangDigunakan,
 			"juz_yang_diujikan":       header.JuzYangDiujikan,
 		}).Error
+}
+
+func syncSemesterTahfizHeaderIfStale(db *gorm.DB, header *models.NilaiTahfiz) error {
+	if db == nil || header == nil || header.ID == 0 {
+		return nil
+	}
+	if header.JenisPenilaian == JenisPenilaianKelulusan || header.PembaginYangDigunakan <= 0 {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		return recalculateAndSaveNilaiTahfizHeader(tx, header)
+	})
+}
+
+// RepairSemesterTahfizDivisors resets any legacy whole-Juz divisor snapshots on
+// semester tahfiz headers and recalculates nilai_akhir from submitted surahs.
+func RepairSemesterTahfizDivisors(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		var v1Headers []models.NilaiTahfiz
+		if err := tx.Where("jenis_penilaian <> ? AND pembagin_yang_digunakan > 0", JenisPenilaianKelulusan).
+			Find(&v1Headers).Error; err != nil {
+			return err
+		}
+		for i := range v1Headers {
+			if err := recalculateAndSaveNilaiTahfizHeader(tx, &v1Headers[i]); err != nil {
+				return err
+			}
+		}
+
+		var v2Headers []models.NilaiTahfizV2
+		if err := tx.Where("jenis_penilaian <> ? AND pembagin_yang_digunakan > 0", JenisPenilaianKelulusan).
+			Find(&v2Headers).Error; err != nil {
+			return err
+		}
+		for i := range v2Headers {
+			if err := recalculateAndSaveNilaiTahfizV2Header(tx, &v2Headers[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

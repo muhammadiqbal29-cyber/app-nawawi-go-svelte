@@ -101,6 +101,8 @@ func GetNilaiTahfizV2BySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	_ = syncSemesterTahfizV2HeaderIfStale(database.DB, &header)
+
 	resp := map[string]interface{}{
 		"nilai":           header,
 		"details":         header.Details,
@@ -417,7 +419,7 @@ func recalculateAndSaveNilaiTahfizV2Header(tx *gorm.DB, header *models.NilaiTahf
 		return err
 	}
 
-	validSet := resolveTahfizJuzAndPembagi(tx, header.SekolahID, header.JenisPenilaian, &header.JuzYangDiujikan, &header.PembaginYangDigunakan)
+	validSet := resolveTahfizJuzSelection(tx, header.SekolahID, header.JenisPenilaian, &header.JuzYangDiujikan, &header.PembaginYangDigunakan, false)
 	if len(validSet) > 0 {
 		filtered := make([]models.NilaiTahfizDetailV2, 0, len(details))
 		for _, d := range details {
@@ -440,4 +442,16 @@ func recalculateAndSaveNilaiTahfizV2Header(tx *gorm.DB, header *models.NilaiTahf
 			"pembagin_yang_digunakan": header.PembaginYangDigunakan,
 			"juz_yang_diujikan":       header.JuzYangDiujikan,
 		}).Error
+}
+
+func syncSemesterTahfizV2HeaderIfStale(db *gorm.DB, header *models.NilaiTahfizV2) error {
+	if db == nil || header == nil || header.ID == 0 {
+		return nil
+	}
+	if header.JenisPenilaian == JenisPenilaianKelulusan || header.PembaginYangDigunakan <= 0 {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		return recalculateAndSaveNilaiTahfizV2Header(tx, header)
+	})
 }

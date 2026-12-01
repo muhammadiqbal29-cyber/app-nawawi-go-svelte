@@ -85,11 +85,11 @@ func TestSetJuzTahfizV2AndRecalculation(t *testing.T) {
 	if resp.Nilai.JuzYangDiujikan != "30" {
 		t.Fatalf("expected juz_yang_diujikan='30', got %q", resp.Nilai.JuzYangDiujikan)
 	}
-	if resp.Nilai.PembaginYangDigunakan != 3 {
-		t.Fatalf("expected pembagi=3 for Juz 30, got %d", resp.Nilai.PembaginYangDigunakan)
+	if resp.Nilai.PembaginYangDigunakan != 0 {
+		t.Fatalf("expected pembagi=0 (follow submitted surahs) for semester tahfiz, got %d", resp.Nilai.PembaginYangDigunakan)
 	}
 
-	// 2. Autosave 1 surah in Juz 30 (score 90, 90, 90 -> total 270)
+	// 2. Autosave 1 surah in Juz 30 (score 90, 90, 90 -> total 270) -> divided by 1 submitted surah = 90
 	detailPayload := `{"jenis_penilaian":"semester","nama_materi":"An-Naba","juz":30,"urutan":3,"skor_kelancaran":90,"skor_tajwid":90,"skor_makharijul_huruf":90}`
 	req2 := httptest.NewRequest("POST", "/api/guru/siswa/"+siswaIDStr+"/nilai-tahfiz-v2/detail", bytes.NewBufferString(detailPayload))
 	req2 = mux.SetURLVars(req2, map[string]string{"siswa_id": siswaIDStr})
@@ -102,9 +102,27 @@ func TestSetJuzTahfizV2AndRecalculation(t *testing.T) {
 		Nilai models.NilaiTahfizV2 `json:"nilai"`
 	}
 	_ = json.Unmarshal(rr2.Body.Bytes(), &resp2)
-	// 270 / 3 / 3 = 30
-	if resp2.Nilai.NilaiAkhir != 30 {
-		t.Fatalf("expected nilai_akhir=30 (270 / 3 / 3), got %v", resp2.Nilai.NilaiAkhir)
+	if resp2.Nilai.JumlahMateri != 1 || resp2.Nilai.PembaginYangDigunakan != 0 || resp2.Nilai.NilaiAkhir != 90 {
+		t.Fatalf("expected jumlah_materi=1, pembagi=0, nilai_akhir=90, got jumlah=%d pembagi=%d nilai=%v",
+			resp2.Nilai.JumlahMateri, resp2.Nilai.PembaginYangDigunakan, resp2.Nilai.NilaiAkhir)
+	}
+
+	// 2b. Autosave 2nd surah in Juz 30 (score 60, 60, 60 -> total 180) -> (450 / 3) / 2 = 75
+	detailPayload2 := `{"jenis_penilaian":"semester","nama_materi":"An-Nazi'at","juz":30,"urutan":4,"skor_kelancaran":60,"skor_tajwid":60,"skor_makharijul_huruf":60}`
+	req2b := httptest.NewRequest("POST", "/api/guru/siswa/"+siswaIDStr+"/nilai-tahfiz-v2/detail", bytes.NewBufferString(detailPayload2))
+	req2b = mux.SetURLVars(req2b, map[string]string{"siswa_id": siswaIDStr})
+	rr2b := httptest.NewRecorder()
+	AutosaveNilaiTahfizDetailV2Handler(rr2b, req2b)
+	if rr2b.Code != http.StatusOK {
+		t.Fatalf("autosave 2nd surah expected 200 OK, got %d: %s", rr2b.Code, rr2b.Body.String())
+	}
+	var resp2b struct {
+		Nilai models.NilaiTahfizV2 `json:"nilai"`
+	}
+	_ = json.Unmarshal(rr2b.Body.Bytes(), &resp2b)
+	if resp2b.Nilai.JumlahMateri != 2 || resp2b.Nilai.TotalPoin != 450 || resp2b.Nilai.NilaiAkhir != 75 {
+		t.Fatalf("expected jumlah_materi=2, total_poin=450, nilai_akhir=75, got jumlah=%d poin=%d nilai=%v",
+			resp2b.Nilai.JumlahMateri, resp2b.Nilai.TotalPoin, resp2b.Nilai.NilaiAkhir)
 	}
 
 	// 3. Reject overriding kelulusan juz via student endpoint
@@ -117,7 +135,7 @@ func TestSetJuzTahfizV2AndRecalculation(t *testing.T) {
 		t.Fatalf("expected 400 BadRequest for kelulusan override, got %d", rr3.Code)
 	}
 
-	// 4. V1 SetJuzTahfizHandler works
+	// 4. V1 SetJuzTahfizHandler normalizes juz without overriding divisor
 	payloadV1 := `{"juz_yang_diujikan":"30,29","jenis_penilaian":"semester"}`
 	req4 := httptest.NewRequest("POST", "/api/guru/siswa/"+siswaIDStr+"/nilai-tahfiz/juz", bytes.NewBufferString(payloadV1))
 	req4 = mux.SetURLVars(req4, map[string]string{"siswa_id": siswaIDStr})
@@ -133,7 +151,109 @@ func TestSetJuzTahfizV2AndRecalculation(t *testing.T) {
 	if resp4.Nilai.JuzYangDiujikan != "29,30" {
 		t.Fatalf("V1 expected sorted '29,30', got %q", resp4.Nilai.JuzYangDiujikan)
 	}
-	if resp4.Nilai.PembaginYangDigunakan != 5 {
-		t.Fatalf("V1 expected pembagi=5 for Juz 29,30, got %d", resp4.Nilai.PembaginYangDigunakan)
+	if resp4.Nilai.PembaginYangDigunakan != 0 {
+		t.Fatalf("V1 expected pembagi=0 for semester tahfiz, got %d", resp4.Nilai.PembaginYangDigunakan)
+	}
+
+	// 5. Simulate legacy stale semester divisor snapshot (e.g. 3 from old Juz count) and verify GET + Repair fix it
+	if err := database.DB.Model(&models.NilaiTahfizV2{}).
+		Where("id = ?", resp2b.Nilai.ID).
+		Updates(map[string]interface{}{"pembagin_yang_digunakan": 3, "nilai_akhir": 50}).Error; err != nil {
+		t.Fatalf("failed to seed stale V2 divisor: %v", err)
+	}
+	reqGet := httptest.NewRequest("GET", "/api/guru/siswa/"+siswaIDStr+"/nilai-tahfiz-v2?jenis_penilaian=semester", nil)
+	reqGet = mux.SetURLVars(reqGet, map[string]string{"siswa_id": siswaIDStr})
+	rrGet := httptest.NewRecorder()
+	GetNilaiTahfizV2BySiswaHandler(rrGet, reqGet)
+	if rrGet.Code != http.StatusOK {
+		t.Fatalf("GET V2 expected 200 OK, got %d: %s", rrGet.Code, rrGet.Body.String())
+	}
+	var getResp struct {
+		Nilai models.NilaiTahfizV2 `json:"nilai"`
+	}
+	_ = json.Unmarshal(rrGet.Body.Bytes(), &getResp)
+	if getResp.Nilai.PembaginYangDigunakan != 0 || getResp.Nilai.NilaiAkhir != 75 {
+		t.Fatalf("expected GET auto-repair pembagi=0 and nilai_akhir=75, got pembagi=%d nilai=%v",
+			getResp.Nilai.PembaginYangDigunakan, getResp.Nilai.NilaiAkhir)
+	}
+
+	// Verify startup bulk repair helper also fixes stale V1 semester rows without touching kelulusan
+	if err := database.DB.Model(&models.NilaiTahfiz{}).
+		Where("id = ?", resp4.Nilai.ID).
+		Update("pembagin_yang_digunakan", 5).Error; err != nil {
+		t.Fatalf("failed to seed stale V1 divisor: %v", err)
+	}
+	if err := RepairSemesterTahfizDivisors(database.DB); err != nil {
+		t.Fatalf("RepairSemesterTahfizDivisors failed: %v", err)
+	}
+	var repairedV1 models.NilaiTahfiz
+	if err := database.DB.First(&repairedV1, resp4.Nilai.ID).Error; err != nil {
+		t.Fatalf("failed to reload repaired V1: %v", err)
+	}
+	if repairedV1.PembaginYangDigunakan != 0 {
+		t.Fatalf("expected repaired V1 pembagi=0, got %d", repairedV1.PembaginYangDigunakan)
+	}
+
+	// 6. Explicit zero (0) entered by teacher on a surah MUST stay saved, count in divisor, and appear in GET
+	zeroDetailV2 := `{"jenis_penilaian":"semester","nama_materi":"Abasa","juz":30,"urutan":5,"skor_kelancaran":0,"skor_tajwid":0,"skor_makharijul_huruf":0}`
+	reqZeroV2 := httptest.NewRequest("POST", "/api/guru/siswa/"+siswaIDStr+"/nilai-tahfiz-v2/detail", bytes.NewBufferString(zeroDetailV2))
+	reqZeroV2 = mux.SetURLVars(reqZeroV2, map[string]string{"siswa_id": siswaIDStr})
+	rrZeroV2 := httptest.NewRecorder()
+	AutosaveNilaiTahfizDetailV2Handler(rrZeroV2, reqZeroV2)
+	if rrZeroV2.Code != http.StatusOK {
+		t.Fatalf("autosave explicit zero V2 expected 200, got %d: %s", rrZeroV2.Code, rrZeroV2.Body.String())
+	}
+
+	reqGetAfterZero := httptest.NewRequest("GET", "/api/guru/siswa/"+siswaIDStr+"/nilai-tahfiz-v2?jenis_penilaian=semester", nil)
+	reqGetAfterZero = mux.SetURLVars(reqGetAfterZero, map[string]string{"siswa_id": siswaIDStr})
+	rrGetAfterZero := httptest.NewRecorder()
+	GetNilaiTahfizV2BySiswaHandler(rrGetAfterZero, reqGetAfterZero)
+	if rrGetAfterZero.Code != http.StatusOK {
+		t.Fatalf("GET V2 after zero expected 200, got %d", rrGetAfterZero.Code)
+	}
+	var zeroGetResp struct {
+		Nilai   models.NilaiTahfizV2         `json:"nilai"`
+		Details []models.NilaiTahfizDetailV2 `json:"details"`
+	}
+	_ = json.Unmarshal(rrGetAfterZero.Body.Bytes(), &zeroGetResp)
+	// 3 submitted surahs: 270 + 180 + 0 = 450; (450 / 3) / 3 = 50
+	if zeroGetResp.Nilai.JumlahMateri != 3 || zeroGetResp.Nilai.NilaiAkhir != 50 {
+		t.Fatalf("expected jumlah_materi=3 (including explicit 0 surah) and nilai_akhir=50, got jumlah=%d nilai=%v",
+			zeroGetResp.Nilai.JumlahMateri, zeroGetResp.Nilai.NilaiAkhir)
+	}
+	if len(zeroGetResp.Details) != 3 {
+		t.Fatalf("expected 3 details in rapor (including explicit 0 surah), got %d", len(zeroGetResp.Details))
+	}
+	foundAbasaZero := false
+	for _, d := range zeroGetResp.Details {
+		if d.NamaMateri == "Abasa" && d.SkorKelancaran != nil && *d.SkorKelancaran == 0 && d.TotalPoin == 0 {
+			foundAbasaZero = true
+		}
+	}
+	if !foundAbasaZero {
+		t.Fatalf("expected explicit 0 surah Abasa to remain in details, got %+v", zeroGetResp.Details)
+	}
+
+	// V1 explicit zero surah only -> jumlah_materi=1, nilai_akhir=0, detail retained, hasScoredTahfizV1Details=true
+	zeroDetailV1 := `{"jenis_penilaian":"semester","nama_materi":"An-Naba","juz":30,"urutan":3,"skor_hafalan":0,"skor_kelancaran":0,"skor_mad":0,"skor_tajwid":0,"skor_makharijul_huruf":0}`
+	reqZeroV1 := httptest.NewRequest("POST", "/api/guru/siswa/"+siswaIDStr+"/nilai-tahfiz/detail", bytes.NewBufferString(zeroDetailV1))
+	reqZeroV1 = mux.SetURLVars(reqZeroV1, map[string]string{"siswa_id": siswaIDStr})
+	rrZeroV1 := httptest.NewRecorder()
+	AutosaveNilaiTahfizDetailHandler(rrZeroV1, reqZeroV1)
+	if rrZeroV1.Code != http.StatusOK {
+		t.Fatalf("autosave explicit zero V1 expected 200, got %d: %s", rrZeroV1.Code, rrZeroV1.Body.String())
+	}
+	var v1ZeroResp struct {
+		Nilai models.NilaiTahfiz `json:"nilai"`
+	}
+	_ = json.Unmarshal(rrZeroV1.Body.Bytes(), &v1ZeroResp)
+	if v1ZeroResp.Nilai.JumlahMateri != 1 || v1ZeroResp.Nilai.NilaiAkhir != 0 {
+		t.Fatalf("expected V1 jumlah_materi=1 and nilai_akhir=0, got jumlah=%d nilai=%v",
+			v1ZeroResp.Nilai.JumlahMateri, v1ZeroResp.Nilai.NilaiAkhir)
+	}
+	var v1Details []models.NilaiTahfizDetail
+	database.DB.Where("nilai_tahfiz_id = ?", v1ZeroResp.Nilai.ID).Find(&v1Details)
+	if len(v1Details) != 1 || !hasScoredTahfizV1Details(v1Details) {
+		t.Fatalf("expected V1 explicit zero surah to be preserved & counted as scored, got %+v", v1Details)
 	}
 }

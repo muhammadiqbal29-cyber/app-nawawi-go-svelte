@@ -121,6 +121,8 @@ func GetNilaiTahfizV2MasalHandler(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
+		_ = syncSemesterTahfizV2HeaderIfStale(database.DB, &header)
+
 		results = append(results, map[string]interface{}{
 			"nilai":           header,
 			"details":         header.Details,

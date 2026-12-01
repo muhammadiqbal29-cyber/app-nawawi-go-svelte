@@ -125,6 +125,30 @@ export function formatJuzLabel(nilaiHeader, details = []) {
 }
 
 /**
+ * Format sub-judul rapor Ujian Tahfiz dari juz yang diujikan tanpa mengubah daftar surah disetor.
+ *
+ * @param {any} nilaiHeader
+ * @param {string} [fallback="Evaluasi Pembelajaran Juz 30 (Juz 'Amma)"]
+ * @returns {string}
+ */
+export function resolveTahfizSubJudul(
+  nilaiHeader,
+  fallback = "Evaluasi Pembelajaran Juz 30 (Juz 'Amma)"
+) {
+  const raw = nilaiHeader?.juz_yang_diujikan ? String(nilaiHeader.juz_yang_diujikan).trim() : '';
+  if (!raw) return fallback;
+  const selectedJuz = raw
+    .split(',')
+    .map((s) => parseInt(s.trim(), 10))
+    .filter((n) => !Number.isNaN(n));
+  if (selectedJuz.length === 0) return fallback;
+  if (selectedJuz.length === 1 && selectedJuz[0] === 30) {
+    return "Evaluasi Pembelajaran Juz 30 (Juz 'Amma)";
+  }
+  return `Evaluasi Pembelajaran Juz ${selectedJuz.join(', ')}`;
+}
+
+/**
  * Fallback resolver untuk semester dan tahun ajaran dari /api/guru/tahun-ajaran
  * bila endpoint rapor atau mock belum menyertakan objek semester / tahun_ajaran.
  *
