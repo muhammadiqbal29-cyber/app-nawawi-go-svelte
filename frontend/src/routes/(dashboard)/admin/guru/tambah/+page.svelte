@@ -13,7 +13,8 @@
     no_hp: '',
     jam_masuk: '07:00',
     jam_pulang: '16:00',
-    status_aktif: true
+    status_aktif: true,
+    akses_api_siswa: false
   });
 
   let loading = $state(false);
@@ -238,6 +239,13 @@
           <input type="text" id="no_hp" class="form-input" bind:value={formData.no_hp} />
         </div>
       </div>
+
+      <div class="form-group">
+        <label class="checkbox-simple">
+          <input type="checkbox" bind:checked={formData.akses_api_siswa} />
+          <span>Akses API Siswa (Izinkan tarik data siswa live ke Aplikasi Akuntansi)</span>
+        </label>
+      </div>
     </div>
 
     <div class="card">
@@ -441,6 +449,13 @@
   .btn-submit:disabled {
     opacity: 0.6;
     cursor: not-allowed;
+  }
+  .checkbox-simple {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    cursor: pointer;
+    font-weight: 500;
   }
 
   .nested-grid {

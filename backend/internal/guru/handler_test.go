@@ -816,3 +816,180 @@ func TestPresensiAutoApkFlow(t *testing.T) {
 		t.Fatalf("unexpected waktu_pulang: %v", saved.WaktuPulang)
 	}
 }
+
+func TestBulkUpdateAksesAPISiswaHandler(t *testing.T) {
+	setupTestDB()
+	_, guru1ID := seedGuruData()
+
+	user2 := models.User{Email: "ani@test.com", Password: "pass", Role: "guru"}
+	database.DB.Create(&user2)
+	guru2 := models.Guru{
+		UserID:       user2.ID,
+		NamaLengkap:  "Ani",
+		AksesFitur:   "[]",
+		AksesSekolah: "{}",
+		StatusAktif:  true,
+	}
+	database.DB.Create(&guru2)
+
+	// 1. Grant ke guru1 saja
+	grantBody, _ := json.Marshal(map[string]interface{}{
+		"guru_ids":        []int{guru1ID, guru1ID},
+		"akses_api_siswa": true,
+	})
+	req, _ := http.NewRequest("PUT", "/api/guru/akses-api-siswa", bytes.NewBuffer(grantBody))
+	rr := httptest.NewRecorder()
+	http.HandlerFunc(BulkUpdateAksesAPISiswaHandler).ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("grant expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var g1, g2 models.Guru
+	database.DB.First(&g1, guru1ID)
+	database.DB.First(&g2, guru2.ID)
+	if !g1.AksesAPISiswa {
+		t.Fatalf("expected guru1 AksesAPISiswa=true after bulk grant")
+	}
+	if g2.AksesAPISiswa {
+		t.Fatalf("expected guru2 AksesAPISiswa=false")
+	}
+
+	// 2. Revoke dari guru1
+	revokeBody, _ := json.Marshal(map[string]interface{}{
+		"guru_ids":        []int{guru1ID},
+		"akses_api_siswa": false,
+	})
+	reqRev, _ := http.NewRequest("PUT", "/api/guru/akses-api-siswa", bytes.NewBuffer(revokeBody))
+	rrRev := httptest.NewRecorder()
+	http.HandlerFunc(BulkUpdateAksesAPISiswaHandler).ServeHTTP(rrRev, reqRev)
+	if rrRev.Code != http.StatusOK {
+		t.Fatalf("revoke expected 200, got %d: %s", rrRev.Code, rrRev.Body.String())
+	}
+	database.DB.First(&g1, guru1ID)
+	if g1.AksesAPISiswa {
+		t.Fatalf("expected guru1 AksesAPISiswa=false after bulk revoke")
+	}
+
+	// 3. Empty IDs -> 400
+	emptyBody, _ := json.Marshal(map[string]interface{}{"guru_ids": []int{}, "akses_api_siswa": true})
+	reqEmpty, _ := http.NewRequest("PUT", "/api/guru/akses-api-siswa", bytes.NewBuffer(emptyBody))
+	rrEmpty := httptest.NewRecorder()
+	http.HandlerFunc(BulkUpdateAksesAPISiswaHandler).ServeHTTP(rrEmpty, reqEmpty)
+	if rrEmpty.Code != http.StatusBadRequest {
+		t.Fatalf("empty ids expected 400, got %d", rrEmpty.Code)
+	}
+}
+
+func TestUpdateGuruPreservesAndUpdatesAksesAPISiswa(t *testing.T) {
+	setupTestDB()
+	_, guruID := seedGuruData()
+	database.DB.Model(&models.Guru{}).Where("id = ?", guruID).Update("akses_api_siswa", true)
+
+	// PUT tanpa field akses_api_siswa -> tetap true
+	bodyOmitted, _ := json.Marshal(map[string]interface{}{
+		"email":        "budi@test.com",
+		"nama_lengkap": "Budi Tetap",
+		"status_aktif": true,
+	})
+	req1, _ := http.NewRequest("PUT", fmt.Sprintf("/api/guru/%d", guruID), bytes.NewBuffer(bodyOmitted))
+	req1 = mux.SetURLVars(req1, map[string]string{"id": fmt.Sprintf("%d", guruID)})
+	rr1 := httptest.NewRecorder()
+	http.HandlerFunc(UpdateGuruHandler).ServeHTTP(rr1, req1)
+	if rr1.Code != http.StatusOK {
+		t.Fatalf("update omitted expected 200, got %d: %s", rr1.Code, rr1.Body.String())
+	}
+
+	var g models.Guru
+	database.DB.First(&g, guruID)
+	if !g.AksesAPISiswa {
+		t.Fatalf("expected AksesAPISiswa preserved when omitted in PUT")
+	}
+
+	// PUT eksplisit false -> berubah false
+	bodyExplicit, _ := json.Marshal(map[string]interface{}{
+		"email":           "budi@test.com",
+		"nama_lengkap":    "Budi Dicabut",
+		"status_aktif":    true,
+		"akses_api_siswa": false,
+	})
+	req2, _ := http.NewRequest("PUT", fmt.Sprintf("/api/guru/%d", guruID), bytes.NewBuffer(bodyExplicit))
+	req2 = mux.SetURLVars(req2, map[string]string{"id": fmt.Sprintf("%d", guruID)})
+	rr2 := httptest.NewRecorder()
+	http.HandlerFunc(UpdateGuruHandler).ServeHTTP(rr2, req2)
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("update explicit expected 200, got %d", rr2.Code)
+	}
+	database.DB.First(&g, guruID)
+	if g.AksesAPISiswa {
+		t.Fatalf("expected AksesAPISiswa=false when explicitly disabled in PUT")
+	}
+}
+
+func TestGetSekolahForGuruHandler_APISiswa(t *testing.T) {
+	setupTestDB()
+	_, guruID := seedGuruData()
+
+	s1 := models.Sekolah{NamaSekolah: "SD Imam Nawawi", NPSN: "11111111", Jenjang: "SD", Status: "Swasta", Alamat: "Jl A"}
+	s2 := models.Sekolah{NamaSekolah: "SMP Imam Nawawi", NPSN: "22222222", Jenjang: "SMP", Status: "Swasta", Alamat: "Jl B"}
+	database.DB.Create(&s1)
+	database.DB.Create(&s2)
+
+	// 1. Tanpa akses_api_siswa -> 403 saat fitur=api_siswa
+	reqDenied, _ := http.NewRequest("GET", "/api/guru/sekolah?fitur=api_siswa", nil)
+	reqDenied = setGuruContext(reqDenied, "budi@test.com")
+	rrDenied := httptest.NewRecorder()
+	http.HandlerFunc(GetSekolahForGuruHandler).ServeHTTP(rrDenied, reqDenied)
+	if rrDenied.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without akses_api_siswa, got %d: %s", rrDenied.Code, rrDenied.Body.String())
+	}
+
+	// 2. Berikan akses_api_siswa + kosongkan akses_sekolah -> tetap dapat seluruh sekolah saat fitur=api_siswa
+	database.DB.Model(&models.Guru{}).Where("id = ?", guruID).Updates(map[string]interface{}{
+		"akses_api_siswa": true,
+		"akses_sekolah":   "{}",
+		"status_aktif":    true,
+	})
+	reqGranted, _ := http.NewRequest("GET", "/api/guru/sekolah?fitur=api_siswa", nil)
+	reqGranted = setGuruContext(reqGranted, "budi@test.com")
+	rrGranted := httptest.NewRecorder()
+	http.HandlerFunc(GetSekolahForGuruHandler).ServeHTTP(rrGranted, reqGranted)
+	if rrGranted.Code != http.StatusOK {
+		t.Fatalf("expected 200 with akses_api_siswa, got %d: %s", rrGranted.Code, rrGranted.Body.String())
+	}
+	var payload struct {
+		Data []models.Sekolah `json:"data"`
+	}
+	if err := json.Unmarshal(rrGranted.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid json response: %v", err)
+	}
+	if len(payload.Data) != 2 {
+		t.Fatalf("expected 2 sekolah returned for api_siswa, got %d", len(payload.Data))
+	}
+
+	// 3. Guru yang punya akses_sekolah {"1":["paket_alquran"]} memanggil tanpa ?fitur tetap hanya dapat sekolah 1 (web isolation)
+	database.DB.Model(&models.Guru{}).Where("id = ?", guruID).Update("akses_sekolah", fmt.Sprintf(`{"%d":["paket_alquran"]}`, s1.ID))
+	reqWeb, _ := http.NewRequest("GET", "/api/guru/sekolah", nil)
+	reqWeb = setGuruContext(reqWeb, "budi@test.com")
+	rrWeb := httptest.NewRecorder()
+	http.HandlerFunc(GetSekolahForGuruHandler).ServeHTTP(rrWeb, reqWeb)
+	if rrWeb.Code != http.StatusOK {
+		t.Fatalf("expected 200 for web call, got %d", rrWeb.Code)
+	}
+	var webPayload struct {
+		Data []models.Sekolah `json:"data"`
+	}
+	_ = json.Unmarshal(rrWeb.Body.Bytes(), &webPayload)
+	if len(webPayload.Data) != 1 || webPayload.Data[0].ID != s1.ID {
+		t.Fatalf("expected only school 1 for normal web call, got %+v", webPayload.Data)
+	}
+
+	// 4. Guru nonaktif -> 403 meski akses_api_siswa=true
+	database.DB.Model(&models.Guru{}).Where("id = ?", guruID).Update("status_aktif", false)
+	reqInactive, _ := http.NewRequest("GET", "/api/guru/sekolah?fitur=api_siswa", nil)
+	reqInactive = setGuruContext(reqInactive, "budi@test.com")
+	rrInactive := httptest.NewRecorder()
+	http.HandlerFunc(GetSekolahForGuruHandler).ServeHTTP(rrInactive, reqInactive)
+	if rrInactive.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for inactive guru, got %d", rrInactive.Code)
+	}
+}

@@ -16,7 +16,8 @@
     no_hp: '',
     jam_masuk: '07:00',
     jam_pulang: '16:00',
-    status_aktif: true
+    status_aktif: true,
+    akses_api_siswa: false
   });
 
   let loading = $state(false);
@@ -55,6 +56,7 @@
         formData.jam_masuk = data.jam_masuk || '';
         formData.jam_pulang = data.jam_pulang || '';
         formData.status_aktif = data.status_aktif;
+        formData.akses_api_siswa = Boolean(data.akses_api_siswa);
 
         try {
           if (data.akses_sekolah) {
@@ -302,6 +304,13 @@
           <label class="checkbox-simple">
             <input type="checkbox" bind:checked={formData.status_aktif} />
             Akun Aktif (Bisa Login)
+          </label>
+        </div>
+
+        <div class="form-group">
+          <label class="checkbox-simple">
+            <input type="checkbox" bind:checked={formData.akses_api_siswa} />
+            Akses API Siswa (Izinkan tarik data siswa live ke Aplikasi Akuntansi)
           </label>
         </div>
       </div>

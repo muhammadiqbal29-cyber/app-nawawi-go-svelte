@@ -296,12 +296,22 @@ func main() {
 	// Rute Manajemen Guru (Admin)
 	adminRouter.HandleFunc("/guru", middleware.RequireRole("admin")(guru.GetAllGuruHandler)).Methods("GET")
 	adminRouter.HandleFunc("/guru", middleware.RequireRole("admin")(guru.CreateGuruHandler)).Methods("POST")
+	adminRouter.HandleFunc("/guru/akses-api-siswa", middleware.RequireRole("admin")(guru.BulkUpdateAksesAPISiswaHandler)).Methods("PUT", "POST")
 	adminRouter.HandleFunc("/guru/{id:[0-9]+}", middleware.RequireRole("admin")(guru.GetGuruHandler)).Methods("GET")
 	adminRouter.HandleFunc("/guru/{id:[0-9]+}", middleware.RequireRole("admin")(guru.UpdateGuruHandler)).Methods("PUT")
 	adminRouter.HandleFunc("/guru/{id:[0-9]+}", middleware.RequireRole("admin")(guru.DeleteGuruHandler)).Methods("DELETE")
 	adminRouter.HandleFunc("/guru/template-import", middleware.RequireRole("admin")(guru.DownloadTemplateGuruHandler)).Methods("GET")
 	adminRouter.HandleFunc("/guru/import", middleware.RequireRole("admin")(guru.ImportGuruExcelHandler)).Methods("POST")
 	// Rute Nilai Tahfiz (Admin)
+
+	// Endpoint Akses API Siswa (hanya Admin atau Guru aktif yang diberi izin akses_api_siswa)
+	apiRouter.Handle("/guru/sekolah/{sekolah_id}/siswa",
+		middleware.RequireRoleMiddleware("guru", "admin")(
+			middleware.MaintenanceMiddleware()(
+				http.HandlerFunc(middleware.RequireSiswaAPIAccess(siswa.GetSiswaBySekolahHandler)),
+			),
+		),
+	).Methods("GET")
 
 	// Rute Guru (dilindungi middleware secara global)
 	guruRouter := apiRouter.PathPrefix("/guru").Subrouter()
@@ -314,7 +324,6 @@ func main() {
 	guruRouter.HandleFunc("/log-aktivitas/guru", logger.GetDaftarGuruLogAktivitasHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah", guru.GetSekolahForGuruHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah/{id}", sekolah.GetSekolahByIDHandler).Methods("GET")
-	guruRouter.HandleFunc("/sekolah/{sekolah_id}/siswa", siswa.GetSiswaBySekolahHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/kelas", nilai.GetKelasBySekolahForGuruHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/materi-tahfiz", materiTahfiz.GetMateriTahfizAktifHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/materi-tahfiz/all", materiTahfiz.GetMateriTahfizHandler).Methods("GET")

@@ -21,16 +21,17 @@ import (
 
 // DTO
 type GuruRequest struct {
-	Email        string `json:"email" validate:"required,email"`
-	Password     string `json:"password,omitempty" validate:"omitempty,min=6"`
-	NamaLengkap  string `json:"nama_lengkap" validate:"required"`
-	NIK          string `json:"nik"`
-	NoHP         string `json:"no_hp"`
-	JamMasuk     string `json:"jam_masuk"`
-	JamPulang    string `json:"jam_pulang"`
-	AksesFitur   string `json:"akses_fitur"`
-	AksesSekolah string `json:"akses_sekolah"`
-	StatusAktif  bool   `json:"status_aktif"`
+	Email         string `json:"email" validate:"required,email"`
+	Password      string `json:"password,omitempty" validate:"omitempty,min=6"`
+	NamaLengkap   string `json:"nama_lengkap" validate:"required"`
+	NIK           string `json:"nik"`
+	NoHP          string `json:"no_hp"`
+	JamMasuk      string `json:"jam_masuk"`
+	JamPulang     string `json:"jam_pulang"`
+	AksesFitur    string `json:"akses_fitur"`
+	AksesSekolah  string `json:"akses_sekolah"`
+	StatusAktif   bool   `json:"status_aktif"`
+	AksesAPISiswa *bool  `json:"akses_api_siswa"`
 }
 
 func GetAllGuruHandler(w http.ResponseWriter, r *http.Request) {
@@ -104,15 +105,16 @@ func CreateGuruHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		guru := models.Guru{
-			UserID:       user.ID,
-			NamaLengkap:  req.NamaLengkap,
-			NIK:          nikPtr,
-			NoHP:         noHpPtr,
-			JamMasuk:     req.JamMasuk,
-			JamPulang:    req.JamPulang,
-			AksesFitur:   req.AksesFitur,
-			AksesSekolah: req.AksesSekolah,
-			StatusAktif:  req.StatusAktif,
+			UserID:        user.ID,
+			NamaLengkap:   req.NamaLengkap,
+			NIK:           nikPtr,
+			NoHP:          noHpPtr,
+			JamMasuk:      req.JamMasuk,
+			JamPulang:     req.JamPulang,
+			AksesFitur:    req.AksesFitur,
+			AksesSekolah:  req.AksesSekolah,
+			StatusAktif:   req.StatusAktif,
+			AksesAPISiswa: req.AksesAPISiswa != nil && *req.AksesAPISiswa,
 		}
 
 		if err := tx.Create(&guru).Error; err != nil {
@@ -192,6 +194,9 @@ func UpdateGuruHandler(w http.ResponseWriter, r *http.Request) {
 		guru.AksesFitur = req.AksesFitur
 		guru.AksesSekolah = req.AksesSekolah
 		guru.StatusAktif = req.StatusAktif
+		if req.AksesAPISiswa != nil {
+			guru.AksesAPISiswa = *req.AksesAPISiswa
+		}
 
 		if err := tx.Save(&guru).Error; err != nil {
 			return err
@@ -235,6 +240,53 @@ func DeleteGuruHandler(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(map[string]string{"message": "Guru berhasil dipindahkan ke bak sampah"}); err != nil {
 		slog.Error("Gagal encode response", "error", err)
 	}
+}
+
+type BulkAksesAPISiswaRequest struct {
+	GuruIDs       []int `json:"guru_ids"`
+	AksesAPISiswa bool  `json:"akses_api_siswa"`
+}
+
+// BulkUpdateAksesAPISiswaHandler memperbarui hak akses API siswa untuk daftar guru yang dipilih admin.
+func BulkUpdateAksesAPISiswaHandler(w http.ResponseWriter, r *http.Request) {
+	var req BulkAksesAPISiswaRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		response.Error(w, http.StatusBadRequest, "Request tidak valid", err)
+		return
+	}
+
+	seen := make(map[int]struct{}, len(req.GuruIDs))
+	cleanIDs := make([]int, 0, len(req.GuruIDs))
+	for _, id := range req.GuruIDs {
+		if id > 0 {
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
+				cleanIDs = append(cleanIDs, id)
+			}
+		}
+	}
+	if len(cleanIDs) == 0 {
+		response.Error(w, http.StatusBadRequest, "Pilih minimal satu guru yang valid", nil)
+		return
+	}
+
+	tx := database.DB.WithContext(r.Context()).Model(&models.Guru{}).
+		Where("id IN ?", cleanIDs).
+		Update("akses_api_siswa", req.AksesAPISiswa)
+	if tx.Error != nil {
+		response.Error(w, http.StatusInternalServerError, "Gagal memperbarui akses API siswa", tx.Error)
+		return
+	}
+
+	msg := "Akses API Siswa berhasil dicabut"
+	if req.AksesAPISiswa {
+		msg = "Akses API Siswa berhasil diberikan"
+	}
+	response.JSON(w, http.StatusOK, map[string]interface{}{
+		"message":         msg,
+		"updated":         tx.RowsAffected,
+		"akses_api_siswa": req.AksesAPISiswa,
+	})
 }
 
 // ---------------------------------------------------------
@@ -292,6 +344,29 @@ func GetMeProfileHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func writeGuruSekolahListResponse(w http.ResponseWriter, list []models.Sekolah) {
+	if list == nil {
+		list = []models.Sekolah{}
+	}
+	totalPages := 0
+	if len(list) > 0 {
+		totalPages = 1
+	}
+	res := map[string]interface{}{
+		"data": list,
+		"meta": map[string]interface{}{
+			"total":       len(list),
+			"page":        1,
+			"limit":       100,
+			"total_pages": totalPages,
+		},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(res); err != nil {
+		slog.Error("Gagal encode response", "error", err)
+	}
+}
+
 func GetSekolahForGuruHandler(w http.ResponseWriter, r *http.Request) {
 	guruObj, err := GetGuruFromContext(r)
 	if err != nil {
@@ -303,6 +378,21 @@ func GetSekolahForGuruHandler(w http.ResponseWriter, r *http.Request) {
 	if filterFitur == "" {
 		filterFitur = r.Header.Get("X-Filter-Fitur")
 	}
+
+	if filterFitur == "api_siswa" {
+		if !guruObj.StatusAktif || !guruObj.AksesAPISiswa {
+			response.Error(w, http.StatusForbidden, "Akun guru ini belum memiliki izin Akses API Siswa dari Admin SIAKAD", nil)
+			return
+		}
+		var list []models.Sekolah
+		if err := database.DB.WithContext(r.Context()).Order("id ASC").Find(&list).Error; err != nil {
+			http.Error(w, "Gagal mengambil data sekolah", http.StatusInternalServerError)
+			return
+		}
+		writeGuruSekolahListResponse(w, list)
+		return
+	}
+
 	var allowedIDs []int
 
 	if guruObj.AksesSekolah != "" {
@@ -330,18 +420,16 @@ func GetSekolahForGuruHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(allowedIDs) == 0 {
-		// Return empty list if no access
-		w.Header().Set("Content-Type", "application/json")
-		/* #nosec G104 */
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"data": []models.Sekolah{},
-			"meta": map[string]interface{}{
-				"total":       0,
-				"page":        1,
-				"limit":       100,
-				"total_pages": 0,
-			},
-		})
+		if filterFitur == "" && guruObj.StatusAktif && guruObj.AksesAPISiswa {
+			var list []models.Sekolah
+			if err := database.DB.WithContext(r.Context()).Order("id ASC").Find(&list).Error; err != nil {
+				http.Error(w, "Gagal mengambil data sekolah", http.StatusInternalServerError)
+				return
+			}
+			writeGuruSekolahListResponse(w, list)
+			return
+		}
+		writeGuruSekolahListResponse(w, []models.Sekolah{})
 		return
 	}
 
@@ -351,20 +439,7 @@ func GetSekolahForGuruHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res := map[string]interface{}{
-		"data": list,
-		"meta": map[string]interface{}{
-			"total":       len(list),
-			"page":        1,
-			"limit":       100,
-			"total_pages": 1,
-		},
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(res); err != nil {
-		slog.Error("Gagal encode response", "error", err)
-	}
+	writeGuruSekolahListResponse(w, list)
 }
 
 // Haversine formula

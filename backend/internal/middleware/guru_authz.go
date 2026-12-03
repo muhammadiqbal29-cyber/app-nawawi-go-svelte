@@ -168,6 +168,38 @@ func RequirePresensiManager(next http.HandlerFunc) http.HandlerFunc {
 	})
 }
 
+// RequireSiswaAPIAccess allows administrators or active teachers explicitly granted akses_api_siswa.
+func RequireSiswaAPIAccess(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		role, _ := r.Context().Value("role").(string)
+		if role == "admin" || role == "superadmin" {
+			next(w, r)
+			return
+		}
+		if role != "guru" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "Akses ditolak"})
+			return
+		}
+		uid, ok := r.Context().Value("user_id").(int)
+		var g models.Guru
+		if !ok || database.DB.WithContext(r.Context()).Where("user_id = ? AND status_aktif = ?", uid, true).First(&g).Error != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "Akun guru tidak aktif atau tidak ditemukan"})
+			return
+		}
+		if !g.AksesAPISiswa {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "Akun guru belum memiliki izin Akses API Siswa"})
+			return
+		}
+		next(w, r)
+	}
+}
+
 // VerifyGuruAccessJSON is exported so handlers can use it to verify payload data
 func VerifyGuruAccessJSON(w http.ResponseWriter, r *http.Request, sekolahID int) bool {
 	return verifyGuruAccess(w, r, strconv.Itoa(sekolahID))

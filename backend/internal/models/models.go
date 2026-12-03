@@ -448,10 +448,11 @@ type Guru struct {
 	NoHP         *string   `gorm:"type:varchar(20)" json:"no_hp"`
 	JamMasuk     string    `gorm:"type:varchar(5)" json:"jam_masuk"`
 	JamPulang    string    `gorm:"type:varchar(5)" json:"jam_pulang"`
-	AksesFitur   string    `gorm:"type:json" json:"akses_fitur"`
-	AksesSekolah string    `gorm:"type:json" json:"akses_sekolah"`
-	StatusAktif  bool      `gorm:"type:tinyint(1);not null;default:1" json:"status_aktif"`
-	CreatedAt    time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
+	AksesFitur    string    `gorm:"type:json" json:"akses_fitur"`
+	AksesSekolah  string    `gorm:"type:json" json:"akses_sekolah"`
+	StatusAktif   bool      `gorm:"type:tinyint(1);not null;default:1" json:"status_aktif"`
+	AksesAPISiswa bool      `gorm:"type:tinyint(1);not null;default:0" json:"akses_api_siswa"`
+	CreatedAt     time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
 	UpdatedAt    time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"updated_at"`
 
 	User User `gorm:"foreignKey:UserID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT;" json:"user"`
