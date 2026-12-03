@@ -340,12 +340,12 @@ export function createTahfizStatusLoader({ version = 'v1', jenisPenilaian = 'sem
       const totalPoin = details.reduce((sum, d) => sum + Number(d.total_poin || 0), 0);
       let avg = 0;
       if (header.nilai_akhir !== undefined && header.nilai_akhir !== null) {
-        avg = Math.round(Number(header.nilai_akhir));
+        avg = Number(header.nilai_akhir);
       } else if (details.length > 0) {
         if (version === 'v2') {
-          avg = Math.round(totalPoin / 3 / details.length);
+          avg = totalPoin / 3 / details.length;
         } else {
-          avg = Math.round((totalPoin * 4) / details.length);
+          avg = (totalPoin * 4) / details.length;
         }
       }
 

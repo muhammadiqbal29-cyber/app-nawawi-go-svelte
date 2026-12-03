@@ -160,6 +160,8 @@ func GetNilaiTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	syncHeaderPredikat(database.DB, &models.NilaiTasmi{}, header.ID, header.SekolahID, header.JenisPenilaian, header.JumlahMateri, header.NilaiAkhir, &header.Predikat, nil)
+
 	resp := map[string]interface{}{
 		"nilai":           header,
 		"details":         header.Details,
@@ -479,6 +481,7 @@ func GetRiwayatTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, http.StatusInternalServerError, "Gagal mengambil riwayat tasmi", err)
 		return
 	}
+	syncTasmiListPredikats(database.DB, headers)
 	response.JSON(w, http.StatusOK, map[string]interface{}{
 		"riwayat": headers,
 	})
@@ -529,6 +532,7 @@ func GetRiwayatTasmiV2BySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, http.StatusInternalServerError, "Gagal mengambil riwayat tasmi", err)
 		return
 	}
+	syncTasmiV2ListPredikats(database.DB, headers)
 	response.JSON(w, http.StatusOK, map[string]interface{}{
 		"riwayat": headers,
 	})
@@ -576,6 +580,7 @@ func GetRekapTasmiKelasHandler(w http.ResponseWriter, r *http.Request) {
 			"siswa_id IN ? AND sekolah_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
 			siswaIDs, sekolahID, "semester", "Ujian Tasmi",
 		).Order("tahun_ajaran_id DESC, semester_id DESC, tahap DESC").Find(&headers)
+		syncTasmiListPredikats(database.DB, headers)
 	}
 
 	response.JSON(w, http.StatusOK, map[string]interface{}{
@@ -623,6 +628,7 @@ func GetRekapTasmiV2KelasHandler(w http.ResponseWriter, r *http.Request) {
 			"siswa_id IN ? AND sekolah_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
 			siswaIDs, sekolahID, "semester", "Ujian Tasmi",
 		).Order("tahun_ajaran_id DESC, semester_id DESC, tahap DESC").Find(&headers)
+		syncTasmiV2ListPredikats(database.DB, headers)
 	}
 
 	response.JSON(w, http.StatusOK, map[string]interface{}{

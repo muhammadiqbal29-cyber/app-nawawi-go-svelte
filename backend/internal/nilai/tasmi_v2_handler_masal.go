@@ -124,6 +124,8 @@ func GetNilaiTasmiV2MasalHandler(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
+		syncHeaderPredikat(database.DB, &models.NilaiTasmiV2{}, header.ID, header.SekolahID, header.JenisPenilaian, header.JumlahMateri, header.NilaiAkhir, &header.Predikat, nil)
+
 		results = append(results, map[string]interface{}{
 			"nilai":           header,
 			"details":         header.Details,

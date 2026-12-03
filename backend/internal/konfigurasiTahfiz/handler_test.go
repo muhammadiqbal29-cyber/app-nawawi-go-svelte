@@ -208,3 +208,73 @@ func TestUpsertKonfigurasi_InvalidJSON(t *testing.T) {
 		t.Errorf("expected 400, got %d", rr.Code)
 	}
 }
+
+func TestUpsertKonfigurasiNilaiTahfizHandler_RecalculatesExistingPredikats(t *testing.T) {
+	setupTestDB()
+
+	database.DB.Create(&models.Sekolah{NamaSekolah: "SD Islam Imam Nawawi"})
+	database.DB.Create(&models.NilaiTasmi{
+		SiswaID:        171,
+		SekolahID:      1,
+		TahunAjaranID:  1,
+		SemesterID:     1,
+		JenisPenilaian: "semester",
+		MataPelajaran:  "Ujian Tasmi",
+		Tahap:          1,
+		JumlahMateri:   37,
+		NilaiAkhir:     84.43,
+		Predikat:       "جَيِّد جِدًّا",
+	})
+	database.DB.Create(&models.NilaiTahfiz{
+		SiswaID:        171,
+		SekolahID:      1,
+		TahunAjaranID:  1,
+		SemesterID:     1,
+		JenisPenilaian: "kelulusan",
+		MataPelajaran:  "Tahfiz",
+		JumlahMateri:   37,
+		NilaiAkhir:     84.43,
+		Predikat:       "جَيِّد جِدًّا",
+	})
+
+	payload := map[string]interface{}{
+		"jenis_penilaian":         "kelulusan",
+		"pembagi":                 1,
+		"juz_kelulusan":           "30",
+		"tingkat_level_kelulusan": []int{6},
+		"kriteria_penilaian": []map[string]interface{}{
+			{"min": 100, "max": 100, "arab": "مُمْتَاز", "indo": "Mumtaz"},
+			{"min": 90, "max": 99, "arab": "جَيِّد جِدًّا", "indo": "Jayyid Jiddan"},
+			{"min": 70, "max": 89, "arab": "جَيِّد", "indo": "Jayyid"},
+			{"min": 50, "max": 69, "arab": "مَقْبُول", "indo": "Maqbul"},
+			{"min": 0, "max": 49, "arab": "رَاسِب", "indo": "Rasib"},
+		},
+		"aktif": true,
+	}
+	body, _ := json.Marshal(payload)
+
+	req, _ := http.NewRequest("POST", "/api/konfigurasi-tahfiz/1", bytes.NewBuffer(body))
+	req = mux.SetURLVars(req, map[string]string{"sekolah_id": "1"})
+	rr := httptest.NewRecorder()
+
+	http.HandlerFunc(UpsertKonfigurasiNilaiTahfizHandler).ServeHTTP(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var tasmi models.NilaiTasmi
+	if err := database.DB.First(&tasmi).Error; err != nil {
+		t.Fatalf("failed to load NilaiTasmi: %v", err)
+	}
+	if tasmi.Predikat != "جَيِّد" {
+		t.Fatalf("expected NilaiTasmi predikat updated to 'جَيِّد', got %q", tasmi.Predikat)
+	}
+
+	var tahfiz models.NilaiTahfiz
+	if err := database.DB.First(&tahfiz).Error; err != nil {
+		t.Fatalf("failed to load NilaiTahfiz: %v", err)
+	}
+	if tahfiz.Predikat != "جَيِّد" {
+		t.Fatalf("expected NilaiTahfiz predikat updated to 'جَيِّد', got %q", tahfiz.Predikat)
+	}
+}

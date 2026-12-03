@@ -554,6 +554,7 @@ func syncSemesterTahfizHeaderIfStale(db *gorm.DB, header *models.NilaiTahfiz) er
 		return nil
 	}
 	if header.JenisPenilaian == JenisPenilaianKelulusan || header.PembaginYangDigunakan <= 0 {
+		syncHeaderPredikat(db, &models.NilaiTahfiz{}, header.ID, header.SekolahID, header.JenisPenilaian, header.JumlahMateri, header.NilaiAkhir, &header.Predikat, nil)
 		return nil
 	}
 	return db.Transaction(func(tx *gorm.DB) error {

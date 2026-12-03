@@ -95,7 +95,7 @@ func calculateNilaiTahfizV2Header(header *models.NilaiTahfizV2, details []models
 	// Average per material: (totalPoin / 3.0) / pembagi
 	nilai := (float64(totalPoin) / 3.0) / float64(pembagi)
 	header.NilaiAkhir = math.Round(nilai*100) / 100
-	header.Predikat = models.GetPredikatNilai(int(math.Round(header.NilaiAkhir)), kriteria)
+	header.Predikat = models.GetPredikatNilaiFloat(header.NilaiAkhir, kriteria)
 }
 
 func validateSkorTasmiDetailV2(d models.NilaiTasmiDetailV2) error {
@@ -182,5 +182,5 @@ func calculateNilaiTasmiV2Header(header *models.NilaiTasmiV2, details []models.N
 
 	nilai := (float64(totalPoin) / 3.0) / float64(pembagi)
 	header.NilaiAkhir = math.Round(nilai*100) / 100
-	header.Predikat = models.GetPredikatNilai(int(math.Round(header.NilaiAkhir)), kriteria)
+	header.Predikat = models.GetPredikatNilaiFloat(header.NilaiAkhir, kriteria)
 }

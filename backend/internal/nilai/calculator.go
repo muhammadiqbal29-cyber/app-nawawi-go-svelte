@@ -151,7 +151,7 @@ func calculateNilaiTahfizHeader(header *models.NilaiTahfiz, details []models.Nil
 
 	nilai := (float64(totalPoin) * 4) / float64(pembagi)
 	header.NilaiAkhir = math.Round(nilai*100) / 100
-	header.Predikat = models.GetPredikatNilai(int(math.Round(header.NilaiAkhir)), kriteria)
+	header.Predikat = models.GetPredikatNilaiFloat(header.NilaiAkhir, kriteria)
 }
 
 func validateSkorTasmiDetail(d models.NilaiTasmiDetail) error {
@@ -250,24 +250,9 @@ func calculateNilaiTasmiHeader(header *models.NilaiTasmi, details []models.Nilai
 
 	nilai := (float64(totalPoin) * 4) / float64(pembagi)
 	header.NilaiAkhir = math.Round(nilai*100) / 100
-	header.Predikat = models.GetPredikatNilai(int(math.Round(header.NilaiAkhir)), kriteria)
+	header.Predikat = models.GetPredikatNilaiFloat(header.NilaiAkhir, kriteria)
 }
 
 func GetKriteriaPenilaian(sekolahID int, jenisPenilaian string) []models.KriteriaPenilaianItem {
-	var konfig models.KonfigurasiNilaiTahfiz
-	if err := database.DB.Where("sekolah_id = ? AND jenis_penilaian = ?", sekolahID, jenisPenilaian).First(&konfig).Error; err == nil {
-		if konfig.KriteriaPenilaian != "" && konfig.KriteriaPenilaian != "[]" {
-			return models.DecodeKriteria(konfig.KriteriaPenilaian)
-		}
-	}
-	// Konfigurasi Predikat Nilai Rapor Tahfiz & Tasmi' disimpan bersama di baris jenis_penilaian = 'kelulusan'.
-	if jenisPenilaian != "kelulusan" {
-		var kelKonfig models.KonfigurasiNilaiTahfiz
-		if err := database.DB.Where("sekolah_id = ? AND jenis_penilaian = ?", sekolahID, "kelulusan").First(&kelKonfig).Error; err == nil {
-			if kelKonfig.KriteriaPenilaian != "" && kelKonfig.KriteriaPenilaian != "[]" {
-				return models.DecodeKriteria(kelKonfig.KriteriaPenilaian)
-			}
-		}
-	}
-	return models.GetDefaultKriteria()
+	return GetKriteriaPenilaianFromDB(database.DB, sekolahID, jenisPenilaian)
 }

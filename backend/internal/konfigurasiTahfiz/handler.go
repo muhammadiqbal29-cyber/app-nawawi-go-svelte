@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/models"
+	"siakad-nawawi-be/internal/nilai"
 	"siakad-nawawi-be/internal/response"
 	"siakad-nawawi-be/internal/utils"
 )
@@ -176,6 +177,9 @@ func UpsertKonfigurasiNilaiTahfizHandler(w http.ResponseWriter, r *http.Request)
 
 	totalSiswaKelulusan := countSiswaKelulusan(sekolahID)
 
+	encodedKriteria := models.EncodeKriteria(payload.KriteriaPenilaian)
+	statusCode := http.StatusOK
+
 	var konfig models.KonfigurasiNilaiTahfiz
 	err = database.DB.Where(
 		"sekolah_id = ? AND jenis_penilaian = ?",
@@ -192,28 +196,35 @@ func UpsertKonfigurasiNilaiTahfizHandler(w http.ResponseWriter, r *http.Request)
 			Pembagi:               payload.Pembagi,
 			JuzKelulusan:          payload.JuzKelulusan,
 			TingkatLevelKelulusan: encodeTingkatLevels(payload.TingkatLevelKelulusan),
-			KriteriaPenilaian:     models.EncodeKriteria(payload.KriteriaPenilaian),
+			KriteriaPenilaian:     encodedKriteria,
 			Aktif:                 aktif,
 		}
 		if err := database.DB.Create(&konfig).Error; err != nil {
 			response.Error(w, http.StatusInternalServerError, "Gagal menyimpan konfigurasi nilai tahfiz", err)
 			return
 		}
-		response.JSON(w, http.StatusCreated, toKonfigurasiNilaiTahfizResponse(konfig, totalSiswaKelulusan))
-		return
+		statusCode = http.StatusCreated
+	} else {
+		konfig.Pembagi = payload.Pembagi
+		konfig.JuzKelulusan = payload.JuzKelulusan
+		konfig.TingkatLevelKelulusan = encodeTingkatLevels(payload.TingkatLevelKelulusan)
+		konfig.KriteriaPenilaian = encodedKriteria
+		konfig.Aktif = aktif
+		if err := database.DB.Save(&konfig).Error; err != nil {
+			response.Error(w, http.StatusInternalServerError, "Gagal menyimpan konfigurasi nilai tahfiz", err)
+			return
+		}
 	}
 
-	konfig.Pembagi = payload.Pembagi
-	konfig.JuzKelulusan = payload.JuzKelulusan
-	konfig.TingkatLevelKelulusan = encodeTingkatLevels(payload.TingkatLevelKelulusan)
-	konfig.KriteriaPenilaian = models.EncodeKriteria(payload.KriteriaPenilaian)
-	konfig.Aktif = aktif
-	if err := database.DB.Save(&konfig).Error; err != nil {
-		response.Error(w, http.StatusInternalServerError, "Gagal menyimpan konfigurasi nilai tahfiz", err)
-		return
+	if jenisPenilaian == jenisPenilaianKelulusan {
+		// Pastikan baris semester lama tidak menyimpan kriteria usang yang menimpa kriteria sekolah terbaru.
+		_ = database.DB.Model(&models.KonfigurasiNilaiTahfiz{}).
+			Where("sekolah_id = ? AND jenis_penilaian <> ?", sekolahID, jenisPenilaianKelulusan).
+			Update("kriteria_penilaian", encodedKriteria).Error
 	}
+	_ = nilai.SyncSchoolPredikats(database.DB, sekolahID)
 
-	response.JSON(w, http.StatusOK, toKonfigurasiNilaiTahfizResponse(konfig, totalSiswaKelulusan))
+	response.JSON(w, statusCode, toKonfigurasiNilaiTahfizResponse(konfig, totalSiswaKelulusan))
 }
 
 func sekolahIDFromRequest(r *http.Request) (int, error) {

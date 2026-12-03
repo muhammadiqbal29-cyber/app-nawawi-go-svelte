@@ -445,3 +445,153 @@ export function formatSambungAyatValue(item) {
   }
   return pred || '-';
 }
+
+export const DEFAULT_TAHFIZ_KRITERIA = [
+  { min: 90, max: 100, arab: 'مُمْتَاز', indo: 'Istimewa' },
+  { min: 80, max: 89, arab: 'جَيِّد جِدًّا', indo: 'Sangat Baik' },
+  { min: 70, max: 79, arab: 'جَيِّد', indo: 'Baik' },
+  { min: 60, max: 69, arab: 'مَقْبُول', indo: 'Cukup' },
+  { min: 0, max: 59, arab: 'رَاسِب', indo: 'Mengulang' }
+];
+
+/**
+ * Bulatkan angka skor hingga maksimal 2 angka di belakang koma (mis. 84.43),
+ * sekaligus mempertahankan bilangan bulat tanpa nol desimal berlebih.
+ *
+ * @param {any} val
+ * @returns {number | null}
+ */
+export function roundScore2(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const num = Number(val);
+  if (!Number.isFinite(num)) return null;
+  return Number(num.toFixed(2));
+}
+
+/**
+ * Hitung skor rata-rata rapor Tahfiz/Tasmi/Kelulusan dengan mempertahankan 2 desimal.
+ *
+ * @param {any} nilaiHeader
+ * @param {Array<any>} [details=[]]
+ * @param {{ version?: 'v1' | 'v2', divisor?: number | null, nullWhenEmpty?: boolean }} [options={}]
+ * @returns {number | null}
+ */
+export function computeTahfizAverageScore(
+  nilaiHeader,
+  details = [],
+  { version = 'v1', divisor = null, nullWhenEmpty = false } = {}
+) {
+  if (nilaiHeader?.nilai_akhir != null) {
+    return roundScore2(nilaiHeader.nilai_akhir);
+  }
+  const count = Array.isArray(details) ? details.length : 0;
+  if (count === 0) {
+    return nullWhenEmpty ? null : 0;
+  }
+  const denom = divisor && divisor > 0 ? divisor : count;
+  const totalPoin = details.reduce((sum, d) => sum + (Number(d?.total_poin) || 0), 0);
+  const raw = version === 'v2' ? totalPoin / 3 / denom : (totalPoin * 4) / denom;
+  return roundScore2(raw);
+}
+
+/**
+ * Cek apakah rapor memiliki minimal satu materi bernilai (termasuk nilai 0 yang diisi sengaja).
+ *
+ * @param {any} nilaiHeader
+ * @param {Array<any>} [details=[]]
+ * @returns {boolean}
+ */
+export function hasScoredDetailRows(nilaiHeader, details = []) {
+  if (Number(nilaiHeader?.jumlah_materi || 0) > 0) return true;
+  if (nilaiHeader?.nilai_akhir != null && Number(nilaiHeader.nilai_akhir) > 0) return true;
+  return (
+    Array.isArray(details) &&
+    details.some((d) => d?.total_poin !== null && d?.total_poin !== undefined)
+  );
+}
+
+/**
+ * Tentukan predikat Arab dari skor akhir mengikuti konfigurasi kriteria penilaian sekolah.
+ *
+ * @param {any} score
+ * @param {Array<any>} [kriteriaPenilaian=[]]
+ * @param {boolean} [hasScoredData=true]
+ * @returns {string}
+ */
+export function resolveKriteriaPredicate(score, kriteriaPenilaian = [], hasScoredData = true) {
+  if (!hasScoredData || score === null || score === undefined || score === '') return '';
+  const numeric = Number(score);
+  if (!Number.isFinite(numeric)) return '';
+  const items =
+    Array.isArray(kriteriaPenilaian) && kriteriaPenilaian.length > 0
+      ? kriteriaPenilaian
+      : DEFAULT_TAHFIZ_KRITERIA;
+  for (const k of items) {
+    if (numeric >= Number(k.min) && numeric <= Number(k.max)) {
+      return k.arab || '';
+    }
+  }
+  const rounded = Math.round(numeric);
+  for (const k of items) {
+    if (rounded >= Number(k.min) && rounded <= Number(k.max)) {
+      return k.arab || '';
+    }
+  }
+  return '';
+}
+
+/**
+ * Cek apakah satu baris riwayat Tasmi sudah memiliki penilaian nyata.
+ *
+ * @param {any} item
+ * @returns {boolean}
+ */
+export function isScoredTasmiHistoryItem(item) {
+  if (!item) return false;
+  if (Number(item.jumlah_materi || 0) > 0 || Number(item.nilai_akhir || 0) > 0) return true;
+  return (
+    Array.isArray(item.details) &&
+    item.details.some((d) => d?.total_poin !== null && d?.total_poin !== undefined)
+  );
+}
+
+/**
+ * Pilih tahap awal rapor Tasmi: utamakan tahap tertinggi yang sudah memiliki nilai,
+ * lalu fallback ke tahap tertinggi di riwayat bila semua masih kosong.
+ *
+ * @param {Array<any>} [riwayatList=[]]
+ * @returns {number}
+ */
+export function resolveInitialTasmiTahap(riwayatList = []) {
+  if (!Array.isArray(riwayatList) || riwayatList.length === 0) return 1;
+  const scored = riwayatList.filter(isScoredTasmiHistoryItem);
+  const pool = scored.length > 0 ? scored : riwayatList;
+  return pool.reduce((max, item) => {
+    const t = Number(item?.tahap || 0);
+    return t > max ? t : max;
+  }, 1);
+}
+
+/**
+ * Cocokkan entri riwayat Tasmi untuk tahap tertentu, memprioritaskan periode URL bila ada.
+ *
+ * @param {Array<any>} [riwayatList=[]]
+ * @param {number | string} [tahap=1]
+ * @param {number | string} [paramTaId='']
+ * @param {number | string} [paramSemId='']
+ * @returns {any}
+ */
+export function matchTasmiHistoryEntry(riwayatList = [], tahap = 1, paramTaId = '', paramSemId = '') {
+  if (!Array.isArray(riwayatList) || riwayatList.length === 0) return null;
+  const targetTahap = parseInt(String(tahap), 10);
+  if (paramTaId && paramSemId) {
+    const exact = riwayatList.find(
+      (r) =>
+        Number(r?.tahap) === targetTahap &&
+        String(r?.tahun_ajaran_id) === String(paramTaId) &&
+        String(r?.semester_id) === String(paramSemId)
+    );
+    if (exact) return exact;
+  }
+  return riwayatList.find((r) => Number(r?.tahap) === targetTahap) || null;
+}

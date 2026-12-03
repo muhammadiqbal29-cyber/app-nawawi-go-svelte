@@ -99,6 +99,8 @@ func GetNilaiTasmiV2BySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	syncHeaderPredikat(database.DB, &models.NilaiTasmiV2{}, header.ID, header.SekolahID, header.JenisPenilaian, header.JumlahMateri, header.NilaiAkhir, &header.Predikat, nil)
+
 	resp := map[string]interface{}{
 		"nilai":           header,
 		"details":         header.Details,

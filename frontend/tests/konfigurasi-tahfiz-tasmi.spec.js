@@ -257,4 +257,130 @@ test.describe("Konfigurasi Tahfiz & Tasmi' Sederhana", () => {
     const row = page.locator('tr.tfoot-row', { hasText: 'Rata-rata Nilai (Skala 100)' });
     await expect(row.locator('.tfoot-value')).toHaveText('100');
   });
+
+  test("Rapor Tasmi mempertahankan 2 angka di belakang koma (84.43) dan predikat konsisten mengikuti konfigurasi sekolah", async ({
+    page
+  }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('siakad_role', 'guru');
+      localStorage.setItem('siakad_active_sekolah_id', '3');
+    });
+
+    const customKriteria = [
+      { min: 100, max: 100, arab: 'مُمْتَاز', indo: 'Mumtaz' },
+      { min: 90, max: 99, arab: 'جَيِّد جِدًّا', indo: 'Jayyid Jiddan' },
+      { min: 70, max: 89, arab: 'جَيِّد', indo: 'Jayyid' },
+      { min: 50, max: 69, arab: 'مَقْبُول', indo: 'Maqbul' },
+      { min: 0, max: 49, arab: 'رَاسِب', indo: 'Rasib' }
+    ];
+
+    const tahfizDetails = [
+      {
+        nama_materi: "An-Naba'",
+        juz: 30,
+        urutan: 1,
+        skor_hafalan: 5,
+        skor_kelancaran: 5,
+        skor_mad: 4,
+        skor_tajwid: 4,
+        skor_makharijul_huruf: 4,
+        total_poin: 22
+      }
+    ];
+
+    await page.route('http://localhost:8080/api/**', async (route) => {
+      const url = route.request().url();
+      const json = (data) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
+
+      if (url.includes('/api/system/status')) return json({ maintenance_mode: false });
+      if (url.includes('/api/me')) return json({ id: 1, role: 'guru', nama: 'Ust. Muhammad Rasyid' });
+      if (url.includes('/konfigurasi-nilai-tahfiz')) {
+        return json({ kriteria_penilaian: customKriteria, pembagi: 48, juz_kelulusan: '29,30' });
+      }
+      if (url.includes('/materi-tahfiz')) {
+        return json([{ id: 1, nama_materi: "An-Naba'", juz: 30, urutan: 1, aktif: true }]);
+      }
+      if (url.includes('/catatan-rapor')) return json({ catatan: '' });
+      if (url.includes('/api/guru/sekolah/3')) {
+        return json({ id: 3, nama_sekolah: 'SD ISLAM IMAM NAWAWI', kepala_sekolah: 'Kepala Sekolah' });
+      }
+      if (url.includes('/riwayat-tasmi')) {
+        return json({
+          riwayat: [
+            {
+              id: 844,
+              tahap: 2,
+              tahun_ajaran_id: 2,
+              semester_id: 3,
+              juz_yang_diujikan: '30',
+              jumlah_materi: 0,
+              nilai_akhir: 0,
+              predikat: '',
+              catatan: 'Belum dinilai'
+            },
+            {
+              id: 843,
+              tahap: 1,
+              tahun_ajaran_id: 2,
+              semester_id: 3,
+              juz_yang_diujikan: '30',
+              jumlah_materi: 37,
+              nilai_akhir: 84.43,
+              predikat: 'جَيِّد جِدًّا',
+              catatan: "Pencapaian yang baik dalam ujian Tasmi'."
+            }
+          ]
+        });
+      }
+      if (url.includes('/nilai-tasmi?')) {
+        const isTahap2 = url.includes('tahap=2');
+        return json({
+          siswa: { id: 171, nama_lengkap: 'ABDULLOH', nis: '20210025', nisn: '0147672162' },
+          sekolah: { id: 3, nama_sekolah: 'SD ISLAM IMAM NAWAWI' },
+          kelas: { id: 10, tingkat: 'VI', nama_kelas: 'VI (enam)' },
+          riwayat: { id: 1, kelas_id: 10, rombel: 'A' },
+          semester: { id: 3, tipe_semester: 'Ganjil' },
+          tahun_ajaran: { id: 2, nama_tahun: '2026/2027' },
+          nilai: isTahap2
+            ? {
+                id: 844,
+                tahap: 2,
+                juz_yang_diujikan: '30',
+                jumlah_materi: 0,
+                nilai_akhir: 0,
+                predikat: ''
+              }
+            : {
+                id: 843,
+                tahap: 1,
+                juz_yang_diujikan: '30',
+                jumlah_materi: 37,
+                nilai_akhir: 84.43,
+                predikat: 'جَيِّد'
+              },
+          details: isTahap2 ? [] : tahfizDetails
+        });
+      }
+      return json([]);
+    });
+
+    await page.goto(
+      '/guru/rapor/tasmi/171?sekolah_id=3&tahun_ajaran_id=2&semester_id=3&nama=ABDULLOH&nis=20210025&nisn=0147672162',
+      { waitUntil: 'networkidle' }
+    );
+
+    // Auto-set harus memilih Tahap 1 yang bernilai (bukan Tahap 2 yang masih 0)
+    await expect(page.locator('.settings-box select')).toHaveValue('1');
+
+    // Nilai rata-rata di rapor tetap menampilkan 84.43 (tidak dibulatkan jadi 84)
+    const avgRow = page.locator('tr.tfoot-row', { hasText: 'Rata-rata Nilai (Skala 100)' });
+    await expect(avgRow.locator('.tfoot-value')).toHaveText('84.43');
+
+    // Predikat di Riwayat dan Rapor sama-sama mengikuti konfigurasi sekolah (70-89 => Jayyid)
+    await expect(page.locator('#predicate-arabic')).toHaveText('جَيِّد');
+    const riwayatTahap1Row = page.locator('.riwayat-box tbody tr', { hasText: 'Tahap 1' });
+    await expect(riwayatTahap1Row.locator('td').nth(2)).toHaveText('جَيِّد');
+    await expect(riwayatTahap1Row.locator('td').nth(3)).toHaveText('84.43');
+  });
 });

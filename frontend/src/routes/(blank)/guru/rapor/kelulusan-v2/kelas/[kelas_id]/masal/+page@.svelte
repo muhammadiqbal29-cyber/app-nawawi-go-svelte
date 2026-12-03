@@ -9,13 +9,16 @@
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
   import {
+    computeTahfizAverageScore,
     extractSekolahKopConfig,
     fetchPeriodLabels,
     formatJuzLabel,
     formatKelasLabel,
     formatNisNisn,
     formatSemesterLabel,
-    formatTahunAjaranLabel
+    formatTahunAjaranLabel,
+    hasScoredDetailRows,
+    resolveKriteriaPredicate
   } from '$lib/components/rapor/raporUtils.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
@@ -253,20 +256,8 @@
     return `${now.getDate()} ${months[now.getMonth()]} ${now.getFullYear()}`;
   }
 
-  function getPredicate(score) {
-    if (!kriteriaPenilaian || kriteriaPenilaian.length === 0) {
-      if (score >= 90) return 'مُمْتَاز';
-      if (score >= 80) return 'جَيِّد جِدًّا';
-      if (score >= 70) return 'جَيِّد';
-      if (score >= 60) return 'مَقْبُول';
-      return 'رَاسِب';
-    }
-    for (const k of kriteriaPenilaian) {
-      if (score >= k.min && score <= k.max) {
-        return k.arab;
-      }
-    }
-    return '';
+  function getPredicate(score, hasScoredData = true) {
+    return resolveKriteriaPredicate(score, kriteriaPenilaian, hasScoredData);
   }
 
   let isDownloading = $state(false);
@@ -455,12 +446,8 @@
       {@const details = raporData.details || []}
       {@const totalPoin = details.reduce((sum, d) => sum + (d.total_poin || 0), 0)}
       {@const maxPoin = details.length * 300}
-      {@const averageScore =
-        raporData.nilai?.nilai_akhir != null
-          ? Math.round(raporData.nilai.nilai_akhir)
-          : details.length > 0
-            ? Math.round(totalPoin / 3 / details.length)
-            : 0}
+      {@const hasScoredData = hasScoredDetailRows(raporData.nilai, details)}
+      {@const averageScore = computeTahfizAverageScore(raporData.nilai, details, { version: 'v2' })}
 
       <!-- A4 Paper Container -->
       <div class="page" id="rapor-container-{raporData.siswa.id}">
@@ -481,7 +468,7 @@
             tahunAjaran={formatTahunAjaranLabel(raporData.tahun_ajaran, periodFallback.tahunAjaranLabel || '-')}
             extraFields={[{ label: 'JUZ DIUJIKAN', value: formatJuzLabel(raporData.nilai, details) || '-', bold: true }]}
             showPredicate={true}
-            predicate={getPredicate(averageScore)}
+            predicate={getPredicate(averageScore, hasScoredData)}
           />
 
           {#if details.length > 0}

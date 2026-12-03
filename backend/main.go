@@ -137,6 +137,9 @@ func main() {
 	if err := nilai.RepairSemesterTahfizDivisors(database.DB); err != nil {
 		slog.Warn("Gagal menyinkronkan pembagi nilai tahfiz semester", "error", err)
 	}
+	if err := nilai.SyncSchoolPredikats(database.DB, 0); err != nil {
+		slog.Warn("Gagal menyinkronkan predikat nilai tahfiz dan tasmi", "error", err)
+	}
 
 	// Inisialisasi Redis Caching untuk AI (jika tersedia)
 	redis.Connect()

@@ -1,6 +1,9 @@
 package models
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"math"
+)
 
 type KriteriaPenilaianItem struct {
 	Min  int    `json:"min"`
@@ -51,4 +54,10 @@ func GetPredikatNilai(nilaiAkhir int, kriteria []KriteriaPenilaianItem) string {
 		}
 	}
 	return ""
+}
+
+// GetPredikatNilaiFloat resolves the Arabic predicate from a 2-decimal score by
+// rounding to the nearest integer boundary configured in KriteriaPenilaianItem.
+func GetPredikatNilaiFloat(nilaiAkhir float64, kriteria []KriteriaPenilaianItem) string {
+	return GetPredikatNilai(int(math.Round(nilaiAkhir)), kriteria)
 }

@@ -9,11 +9,14 @@
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
   import {
+    computeTahfizAverageScore,
     extractSekolahKopConfig,
     fetchPeriodLabels,
     filterScoredSambungAyat,
     formatJuzLabel,
     formatSambungAyatValue,
+    hasScoredDetailRows,
+    resolveKriteriaPredicate,
     resolveSingleRaporFormData,
     resolveTahfizSubJudul
   } from '$lib/components/rapor/raporUtils.js';
@@ -194,29 +197,13 @@
   let totalPoin = $derived(details.reduce((sum, d) => sum + (d.total_poin || 0), 0));
   let maxPoin = $derived(details.length * 300);
 
+  let hasScoredData = $derived(hasScoredDetailRows(nilaiHeader, details));
   let averageScore = $derived(
-    nilaiHeader?.nilai_akhir != null
-      ? Math.round(nilaiHeader.nilai_akhir)
-      : details.length > 0
-        ? Math.round((totalPoin / 3) / details.length)
-        : 0
+    computeTahfizAverageScore(nilaiHeader, details, { version: 'v2' })
   );
 
   function getPredicate(score) {
-    if (!kriteriaPenilaian || kriteriaPenilaian.length === 0) {
-      if (score >= 90) return 'مُمْتَاز';
-      if (score >= 80) return 'جَيِّد جِدًّا';
-      if (score >= 70) return 'جَيِّد';
-      if (score >= 60) return 'مَقْبُول';
-      return 'رَاسِب';
-    }
-
-    for (const k of kriteriaPenilaian) {
-      if (score >= k.min && score <= k.max) {
-        return k.arab;
-      }
-    }
-    return '';
+    return resolveKriteriaPredicate(score, kriteriaPenilaian, hasScoredData);
   }
 
   function goBack() {

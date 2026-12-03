@@ -9,10 +9,17 @@
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
   import {
+    computeTahfizAverageScore,
     extractSekolahKopConfig,
     fetchPeriodLabels,
     formatJuzLabel,
-    resolveSingleRaporFormData
+    hasScoredDetailRows,
+    isScoredTasmiHistoryItem,
+    matchTasmiHistoryEntry,
+    resolveInitialTasmiTahap,
+    resolveKriteriaPredicate,
+    resolveSingleRaporFormData,
+    roundScore2
   } from '$lib/components/rapor/raporUtils.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
@@ -95,13 +102,9 @@
     
       await Promise.all([loadSekolah(), loadKonfigurasiTasmi(), loadRiwayat()]);
       
-      // Rapor should always default to the highest completed Tahap (maxTahap)
+      // Rapor should always default to the highest scored Tahap (or highest Tahap if all empty)
       if (riwayatList.length > 0) {
-        let maxTahap = 0;
-        for (const r of riwayatList) {
-          if (r.tahap > maxTahap) maxTahap = r.tahap;
-        }
-        tahap = maxTahap;
+        tahap = resolveInitialTasmiTahap(riwayatList);
         await loadNilaiTasmi();
       } else {
         // No v1 riwayat found — check if v2 has data and redirect
@@ -195,7 +198,7 @@
       if (paramTaId) params.set('tahun_ajaran_id', paramTaId);
       if (paramSemId) params.set('semester_id', paramSemId);
       // Cari riwayat untuk tahap yang dipilih
-      const riwayatMatched = riwayatList.find(r => r.tahap === parseInt(tahap));
+      const riwayatMatched = matchTasmiHistoryEntry(riwayatList, tahap, paramTaId, paramSemId);
       if (riwayatMatched) {
         params.set('tahun_ajaran_id', riwayatMatched.tahun_ajaran_id);
         params.set('semester_id', riwayatMatched.semester_id);
@@ -261,31 +264,13 @@
   let totalPoin = $derived(details.reduce((sum, d) => sum + (Number(d.total_poin) || 0), 0));
   let maxPoin = $derived(details.length * 25);
 
+  let hasScoredData = $derived(hasScoredDetailRows(nilaiHeader, details));
   let averageScore = $derived(
-    nilaiHeader?.nilai_akhir != null
-      ? Math.round(nilaiHeader.nilai_akhir)
-      : details.length > 0
-        ? Math.round((totalPoin * 4) / details.length)
-        : null
+    computeTahfizAverageScore(nilaiHeader, details, { version: 'v1', nullWhenEmpty: true })
   );
 
   function getPredicate(score) {
-    if (!kriteriaPenilaian || kriteriaPenilaian.length === 0) {
-      // Fallback
-      if (score >= 90) return 'مُمْتَاز';
-      if (score >= 80) return 'جَيِّد جِدًّا';
-      if (score >= 70) return 'جَيِّد';
-      if (score >= 60) return 'مَقْبُول';
-      return 'رَاسِب';
-    }
-
-    // Cari kriteria yang sesuai
-    for (const k of kriteriaPenilaian) {
-      if (score >= k.min && score <= k.max) {
-        return k.arab;
-      }
-    }
-    return '';
+    return resolveKriteriaPredicate(score, kriteriaPenilaian, hasScoredData);
   }
 
   function goBack() {
@@ -337,8 +322,12 @@
         <tr style="border-bottom: 1px solid #e2e8f0;">
           <td style="padding: 0.75rem;">Tahap {r.tahap}</td>
           <td style="padding: 0.75rem; font-weight: 600;">{r.juz_yang_diujikan || '-'}</td>
-          <td style="padding: 0.75rem; font-family: 'Aref Ruqaa', serif; font-size: 1.25rem;">{r.predikat || '-'}</td>
-          <td style="padding: 0.75rem;">{r.nilai_akhir || '0'}</td>
+          <td style="padding: 0.75rem; font-family: 'Aref Ruqaa', serif; font-size: 1.25rem;">
+            {isScoredTasmiHistoryItem(r)
+              ? resolveKriteriaPredicate(r.nilai_akhir, kriteriaPenilaian, true) || r.predikat || '-'
+              : '-'}
+          </td>
+          <td style="padding: 0.75rem;">{roundScore2(r.nilai_akhir) ?? '0'}</td>
           <td style="padding: 0.75rem; color: #64748b;">{r.catatan || '-'}</td>
         </tr>
       {/each}
