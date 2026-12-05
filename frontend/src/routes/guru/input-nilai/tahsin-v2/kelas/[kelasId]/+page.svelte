@@ -21,17 +21,12 @@
   let loading = $state(false);
   let error = $state('');
   let searchQuery = $state('');
-  let statusFilter = $state('all'); // 'all' | 'graded' | 'draft' | 'ungraded'
-
-  function getStatusNilai(s) {
-    return s.statusNilai || (s.sudahDinilai ? 'graded' : 'ungraded');
-  }
+  let statusFilter = $state('all'); // 'all' | 'graded' | 'ungraded'
 
   // Reactive Stats
   let totalSiswa = $derived(siswaList.length);
-  let jumlahDinilai = $derived(siswaList.filter((s) => getStatusNilai(s) === 'graded').length);
-  let jumlahDraft = $derived(siswaList.filter((s) => getStatusNilai(s) === 'draft').length);
-  let belumDinilai = $derived(siswaList.filter((s) => getStatusNilai(s) === 'ungraded').length);
+  let jumlahDinilai = $derived(siswaList.filter((s) => s.sudahDinilai).length);
+  let belumDinilai = $derived(totalSiswa - jumlahDinilai);
   let progressPercent = $derived(
     totalSiswa > 0 ? Math.min(100, Math.round((jumlahDinilai / totalSiswa) * 100)) : 0
   );
@@ -45,10 +40,8 @@
         (s.nisn && s.nisn.includes(q));
       if (!matchSearch) return false;
 
-      const st = getStatusNilai(s);
-      if (statusFilter === 'graded') return st === 'graded';
-      if (statusFilter === 'draft') return st === 'draft';
-      if (statusFilter === 'ungraded') return st === 'ungraded';
+      if (statusFilter === 'graded') return s.sudahDinilai;
+      if (statusFilter === 'ungraded') return !s.sudahDinilai;
       return true;
     })
   );
@@ -155,9 +148,7 @@
           {#if totalSiswa === 0}
             Belum ada siswa terdaftar di kelas ini.
           {:else if progressPercent === 100}
-            Alhamdulillah! Seluruh siswa di kelas ini sudah selesai dinilai tahsin.
-          {:else if jumlahDraft > 0}
-            Tersisa <strong>{belumDinilai} siswa</strong> belum dinilai dan <strong>{jumlahDraft} siswa</strong> berstatus draft (belum lengkap).
+            Alhamdulillah! Seluruh siswa di kelas ini sudah memiliki nilai tahsin.
           {:else}
             Tersisa <strong>{belumDinilai} siswa</strong> yang belum memiliki nilai tahsin.
           {/if}
@@ -203,19 +194,6 @@
         <span class="pill-icon">✓</span> Sudah Dinilai <span class="pill-count">{jumlahDinilai}</span>
       </button>
 
-      {#if jumlahDraft > 0 || statusFilter === 'draft'}
-        <button
-          type="button"
-          role="tab"
-          aria-selected={statusFilter === 'draft'}
-          class="filter-pill pill-draft"
-          class:active={statusFilter === 'draft'}
-          onclick={() => (statusFilter = 'draft')}
-        >
-          <span class="pill-icon">⚠️</span> Draft <span class="pill-count">{jumlahDraft}</span>
-        </button>
-      {/if}
-
       <button
         type="button"
         role="tab"
@@ -258,25 +236,16 @@
   {:else}
     <div class="student-list">
       {#each filteredSiswa as siswa (siswa.id)}
-        {@const status = getStatusNilai(siswa)}
-        <div
-          class="student-row"
-          class:row-graded={status === 'graded'}
-          class:row-draft={status === 'draft'}
-        >
+        <div class="student-row" class:row-graded={siswa.sudahDinilai}>
           <div class="student-info-group">
-            <div
-              class="avatar-circle"
-              class:avatar-graded={status === 'graded'}
-              class:avatar-draft={status === 'draft'}
-            >
+            <div class="avatar-circle" class:avatar-graded={siswa.sudahDinilai}>
               {getInitials(siswa.nama)}
             </div>
             <div class="student-text">
               <h3 class="student-nama">{siswa.nama}</h3>
               <p class="student-meta">
                 {kelasLabel} · {rombelText} · NISN: {siswa.nisn}
-                {#if (status === 'graded' || status === 'draft') && siswa.nilai}
+                {#if siswa.sudahDinilai && siswa.nilai}
                   · <span class="jilid-meta">Iqro {siswa.nilai.jilid || 1}</span>
                 {/if}
               </p>
@@ -284,7 +253,7 @@
           </div>
 
           <div class="student-right-actions">
-            {#if status === 'graded'}
+            {#if siswa.sudahDinilai}
               <span class="status-badge badge-graded">
                 <Icon name="check" size={13} /> Sudah Dinilai (Iqro {siswa.nilai?.jilid || siswa.jilid || 1})
                 {#if siswa.nilai?.nilai_akhir}
@@ -296,16 +265,6 @@
                 href={`/guru/input-nilai-tahsin-v2/${siswa.id}?kelas=${encodeURIComponent(`${kelasLabel} - ${rombelText}`)}&nama=${encodeURIComponent(siswa.nama)}&sekolah_id=${sekolahId}&kelas_id=${kelasId}&rombel=${encodeURIComponent(rombel)}&kelas_label=${encodeURIComponent(kelasLabel)}&jenis_penilaian=${encodeURIComponent(jenisPenilaian)}${tahunAjaranId ? `&tahun_ajaran_id=${tahunAjaranId}` : ''}${semesterId ? `&semester_id=${semesterId}` : ''}`}
               >
                 <Icon name="edit" size={14} /> Edit Nilai
-              </a>
-            {:else if status === 'draft'}
-              <span class="status-badge badge-draft">
-                <Icon name="alertTriangle" size={13} /> Draft ({siswa.filledCount}/{siswa.totalCount} · Iqro {siswa.nilai?.jilid || siswa.jilid || 1})
-              </span>
-              <a
-                class="btn-action btn-draft"
-                href={`/guru/input-nilai-tahsin-v2/${siswa.id}?kelas=${encodeURIComponent(`${kelasLabel} - ${rombelText}`)}&nama=${encodeURIComponent(siswa.nama)}&sekolah_id=${sekolahId}&kelas_id=${kelasId}&rombel=${encodeURIComponent(rombel)}&kelas_label=${encodeURIComponent(kelasLabel)}&jenis_penilaian=${encodeURIComponent(jenisPenilaian)}${tahunAjaranId ? `&tahun_ajaran_id=${tahunAjaranId}` : ''}${semesterId ? `&semester_id=${semesterId}` : ''}`}
-              >
-                <Icon name="edit" size={14} /> Lanjutkan Nilai
               </a>
             {:else}
               <span class="status-badge badge-ungraded">
@@ -328,9 +287,7 @@
             {#if searchQuery}
               Tidak ada siswa yang cocok dengan "{searchQuery}".
             {:else if statusFilter === 'graded'}
-              Belum ada siswa yang sudah selesai dinilai tahsin di kelas ini.
-            {:else if statusFilter === 'draft'}
-              Tidak ada siswa dengan nilai tahsin berstatus draft.
+              Belum ada siswa yang sudah dinilai tahsin di kelas ini.
             {:else if statusFilter === 'ungraded'}
               Semua siswa di kelas ini sudah dinilai tahsin.
             {:else}
@@ -505,10 +462,6 @@
     border-left: 4px solid #0b7c3d;
   }
 
-  .student-row.row-draft {
-    border-left: 4px solid #f59e0b;
-  }
-
   .student-info-group {
     display: flex;
     align-items: center;
@@ -532,12 +485,6 @@
   .avatar-circle.avatar-graded {
     background: #e6f7ec;
     color: #0b7c3d;
-  }
-
-  .avatar-circle.avatar-draft {
-    background: #fffbeb;
-    color: #d97706;
-    border: 1px solid #fde68a;
   }
 
   .student-nama {
@@ -579,11 +526,6 @@
     background: #ecfdf5;
     color: #059669;
     border: 1px solid #a7f3d0;
-  }
-  .badge-draft {
-    background: #fffbeb;
-    color: #b45309;
-    border: 1px solid #fde68a;
   }
   .badge-ungraded {
     background: #f8fafc;
@@ -701,18 +643,6 @@
 
   .btn-input:hover {
     background: #096833;
-  }
-
-  .btn-draft {
-    background: #fffbeb;
-    color: #b45309;
-    border: 1px solid #fcd34d;
-  }
-
-  .btn-draft:hover {
-    background: #fef3c7;
-    border-color: #f59e0b;
-    color: #92400e;
   }
 
   .btn-edit {

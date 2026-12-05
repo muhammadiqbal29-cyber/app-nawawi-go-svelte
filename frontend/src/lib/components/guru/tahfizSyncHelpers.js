@@ -241,9 +241,6 @@ export function getTahsinStudentStatus(details, indikatorList, nilaiHeader = nul
   if (filledCount === 0) {
     return { status: 'ungraded', filledCount: 0, totalCount };
   }
-  if (totalCount > 0 && filledCount < totalCount) {
-    return { status: 'draft', filledCount, totalCount };
-  }
   return { status: 'graded', filledCount, totalCount: totalCount || filledCount };
 }
 

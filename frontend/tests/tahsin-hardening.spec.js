@@ -146,7 +146,7 @@ test.describe('Hardening Tahsin V2 & V1: Serial Queue Autosave & Badge Draft Par
     expect(postedDetails.map((d) => d.kode)).toEqual(['J3.1', 'J3.2', 'J3.3', 'J3.4']);
   });
 
-  test('tahsin-v2/kelas/[kelasId] membedakan Draft (3/18) vs Sudah Dinilai (18/18) vs Belum Dinilai (0/18)', async ({
+  test('tahsin-v2/kelas/[kelasId] menandai nilai parsial (3/18) maupun lengkap (18/18) sebagai Sudah Dinilai tanpa status Draft', async ({
     page
   }) => {
     const partialDetails = [1, 2, 3].map((n) => ({
@@ -195,12 +195,13 @@ test.describe('Hardening Tahsin V2 & V1: Serial Queue Autosave & Badge Draft Par
       '/guru/input-nilai/tahsin-v2/kelas/10?kelas=VII%20A&rombel=A&sekolah_id=1&jenis_penilaian=semester&tahun_ajaran_id=2&semester_id=3'
     );
 
-    await expect(page.locator('.hero-title')).toContainText('1 dari 3 Siswa Selesai Dinilai');
+    await expect(page.locator('.hero-title')).toContainText('2 dari 3 Siswa Selesai Dinilai');
+    await expect(page.getByRole('tab', { name: /Draft/i })).toHaveCount(0);
+    await expect(page.locator('.badge-draft')).toHaveCount(0);
 
     const partialRow = page.locator('.student-row').filter({ hasText: 'Siswa Parsial' });
-    await expect(partialRow.locator('.badge-draft')).toContainText('Draft (3/18 · Iqro 3)');
-    await expect(partialRow.locator('.badge-graded')).toHaveCount(0);
-    await expect(partialRow.getByRole('link', { name: /Lanjutkan Nilai/i })).toBeVisible();
+    await expect(partialRow.locator('.badge-graded')).toContainText('Sudah Dinilai (Iqro 3)');
+    await expect(partialRow.getByRole('link', { name: /Edit Nilai/i })).toBeVisible();
 
     const fullRow = page.locator('.student-row').filter({ hasText: 'Siswa Lengkap' });
     await expect(fullRow.locator('.badge-graded')).toContainText('Sudah Dinilai (Iqro 3)');
@@ -208,9 +209,11 @@ test.describe('Hardening Tahsin V2 & V1: Serial Queue Autosave & Badge Draft Par
     const emptyRow = page.locator('.student-row').filter({ hasText: 'Siswa Kosong' });
     await expect(emptyRow.locator('.badge-ungraded')).toContainText('Belum Dinilai');
 
-    // Filter Draft hanya menampilkan siswa 3/18
-    await page.getByRole('tab', { name: /Draft/i }).click();
+    await page.getByRole('tab', { name: /Sudah Dinilai/i }).click();
+    await expect(page.locator('.student-row')).toHaveCount(2);
+
+    await page.getByRole('tab', { name: /Belum Dinilai/i }).click();
     await expect(page.locator('.student-row')).toHaveCount(1);
-    await expect(page.locator('.student-row')).toContainText('Siswa Parsial');
+    await expect(page.locator('.student-row')).toContainText('Siswa Kosong');
   });
 });

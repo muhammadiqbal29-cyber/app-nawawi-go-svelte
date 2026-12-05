@@ -179,7 +179,7 @@ test('sheet helpers: row completeness, pending queue matching, status labels, an
   assert.equal(timers.size, 0);
 });
 
-test('getTahsinStudentStatus distinguishes ungraded, partial draft (e.g. 3/18), and complete graded', () => {
+test('getTahsinStudentStatus distinguishes ungraded vs graded including partial filled scores (e.g. 3/18)', () => {
   const indikatorList = Array.from({ length: 18 }, (_, idx) => ({
     id: idx + 1,
     jilid: 3,
@@ -194,7 +194,7 @@ test('getTahsinStudentStatus distinguishes ungraded, partial draft (e.g. 3/18), 
     totalCount: 18
   });
 
-  // 3/18 -> draft (bukan sudah dinilai hijau)
+  // 3/18 -> tetap graded (tidak boleh draft pada Tahsin)
   const partialDetails = [
     { jilid: 3, kode: 'J3.1', nilai: 90 },
     { jilid: 3, kode: 'J3.2', nilai: 85 },
@@ -202,7 +202,7 @@ test('getTahsinStudentStatus distinguishes ungraded, partial draft (e.g. 3/18), 
     { jilid: 3, kode: 'J3.4', nilai: null }
   ];
   assert.deepEqual(getTahsinStudentStatus(partialDetails, indikatorList, header), {
-    status: 'draft',
+    status: 'graded',
     filledCount: 3,
     totalCount: 18
   });
@@ -216,7 +216,7 @@ test('getTahsinStudentStatus distinguishes ungraded, partial draft (e.g. 3/18), 
   });
 });
 
-test('mapTahsinMasalStudentEntry overlays pending queue items safely and detects draft vs graded', () => {
+test('mapTahsinMasalStudentEntry overlays pending queue items safely and marks partial scores as graded', () => {
   const indikatorList = [1, 2, 3, 4].map((n) => ({ id: n, jilid: 2, kode: `J2.${n}`, urutan: n }));
   const masalItem = {
     siswa: { id: 77, nama_lengkap: 'Fatimah', nisn: '001' },
@@ -249,8 +249,8 @@ test('mapTahsinMasalStudentEntry overlays pending queue items safely and detects
     jilidSegment: '/nilai-tahsin-v2/jilid',
     queue: queuePartial
   });
-  assert.equal(partialMapped.statusNilai, 'draft');
-  assert.equal(partialMapped.sudahDinilai, false);
+  assert.equal(partialMapped.statusNilai, 'graded');
+  assert.equal(partialMapped.sudahDinilai, true);
   assert.equal(partialMapped.filledCount, 2);
   assert.equal(partialMapped.totalCount, 4);
 });
