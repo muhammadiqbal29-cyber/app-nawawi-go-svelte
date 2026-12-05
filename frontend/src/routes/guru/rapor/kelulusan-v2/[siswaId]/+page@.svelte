@@ -8,6 +8,7 @@
   import KriteriaPenilaianBox from '$lib/components/rapor/KriteriaPenilaianBox.svelte';
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
+  import RaporCatatanEditor from '$lib/components/rapor/RaporCatatanEditor.svelte';
   import '$lib/components/rapor/raporMobilePreview.css';
   import {
     computeTahfizAverageScore,
@@ -54,6 +55,7 @@
   let juzDiujikan = $derived(formatJuzLabel(nilaiHeader, details) || '-');
 
   let currentCatatan = $state('');
+  let savedCatatan = $state('');
   
   async function loadCatatanRapor() {
     const params = new URLSearchParams({
@@ -125,6 +127,7 @@
     if (!currentCatatan && nilaiHeader && nilaiHeader.catatan) {
       currentCatatan = nilaiHeader.catatan;
     }
+    savedCatatan = currentCatatan;
 
     // Merge materi with details
     details = materiList.map((materi) => {
@@ -312,6 +315,28 @@
       <input type="range" min="10" max="300" class="form-input" bind:value={ttdMusyrifSize} />
     </label>
   </div>
+
+  <RaporCatatanEditor
+    bind:value={currentCatatan}
+    savedValue={savedCatatan}
+    {apiUrl}
+    {sekolahId}
+    tahunAjaranId={paramTaId || raporMeta?.tahun_ajaran?.id || ''}
+    semesterId={paramSemId || raporMeta?.semester?.id || ''}
+    jenisRapor="kelulusan"
+    {siswaId}
+    mode="kelulusan"
+    version="v2"
+    {details}
+    {nilaiHeader}
+    hasScored={true}
+    {kriteriaPenilaian}
+    disabled={loading}
+    onSaved={(savedText) => {
+      savedCatatan = savedText;
+      if (nilaiHeader) nilaiHeader.catatan = savedText;
+    }}
+  />
 </div>
 
 <div class="rapor-paper-scroll">

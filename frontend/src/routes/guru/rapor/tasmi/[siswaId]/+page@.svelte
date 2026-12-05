@@ -8,6 +8,7 @@
   import KriteriaPenilaianBox from '$lib/components/rapor/KriteriaPenilaianBox.svelte';
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
+  import RaporCatatanEditor from '$lib/components/rapor/RaporCatatanEditor.svelte';
   import '$lib/components/rapor/raporMobilePreview.css';
   import {
     computeTahfizAverageScore,
@@ -50,6 +51,8 @@
   let raporMeta = $state(null);
   let periodFallback = $state({ semesterLabel: '', tahunAjaranLabel: '' });
   let independentCatatan = $state('');
+  let editableCatatan = $state('');
+  let savedCatatan = $state('');
   let details = $state([]);
   let kriteriaPenilaian = $state([]);
   let loading = $state(true);
@@ -259,6 +262,9 @@
       } else {
         details = rawDetails;
       }
+      const resolvedCatatan = independentCatatan || nilaiHeader?.catatan || '';
+      editableCatatan = resolvedCatatan;
+      savedCatatan = resolvedCatatan;
     } catch (err) {
       error = err.message || 'Gagal memuat data nilai tasmi.';
     }
@@ -289,6 +295,8 @@
   async function handleTahapChange() {
     nilaiHeader = null;
     independentCatatan = '';
+    editableCatatan = '';
+    savedCatatan = '';
     details = [];
     await loadNilaiTasmi();
   }
@@ -409,6 +417,32 @@
       <input type="range" min="10" max="300" class="form-input" bind:value={ttdMusyrifSize} />
     </label>
   </div>
+
+  <RaporCatatanEditor
+    bind:value={editableCatatan}
+    savedValue={savedCatatan}
+    {apiUrl}
+    {sekolahId}
+    tahunAjaranId={paramTaId || raporMeta?.tahun_ajaran?.id || ''}
+    semesterId={paramSemId || raporMeta?.semester?.id || ''}
+    jenisRapor={`tasmi_${tahap}`}
+    {siswaId}
+    mode="tasmi"
+    version="v1"
+    {details}
+    {nilaiHeader}
+    hasScored={hasScoredData}
+    {kriteriaPenilaian}
+    disabled={loading}
+    onSaved={(savedText) => {
+      savedCatatan = savedText;
+      independentCatatan = savedText;
+      if (nilaiHeader) nilaiHeader.catatan = savedText;
+      riwayatList = riwayatList.map((r) =>
+        Number(r.tahap) === Number(tahap) ? { ...r, catatan: savedText } : r
+      );
+    }}
+  />
 </div>
 
 <div class="rapor-paper-scroll">
@@ -501,7 +535,7 @@
         <!-- Catatan -->
         <div class="catatan-box">
           <p style="font-weight: 700; margin-bottom: 4px;">CATATAN:</p>
-          <p style="white-space: pre-wrap;">{independentCatatan || nilaiHeader?.catatan || '-'}</p>
+          <p style="white-space: pre-wrap;">{editableCatatan || '-'}</p>
         </div>
 
         <div class="report-footer">

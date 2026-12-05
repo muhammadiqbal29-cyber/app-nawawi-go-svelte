@@ -1,0 +1,362 @@
+import {
+  DEFAULT_TAHFIZ_KRITERIA,
+  hasScoredDetailRows,
+  isCompleteScoredDetail
+} from './raporUtils.js';
+
+export const DEFAULT_ALQURAN_CATATAN_FALLBACK =
+  "Pencapaian dalam hafalan Al-Qur'an cukup baik. Terus semangat dan jaga murajaahnya.";
+
+export const DEFAULT_TASMI_CATATAN_FALLBACK =
+  "Pencapaian dalam ujian Tasmi' cukup baik. Terus semangat dan jaga murajaahnya.";
+
+export const KELULUSAN_DEFAULT_CATATAN =
+  'Selamat atas kelulusannya. Semoga hafalan yang telah dicapai menjadi berkah.';
+
+/**
+ * Normalisasi label predikat Arab/Latin dari konfigurasi sekolah menjadi kunci aturan bank catatan.
+ *
+ * @param {any} rawLabel
+ * @returns {string}
+ */
+export function normalizePredicateRuleLabel(rawLabel) {
+  const cleaned = String(rawLabel || '')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .trim()
+    .toLowerCase();
+
+  if (!cleaned) return '';
+  if (cleaned === 'ممتاز' || cleaned.includes('mumtaz') || cleaned === 'istimewa') {
+    return 'Mumtaz';
+  }
+  if (
+    cleaned === 'جيد جدا' ||
+    cleaned.includes('jayyid jiddan') ||
+    cleaned === 'sangat baik'
+  ) {
+    return 'Jayyid Jiddan';
+  }
+  if (cleaned === 'جيد' || cleaned === 'jayyid' || cleaned === 'baik') {
+    return 'Jayyid';
+  }
+  if (cleaned === 'مقبول' || cleaned.includes('maqbul') || cleaned === 'cukup') {
+    return 'Maqbul';
+  }
+  if (
+    cleaned === 'راسب' ||
+    cleaned === 'ضعيف' ||
+    cleaned.includes('rasib') ||
+    cleaned.includes("dha'if") ||
+    cleaned.includes('dhaif') ||
+    cleaned === 'mengulang' ||
+    cleaned === 'kurang'
+  ) {
+    return "Dha'if";
+  }
+  return '';
+}
+
+function hasAnyV1Score(d) {
+  if (!d) return false;
+  return (
+    d.skor_hafalan != null ||
+    d.skor_kelancaran != null ||
+    d.skor_mad != null ||
+    d.skor_tajwid != null ||
+    d.skor_makharijul_huruf != null
+  );
+}
+
+function hasAnyV2Score(d) {
+  if (!d) return false;
+  return (
+    d.skor_kelancaran != null ||
+    d.skor_tajwid != null ||
+    d.skor_makharijul_huruf != null
+  );
+}
+
+/**
+ * Hitung rata-rata aspek (kelancaran, tajwid, makharij) hanya dari surah yang memiliki nilai.
+ *
+ * @param {Array<any>} [details=[]]
+ * @param {'v1' | 'v2'} [version='v2']
+ * @returns {{ hasScored: boolean, count: number, avgKelancaran: number, avgTajwid: number, avgMakharij: number }}
+ */
+export function computeAlquranAspectAverages(details = [], version = 'v2') {
+  const list = Array.isArray(details) ? details : [];
+  const completeRows = list.filter((d) => isCompleteScoredDetail(d, version));
+  const activeRows =
+    completeRows.length > 0
+      ? completeRows
+      : list.filter((d) => (version === 'v1' ? hasAnyV1Score(d) : hasAnyV2Score(d)));
+
+  if (activeRows.length === 0) {
+    return {
+      hasScored: false,
+      count: 0,
+      avgKelancaran: 0,
+      avgTajwid: 0,
+      avgMakharij: 0
+    };
+  }
+
+  let sumKelancaran = 0;
+  let sumTajwid = 0;
+  let sumMakharij = 0;
+
+  for (const d of activeRows) {
+    if (version === 'v1') {
+      const hafal = Number(d.skor_hafalan || 0);
+      const lancar = Number(d.skor_kelancaran || 0);
+      const mad = Number(d.skor_mad || 0);
+      const tajwid = Number(d.skor_tajwid || 0);
+      sumKelancaran += (hafal + lancar) / 2;
+      sumTajwid += (mad + tajwid) / 2;
+      sumMakharij += Number(d.skor_makharijul_huruf || 0);
+    } else {
+      sumKelancaran += Number(d.skor_kelancaran || 0);
+      sumTajwid += Number(d.skor_tajwid || 0);
+      sumMakharij += Number(d.skor_makharijul_huruf || 0);
+    }
+  }
+
+  const count = activeRows.length;
+  return {
+    hasScored: true,
+    count,
+    avgKelancaran: Number((sumKelancaran / count).toFixed(2)),
+    avgTajwid: Number((sumTajwid / count).toFixed(2)),
+    avgMakharij: Number((sumMakharij / count).toFixed(2))
+  };
+}
+
+/**
+ * Konversi skor aspek ke predikat bank catatan ('Mumtaz', 'Jayyid Jiddan', 'Jayyid', 'Maqbul', "Dha'if").
+ * V1 memakai skala 1-5, sedangkan V2 memakai skala 1-100 mengikuti kriteria sekolah.
+ *
+ * @param {any} score
+ * @param {{ version?: 'v1' | 'v2', kriteriaPenilaian?: Array<any> }} [options={}]
+ * @returns {string}
+ */
+export function scoreToBankPredicate(score, { version = 'v2', kriteriaPenilaian = [] } = {}) {
+  const numeric = Number(score);
+  if (score === null || score === undefined || score === '' || !Number.isFinite(numeric)) {
+    return 'Semua Kriteria';
+  }
+
+  if (version === 'v1') {
+    const rounded = Math.round(numeric);
+    if (rounded >= 5) return 'Mumtaz';
+    if (rounded === 4) return 'Jayyid Jiddan';
+    if (rounded === 3) return 'Jayyid';
+    if (rounded === 2) return 'Maqbul';
+    return "Dha'if";
+  }
+
+  const items =
+    Array.isArray(kriteriaPenilaian) && kriteriaPenilaian.length > 0
+      ? kriteriaPenilaian
+      : DEFAULT_TAHFIZ_KRITERIA;
+  const rounded = Math.round(numeric);
+
+  for (const candidate of [numeric, rounded]) {
+    for (const k of items) {
+      if (candidate >= Number(k.min) && candidate <= Number(k.max)) {
+        const mapped = normalizePredicateRuleLabel(k.arab) || normalizePredicateRuleLabel(k.indo);
+        if (mapped) return mapped;
+      }
+    }
+  }
+
+  if (numeric >= 90) return 'Mumtaz';
+  if (numeric >= 80) return 'Jayyid Jiddan';
+  if (numeric >= 70) return 'Jayyid';
+  if (numeric >= 60) return 'Maqbul';
+  return "Dha'if";
+}
+
+/**
+ * Pilih teks catatan paling spesifik dari bank catatan berdasarkan predikat ketiga aspek.
+ *
+ * @param {Array<any>} [bankRules=[]]
+ * @param {{ avgKelancaran: number, avgTajwid: number, avgMakharij: number }} aspects
+ * @param {{ version?: 'v1' | 'v2', kriteriaPenilaian?: Array<any>, fallbackText?: string }} [options={}]
+ * @returns {string}
+ */
+export function matchBankCatatanRule(
+  bankRules = [],
+  aspects,
+  {
+    version = 'v2',
+    kriteriaPenilaian = [],
+    fallbackText = DEFAULT_ALQURAN_CATATAN_FALLBACK
+  } = {}
+) {
+  const pKelancaran = scoreToBankPredicate(aspects?.avgKelancaran, { version, kriteriaPenilaian });
+  const pTajwid = scoreToBankPredicate(aspects?.avgTajwid, { version, kriteriaPenilaian });
+  const pMakharij = scoreToBankPredicate(aspects?.avgMakharij, { version, kriteriaPenilaian });
+
+  let bestMatch = null;
+  let bestScore = -1;
+
+  for (const rule of bankRules || []) {
+    let matchScore = 0;
+    let isValid = true;
+
+    if (rule.kelancaran === pKelancaran) matchScore += 1;
+    else if (rule.kelancaran !== 'Semua Kriteria') isValid = false;
+
+    if (rule.tajwid === pTajwid) matchScore += 1;
+    else if (rule.tajwid !== 'Semua Kriteria') isValid = false;
+
+    if (rule.makharij === pMakharij) matchScore += 1;
+    else if (rule.makharij !== 'Semua Kriteria') isValid = false;
+
+    if (isValid && matchScore > bestScore) {
+      bestScore = matchScore;
+      bestMatch = rule;
+    }
+  }
+
+  return bestMatch?.teks_catatan || fallbackText;
+}
+
+/**
+ * Generate catatan evaluasi untuk 1 siswa saja (per-anak).
+ *
+ * @param {string} apiUrl
+ * @param {{
+ *   mode?: 'tahfiz' | 'tasmi' | 'kelulusan',
+ *   version?: 'v1' | 'v2',
+ *   sekolahId: string | number,
+ *   details?: Array<any>,
+ *   nilaiHeader?: any,
+ *   hasScored?: boolean,
+ *   kriteriaPenilaian?: Array<any> | null,
+ *   bankRules?: Array<any> | null,
+ *   kelulusanTemplate?: string
+ * }} params
+ */
+export async function generateSingleStudentCatatan(
+  apiUrl,
+  {
+    mode = 'tahfiz',
+    version = 'v2',
+    sekolahId,
+    details = [],
+    nilaiHeader = null,
+    hasScored,
+    kriteriaPenilaian = null,
+    bankRules = null,
+    kelulusanTemplate = KELULUSAN_DEFAULT_CATATAN
+  }
+) {
+  if (mode === 'kelulusan') {
+    return {
+      ok: true,
+      catatan: kelulusanTemplate,
+      bankRules,
+      kriteriaPenilaian
+    };
+  }
+
+  const aspects = computeAlquranAspectAverages(details, version);
+  const studentHasScore =
+    hasScored !== undefined
+      ? Boolean(hasScored)
+      : aspects.hasScored || hasScoredDetailRows(nilaiHeader, details);
+
+  if (!studentHasScore || !aspects.hasScored) {
+    return {
+      ok: false,
+      reason: 'unscored',
+      message: 'Siswa ini belum memiliki nilai ujian yang dapat di-generate catatannya.',
+      bankRules,
+      kriteriaPenilaian
+    };
+  }
+
+  let resolvedBank = bankRules;
+  if (!Array.isArray(resolvedBank)) {
+    const resBank = await fetch(`${apiUrl}/api/guru/bank-catatan-tahfiz-v2?sekolah_id=${sekolahId}`, {
+      credentials: 'include'
+    });
+    if (!resBank.ok) {
+      throw new Error('Gagal memuat bank catatan.');
+    }
+    resolvedBank = (await resBank.json()) || [];
+  }
+
+  let resolvedKriteria = kriteriaPenilaian;
+  if (version === 'v2' && (!Array.isArray(resolvedKriteria) || resolvedKriteria.length === 0)) {
+    try {
+      const resCfg = await fetch(
+        `${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-tahfiz`,
+        { credentials: 'include' }
+      );
+      if (resCfg.ok) {
+        const cfg = await resCfg.json();
+        resolvedKriteria = cfg?.kriteria_penilaian || [];
+      }
+    } catch {
+      resolvedKriteria = [];
+    }
+  }
+
+  const fallbackText =
+    mode === 'tasmi' ? DEFAULT_TASMI_CATATAN_FALLBACK : DEFAULT_ALQURAN_CATATAN_FALLBACK;
+
+  const catatan = matchBankCatatanRule(resolvedBank, aspects, {
+    version,
+    kriteriaPenilaian: resolvedKriteria || [],
+    fallbackText
+  });
+
+  return {
+    ok: true,
+    catatan,
+    bankRules: resolvedBank,
+    kriteriaPenilaian: resolvedKriteria
+  };
+}
+
+/**
+ * Simpan catatan rapor hanya untuk daftar siswa tertentu (1 siswa atau baris yang diubah).
+ *
+ * @param {string} apiUrl
+ * @param {{
+ *   sekolahId: string | number,
+ *   tahunAjaranId?: string | number,
+ *   semesterId?: string | number,
+ *   jenisRapor: string,
+ *   entries: Array<{ siswa_id: number, catatan: string }>
+ * }} params
+ */
+export async function saveCatatanRaporEntries(
+  apiUrl,
+  { sekolahId, tahunAjaranId = 0, semesterId = 0, jenisRapor, entries }
+) {
+  const payload = {
+    tahun_ajaran_id: parseInt(String(tahunAjaranId || 0), 10) || 0,
+    semester_id: parseInt(String(semesterId || 0), 10) || 0,
+    sekolah_id: Number(sekolahId),
+    jenis_rapor: jenisRapor,
+    data: (entries || []).map((item) => ({
+      siswa_id: Number(item.siswa_id),
+      catatan: item.catatan || ''
+    }))
+  };
+
+  const res = await fetch(`${apiUrl}/api/guru/catatan-rapor`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.message || 'Gagal menyimpan catatan rapor');
+  }
+}
