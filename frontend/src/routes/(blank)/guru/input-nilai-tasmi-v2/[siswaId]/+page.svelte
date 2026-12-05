@@ -74,6 +74,12 @@
     return fields.reduce((sum, value) => sum + Number(value), 0);
   }
 
+  function hasAnyScore(row) {
+    return [row.kelancaran, row.tajwid, row.makharijulHuruf].some(
+      (value) => value !== '' && value !== null && value !== undefined
+    );
+  }
+
   function toInputValue(value) {
     if (value === null || value === undefined) return '';
     return Number(value);
@@ -250,13 +256,16 @@
             saveStatus: ''
           };
         }
-        return {
+        const mappedRow = {
           ...row,
           kelancaran: toInputValue(detail.skor_kelancaran),
           tajwid: toInputValue(detail.skor_tajwid),
           makharijulHuruf: toInputValue(detail.skor_makharijul_huruf),
-          saveStatus: 'Tersimpan'
+          saveStatus: ''
         };
+        const isDraft = detail.status === 'draft' || (total(mappedRow) === '' && hasAnyScore(mappedRow));
+        mappedRow.saveStatus = isDraft ? 'Draft (belum lengkap)' : 'Tersimpan';
+        return mappedRow;
       });
       lastSavedSummary = body.nilai || null;
 
@@ -374,13 +383,15 @@
 
       syncManager.enqueue(`${apiUrl}/api/guru/siswa/${siswaId}/nilai-tasmi-v2/detail`, payload, { method: 'POST' });
 
-      row.saveStatus = 'Tersimpan (Auto)';
+      const isDraft = total(row) === '' && hasAnyScore(row);
+      row.saveStatus = isDraft ? 'Draft (belum lengkap)' : 'Tersimpan (Auto)';
     } catch (err) {
       row.saveStatus = err.message || 'Gagal';
     }
   }
 
   let submittedRows = $derived(rows.filter((row) => total(row) !== ''));
+  let draftRows = $derived(rows.filter((row) => total(row) === '' && hasAnyScore(row)));
   let totalPoin = $derived(submittedRows.reduce((sum, row) => sum + total(row), 0));
   let rataRataPoin = $derived(
     rows.length > 0 ? Number(((totalPoin / rows.length) / 3).toFixed(2)) : ''
@@ -436,7 +447,7 @@
       </div>
       <div class="meta-box">
         <span>Juz {selectedJuz.join(', ') || '-'}</span>
-        <strong>{lastSavedSummary?.jumlah_materi ?? submittedRows.length} Materi Disetor</strong>
+        <strong>{submittedRows.length} Materi Disetor</strong>
         <small>{loading ? 'Memuat...' : 'Autosave aktif'}</small>
       </div>
     </section>
@@ -470,7 +481,7 @@
              <div class="stat-label">Target juz</div>
          </div>
          <div class="stat-item">
-             <div class="stat-num">{lastSavedSummary?.jumlah_materi ?? submittedRows.length}</div>
+             <div class="stat-num">{submittedRows.length}</div>
              <div class="stat-label">Materi disetor</div>
          </div>
          <div class="stat-item stat-live">
@@ -485,6 +496,13 @@
 
   {#if loadError}
     <div class="sheet-alert">{loadError}</div>
+  {/if}
+
+  {#if !loading && !showJuzSelection && draftRows.length > 0}
+    <div class="draft-alert">
+      <strong>Perhatian ({draftRows.length} surah berstatus Draft):</strong>
+      Lengkapi seluruh 3 kolom nilai pada {draftRows.map((r) => r.namaMateri).join(', ')} agar poin dan rata-rata terhitung di Rapor.
+    </div>
   {/if}
 
   {#if loading}
@@ -575,9 +593,9 @@
                 />
               </td>
               <td class="locked total-cell text-center">
-                <strong>{total(row)}</strong>
+                <strong>{total(row) !== '' ? total(row) : (hasAnyScore(row) ? '-' : '')}</strong>
                 {#if row.saveStatus}
-                  <span class="save-state">{row.saveStatus}</span>
+                  <span class="save-state" class:is-draft={row.saveStatus === 'Draft (belum lengkap)'}>{row.saveStatus}</span>
                 {/if}
               </td>
             </tr>
@@ -595,7 +613,7 @@
           <tr>
             <td colspan="6" class="summary-label">Preview Rata-rata Poin</td>
             <td class="summary-value final-score text-center">
-              {lastSavedSummary?.nilai_akhir ?? rataRataPoin}
+              {rataRataPoin !== '' ? rataRataPoin : (lastSavedSummary?.nilai_akhir ?? '')}
             </td>
           </tr>
         </tfoot>
@@ -633,8 +651,8 @@
               <div class="surah-footer">
                 <span class="footer-label">Total skor</span>
                 <div class="footer-total">
-                  <span class="total-num" data-total>{total(row) !== '' ? total(row) : 0}</span>
-                  <span class="total-tag" style:opacity={row.saveStatus === 'Menunggu...' || row.saveStatus === 'Menyimpan...' ? '0.35' : '1'}>
+                  <span class="total-num" data-total>{total(row) !== '' ? total(row) : '-'}</span>
+                  <span class="total-tag" class:is-draft={row.saveStatus === 'Draft (belum lengkap)'} style:opacity={row.saveStatus === 'Menunggu...' || row.saveStatus === 'Menyimpan...' ? '0.35' : '1'}>
                     {#if row.saveStatus === 'Tersimpan' || row.saveStatus === 'Tersimpan (Auto)'}
                       <svg viewBox="0 0 12 12" fill="none"><path d="M2.5 6.2L4.8 8.5L9.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg> {row.saveStatus}
                     {:else if row.saveStatus}
@@ -862,6 +880,23 @@
     font-size: 10px;
     font-weight: 700;
     line-height: 1.1;
+  }
+
+  .save-state.is-draft,
+  .total-tag.is-draft {
+    color: #b45309;
+  }
+
+  .draft-alert {
+    max-width: 1320px;
+    margin: 0 auto 12px;
+    border: 1px solid #fcd34d;
+    border-radius: 8px;
+    background: #fffbeb;
+    color: #92400e;
+    padding: 8px 12px;
+    font-size: 12px;
+    line-height: 1.45;
   }
 
   .summary-label,

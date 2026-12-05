@@ -2,6 +2,7 @@ package guru
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -194,18 +195,6 @@ func ImportGuruExcelHandler(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// Validasi email duplikat di DB
-		var existingUser models.User
-		if err := tx.Where("email = ?", email).First(&existingUser).Error; err == nil {
-			dilewati++
-			errorMessages = append(errorMessages, fmt.Sprintf("Baris %d: Email %s sudah terdaftar", i+1, email))
-			continue
-		} else if err != gorm.ErrRecordNotFound {
-			gagal++
-			errorMessages = append(errorMessages, fmt.Sprintf("Baris %d: Terjadi kesalahan database", i+1))
-			continue
-		}
-
 		password := getVal("password")
 		if password == "" {
 			password = "password123" // default fallback
@@ -225,15 +214,55 @@ func ImportGuruExcelHandler(w http.ResponseWriter, r *http.Request) {
 			statusAktif = false
 		}
 
-		// Buat User
-		newUser := models.User{
-			Email:    email,
-			Password: string(hashedPassword),
-			Role:     "guru",
-		}
-		if err := tx.Create(&newUser).Error; err != nil {
+		// Validasi email duplikat atau pulihkan akun user yatim
+		var targetUserID int
+		var existingUser models.User
+		if err := tx.Where("LOWER(email) = LOWER(?)", email).First(&existingUser).Error; err == nil {
+			var existingGuru models.Guru
+			guruErr := tx.Unscoped().Where("user_id = ?", existingUser.ID).First(&existingGuru).Error
+			if guruErr == nil {
+				dilewati++
+				if existingGuru.DeletedAt.Valid {
+					errorMessages = append(errorMessages, fmt.Sprintf("Baris %d: Email %s masih ada di Bak Sampah Guru", i+1, email))
+				} else {
+					errorMessages = append(errorMessages, fmt.Sprintf("Baris %d: Email %s sudah terdaftar", i+1, email))
+				}
+				continue
+			} else if !errors.Is(guruErr, gorm.ErrRecordNotFound) {
+				gagal++
+				errorMessages = append(errorMessages, fmt.Sprintf("Baris %d: Terjadi kesalahan database", i+1))
+				continue
+			}
+			if existingUser.Role != "guru" {
+				dilewati++
+				errorMessages = append(errorMessages, fmt.Sprintf("Baris %d: Email %s terdaftar pada peran %s", i+1, email, existingUser.Role))
+				continue
+			}
+			if getVal("password") != "" {
+				existingUser.Password = string(hashedPassword)
+				if err := tx.Save(&existingUser).Error; err != nil {
+					gagal++
+					errorMessages = append(errorMessages, fmt.Sprintf("Baris %d: Gagal memperbarui akun user", i+1))
+					continue
+				}
+			}
+			targetUserID = existingUser.ID
+		} else if errors.Is(err, gorm.ErrRecordNotFound) {
+			// Buat User
+			newUser := models.User{
+				Email:    email,
+				Password: string(hashedPassword),
+				Role:     "guru",
+			}
+			if err := tx.Create(&newUser).Error; err != nil {
+				gagal++
+				errorMessages = append(errorMessages, fmt.Sprintf("Baris %d: Gagal menyimpan akun user", i+1))
+				continue
+			}
+			targetUserID = newUser.ID
+		} else {
 			gagal++
-			errorMessages = append(errorMessages, fmt.Sprintf("Baris %d: Gagal menyimpan akun user", i+1))
+			errorMessages = append(errorMessages, fmt.Sprintf("Baris %d: Terjadi kesalahan database", i+1))
 			continue
 		}
 
@@ -296,7 +325,7 @@ func ImportGuruExcelHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		newGuru := models.Guru{
-			UserID:       newUser.ID,
+			UserID:       targetUserID,
 			NamaLengkap:  getVal("nama lengkap"),
 			NIK:          nikPtr,
 			NoHP:         noHpPtr,

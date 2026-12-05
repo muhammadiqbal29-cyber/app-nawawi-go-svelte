@@ -452,8 +452,9 @@ type Guru struct {
 	AksesSekolah  string    `gorm:"type:json" json:"akses_sekolah"`
 	StatusAktif   bool      `gorm:"type:tinyint(1);not null;default:1" json:"status_aktif"`
 	AksesAPISiswa bool      `gorm:"type:tinyint(1);not null;default:0" json:"akses_api_siswa"`
-	CreatedAt     time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
-	UpdatedAt    time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"updated_at"`
+	CreatedAt     time.Time      `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
+	UpdatedAt     time.Time      `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"updated_at"`
+	DeletedAt     gorm.DeletedAt `gorm:"index" json:"deleted_at,omitempty"`
 
 	User User `gorm:"foreignKey:UserID;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT;" json:"user"`
 }

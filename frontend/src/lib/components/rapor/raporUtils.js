@@ -469,6 +469,71 @@ export function roundScore2(val) {
 }
 
 /**
+ * Cek apakah satu baris detail nilai Tahfiz/Tasmi berstatus selesai (seluruh aspek terisi).
+ * Baris draft (sebagian kolom masih kosong) tidak diikutsertakan dalam total poin maupun nilai akhir.
+ *
+ * @param {any} detail
+ * @param {'v1' | 'v2'} [version='v1']
+ * @returns {boolean}
+ */
+export function isCompleteScoredDetail(detail, version = 'v1') {
+  if (!detail) return false;
+  if (detail.status === 'draft') return false;
+  if (detail.status === 'selesai') return true;
+  if (version === 'v2') {
+    const hasFields =
+      detail.skor_kelancaran != null ||
+      detail.skor_tajwid != null ||
+      detail.skor_makharijul_huruf != null;
+    if (hasFields) {
+      return (
+        detail.skor_kelancaran != null &&
+        detail.skor_tajwid != null &&
+        detail.skor_makharijul_huruf != null
+      );
+    }
+    return detail.total_poin != null;
+  }
+  const hasV1Fields =
+    detail.skor_hafalan != null ||
+    detail.skor_kelancaran != null ||
+    detail.skor_mad != null ||
+    detail.skor_tajwid != null ||
+    detail.skor_makharijul_huruf != null;
+  if (hasV1Fields) {
+    return (
+      detail.skor_hafalan != null &&
+      detail.skor_kelancaran != null &&
+      detail.skor_mad != null &&
+      detail.skor_tajwid != null &&
+      detail.skor_makharijul_huruf != null
+    );
+  }
+  return detail.total_poin != null;
+}
+
+/**
+ * Hitung total poin dari baris materi yang sudah lengkap (bukan draft).
+ *
+ * @param {any} nilaiHeader
+ * @param {Array<any>} [details=[]]
+ * @param {'v1' | 'v2'} [version='v1']
+ * @returns {number}
+ */
+export function computeTahfizTotalPoin(nilaiHeader, details = [], version = 'v1') {
+  if (Array.isArray(details) && details.length > 0) {
+    return details.reduce(
+      (sum, d) => sum + (isCompleteScoredDetail(d, version) ? Number(d?.total_poin) || 0 : 0),
+      0
+    );
+  }
+  if (nilaiHeader?.total_poin != null) {
+    return Number(nilaiHeader.total_poin) || 0;
+  }
+  return 0;
+}
+
+/**
  * Hitung skor rata-rata rapor Tahfiz/Tasmi/Kelulusan dengan mempertahankan 2 desimal.
  *
  * @param {any} nilaiHeader
@@ -489,7 +554,7 @@ export function computeTahfizAverageScore(
     return nullWhenEmpty ? null : 0;
   }
   const denom = divisor && divisor > 0 ? divisor : count;
-  const totalPoin = details.reduce((sum, d) => sum + (Number(d?.total_poin) || 0), 0);
+  const totalPoin = computeTahfizTotalPoin(nilaiHeader, details, version);
   const raw = version === 'v2' ? totalPoin / 3 / denom : (totalPoin * 4) / denom;
   return roundScore2(raw);
 }

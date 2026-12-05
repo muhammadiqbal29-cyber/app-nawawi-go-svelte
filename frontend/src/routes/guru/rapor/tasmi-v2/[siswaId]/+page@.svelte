@@ -10,10 +10,12 @@
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
   import {
     computeTahfizAverageScore,
+    computeTahfizTotalPoin,
     extractSekolahKopConfig,
     fetchPeriodLabels,
     formatJuzLabel,
     hasScoredDetailRows,
+    isCompleteScoredDetail,
     isScoredTasmiHistoryItem,
     matchTasmiHistoryEntry,
     resolveInitialTasmiTahap,
@@ -260,8 +262,12 @@
 
   // V2: 3 kategori (kelancaran, tajwid, makharij), masing-masing 0-100
   // Total poin per materi = max 300
-  let totalPoin = $derived(details.reduce((sum, d) => sum + (Number(d.total_poin) || 0), 0));
+  let totalPoin = $derived(computeTahfizTotalPoin(nilaiHeader, details, 'v2'));
   let maxPoin = $derived(details.length * 300);
+  let draftSurahNames = $derived(
+    details.filter((d) => !isCompleteScoredDetail(d, 'v2') && (d?.status === 'draft' || d?.skor_kelancaran != null || d?.skor_tajwid != null || d?.skor_makharijul_huruf != null))
+      .map((d) => d.nama_materi)
+  );
 
   let hasScoredData = $derived(hasScoredDetailRows(nilaiHeader, details));
   let averageScore = $derived(
@@ -431,6 +437,12 @@
         predicate={getPredicate(averageScore)}
       />
 
+      {#if draftSurahNames.length > 0}
+        <div class="no-print" style="margin-bottom: 0.75rem; padding: 0.65rem 0.9rem; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; color: #92400e; font-size: 0.85rem;">
+          <strong>Catatan (Tidak tercetak):</strong> Ada {draftSurahNames.length} surah berstatus <strong>Draft</strong> karena sebagian kolom nilai belum diisi lengkap ({draftSurahNames.join(', ')}). Surah draft belum dihitung ke Total Poin dan Rata-rata Nilai Rapor.
+        </div>
+      {/if}
+
       {#if details.length > 0}
         <table id="tahfiz-table">
           <thead>
@@ -454,7 +466,7 @@
                 <td>{row.skor_kelancaran ?? '-'}</td>
                 <td>{row.skor_tajwid ?? '-'}</td>
                 <td>{row.skor_makharijul_huruf ?? '-'}</td>
-                <td>{row.total_poin ?? '-'}</td>
+                <td>{isCompleteScoredDetail(row, 'v2') ? (row.total_poin ?? '-') : '-'}</td>
               </tr>
             {/each}
           </tbody>

@@ -993,3 +993,76 @@ func TestGetSekolahForGuruHandler_APISiswa(t *testing.T) {
 		t.Fatalf("expected 403 for inactive guru, got %d", rrInactive.Code)
 	}
 }
+
+func TestDeleteGuruSoftDeleteAndCreateAutoRecover(t *testing.T) {
+	setupTestDB()
+	userID, guruID := seedGuruData()
+
+	// 1. DeleteGuruHandler melakukan soft-delete (deleted_at terisi, users tetap ada)
+	reqDel, _ := http.NewRequest("DELETE", fmt.Sprintf("/api/guru/%d", guruID), nil)
+	reqDel = mux.SetURLVars(reqDel, map[string]string{"id": fmt.Sprintf("%d", guruID)})
+	rrDel := httptest.NewRecorder()
+	http.HandlerFunc(DeleteGuruHandler).ServeHTTP(rrDel, reqDel)
+	if rrDel.Code != http.StatusOK {
+		t.Fatalf("expected 200 on delete guru, got %d: %s", rrDel.Code, rrDel.Body.String())
+	}
+
+	var activeCheck models.Guru
+	if err := database.DB.First(&activeCheck, guruID).Error; err == nil {
+		t.Fatalf("expected soft-deleted guru hidden from default query")
+	}
+	var trashedCheck models.Guru
+	if err := database.DB.Unscoped().First(&trashedCheck, guruID).Error; err != nil {
+		t.Fatalf("expected soft-deleted guru still present in unscoped query: %v", err)
+	}
+	if !trashedCheck.DeletedAt.Valid {
+		t.Fatalf("expected DeletedAt.Valid=true after soft delete")
+	}
+
+	// 2. CreateGuruHandler dengan email yang masih ada di Bak Sampah -> 409 Conflict
+	bodyTrash, _ := json.Marshal(map[string]interface{}{
+		"email":        "budi@test.com",
+		"nama_lengkap": "Budi Duplikat",
+		"status_aktif": true,
+	})
+	reqTrash, _ := http.NewRequest("POST", "/api/guru", bytes.NewBuffer(bodyTrash))
+	rrTrash := httptest.NewRecorder()
+	http.HandlerFunc(CreateGuruHandler).ServeHTTP(rrTrash, reqTrash)
+	if rrTrash.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for trashed guru email, got %d: %s", rrTrash.Code, rrTrash.Body.String())
+	}
+
+	// 3. Simulasi profil gurus terhapus permanen sementara baris users masih yatim -> auto-recover
+	if err := database.DB.Unscoped().Delete(&models.Guru{}, guruID).Error; err != nil {
+		t.Fatalf("failed hard deleting test guru row: %v", err)
+	}
+	bodyRecover, _ := json.Marshal(map[string]interface{}{
+		"email":        "budi@test.com",
+		"nama_lengkap": "Budi Dipulihkan",
+		"jam_masuk":    "07:00",
+		"jam_pulang":   "16:00",
+		"status_aktif": true,
+	})
+	reqRecover, _ := http.NewRequest("POST", "/api/guru", bytes.NewBuffer(bodyRecover))
+	rrRecover := httptest.NewRecorder()
+	http.HandlerFunc(CreateGuruHandler).ServeHTTP(rrRecover, reqRecover)
+	if rrRecover.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created on orphan user auto-recovery, got %d: %s", rrRecover.Code, rrRecover.Body.String())
+	}
+
+	var recoveredGuru models.Guru
+	if err := database.DB.Where("user_id = ?", userID).First(&recoveredGuru).Error; err != nil {
+		t.Fatalf("expected recovered guru linked to user_id=%d: %v", userID, err)
+	}
+	if recoveredGuru.NamaLengkap != "Budi Dipulihkan" {
+		t.Fatalf("unexpected NamaLengkap after recovery: %q", recoveredGuru.NamaLengkap)
+	}
+
+	// 4. CreateGuruHandler dengan email guru yang masih aktif -> 409 Conflict
+	reqActive, _ := http.NewRequest("POST", "/api/guru", bytes.NewBuffer(bodyTrash))
+	rrActive := httptest.NewRecorder()
+	http.HandlerFunc(CreateGuruHandler).ServeHTTP(rrActive, reqActive)
+	if rrActive.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for active guru email, got %d: %s", rrActive.Code, rrActive.Body.String())
+	}
+}

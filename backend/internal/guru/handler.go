@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -66,34 +67,79 @@ func GetGuruHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+var (
+	errGuruEmailExistsActive = errors.New("email sudah terdaftar pada guru aktif")
+	errGuruEmailInTrash      = errors.New("email ini masih ada di Bak Sampah Guru. Pulihkan (Restore) atau hapus permanen di menu Bak Sampah")
+	errGuruEmailOtherRole    = errors.New("email sudah terdaftar pada akun lain")
+	errGuruPasswordRequired  = errors.New("password wajib diisi minimal 6 karakter untuk akun baru")
+)
+
 func CreateGuruHandler(w http.ResponseWriter, r *http.Request) {
 	var req GuruRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		response.Error(w, http.StatusBadRequest, "Invalid request body", err)
 		return
 	}
 
+	req.Email = strings.TrimSpace(req.Email)
 	if err := utils.ValidateStruct(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		response.Error(w, http.StatusBadRequest, err.Error(), nil)
 		return
 	}
 
-	// 1. Create User
-	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
-	if err != nil {
-		http.Error(w, "Failed to hash password", http.StatusInternalServerError)
-		return
-	}
+	err := database.DB.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		var targetUserID int
+		var existingUser models.User
+		findUserErr := tx.Where("LOWER(email) = LOWER(?)", req.Email).First(&existingUser).Error
 
-	user := models.User{
-		Email:    req.Email,
-		Password: string(hashedPassword),
-		Role:     "guru",
-	}
+		if findUserErr == nil {
+			var existingGuru models.Guru
+			findGuruErr := tx.Unscoped().Where("user_id = ?", existingUser.ID).First(&existingGuru).Error
+			if findGuruErr == nil {
+				if existingGuru.DeletedAt.Valid {
+					return errGuruEmailInTrash
+				}
+				return errGuruEmailExistsActive
+			}
+			if !errors.Is(findGuruErr, gorm.ErrRecordNotFound) {
+				return findGuruErr
+			}
+			if existingUser.Role != "guru" {
+				return errGuruEmailOtherRole
+			}
 
-	err = database.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&user).Error; err != nil {
-			return err
+			// Recovery otomatis akun user guru yatim yang kehilangan profil di tabel gurus
+			existingUser.Email = req.Email
+			if req.Password != "" {
+				hashedPassword, hashErr := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+				if hashErr != nil {
+					return hashErr
+				}
+				existingUser.Password = string(hashedPassword)
+			}
+			if saveErr := tx.Save(&existingUser).Error; saveErr != nil {
+				return saveErr
+			}
+			targetUserID = existingUser.ID
+		} else if errors.Is(findUserErr, gorm.ErrRecordNotFound) {
+			if len(req.Password) < 6 {
+				return errGuruPasswordRequired
+			}
+			hashedPassword, hashErr := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+			if hashErr != nil {
+				return hashErr
+			}
+			user := models.User{
+				Email:    req.Email,
+				Password: string(hashedPassword),
+				Role:     "guru",
+			}
+			if createErr := tx.Create(&user).Error; createErr != nil {
+				return createErr
+			}
+			targetUserID = user.ID
+		} else {
+			return findUserErr
 		}
 
 		var nikPtr, noHpPtr *string
@@ -105,7 +151,7 @@ func CreateGuruHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		guru := models.Guru{
-			UserID:        user.ID,
+			UserID:        targetUserID,
 			NamaLengkap:   req.NamaLengkap,
 			NIK:           nikPtr,
 			NoHP:          noHpPtr,
@@ -124,7 +170,14 @@ func CreateGuruHandler(w http.ResponseWriter, r *http.Request) {
 	})
 
 	if err != nil {
-		http.Error(w, "Failed to create guru: "+err.Error(), http.StatusInternalServerError)
+		switch {
+		case errors.Is(err, errGuruPasswordRequired):
+			response.Error(w, http.StatusBadRequest, err.Error(), nil)
+		case errors.Is(err, errGuruEmailExistsActive), errors.Is(err, errGuruEmailInTrash), errors.Is(err, errGuruEmailOtherRole):
+			response.Error(w, http.StatusConflict, err.Error(), nil)
+		default:
+			response.Error(w, http.StatusInternalServerError, "Gagal membuat data guru: "+err.Error(), err)
+		}
 		return
 	}
 

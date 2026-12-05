@@ -18,13 +18,19 @@
       rememberEmail = true;
     }
 
+    const errorMessages = {
+      unregistered: 'Email Google Anda belum terdaftar sebagai pengguna sistem.',
+      auth_failed: 'Gagal melakukan autentikasi dengan Google.',
+      invalid_state: 'Gagal melakukan autentikasi dengan Google.',
+      token_failed: 'Gagal membuat sesi setelah login Google.',
+      guru_missing: 'Profil guru untuk akun ini tidak ditemukan atau sudah dihapus. Hubungi admin sekolah.',
+      guru_deleted: 'Akun guru Anda berada di Bak Sampah / telah dinonaktifkan. Hubungi admin untuk memulihkan.',
+      guru_inactive: 'Akun guru Anda sedang nonaktif. Hubungi admin sekolah.',
+      server_error: 'Terjadi kesalahan server saat memverifikasi akun Anda.'
+    };
     const errorParam = $page.url.searchParams.get('error');
-    if (errorParam === 'unregistered') {
-      errorMessage = 'Email Google Anda belum terdaftar sebagai pengguna sistem.';
-    } else if (errorParam === 'auth_failed' || errorParam === 'invalid_state') {
-      errorMessage = 'Gagal melakukan autentikasi dengan Google.';
-    } else if (errorParam === 'token_failed') {
-      errorMessage = 'Gagal membuat sesi setelah login Google.';
+    if (errorParam && errorMessages[errorParam]) {
+      errorMessage = errorMessages[errorParam];
     }
   });
 

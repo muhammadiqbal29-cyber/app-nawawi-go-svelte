@@ -104,6 +104,11 @@ func GoogleCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if status, errCode, _ := checkGuruAccountStatus(r.Context(), user); status != http.StatusOK {
+		http.Redirect(w, r, frontendURL+"/login?error="+errCode, http.StatusTemporaryRedirect)
+		return
+	}
+
 	// Login berhasil! Buatkan JWT Token
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 		"user_id": user.ID,

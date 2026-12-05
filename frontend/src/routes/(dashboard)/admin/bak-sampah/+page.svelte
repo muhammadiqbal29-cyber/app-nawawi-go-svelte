@@ -40,6 +40,14 @@
     filteredTrash.length > 0 && filteredTrash.every((item) => selectedItems.includes(item.id))
   );
 
+  function formatDeletedAt(val) {
+    if (!val) return '-';
+    const raw = typeof val === 'object' ? (val.Valid ? val.Time : null) : val;
+    if (!raw) return '-';
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? '-' : parsed.toLocaleString('id-ID');
+  }
+
   onMount(async () => {
     await fetchSekolah();
   });
@@ -368,12 +376,12 @@
                   <td><strong>{item.nisn || '-'}</strong></td>
                   <td>{item.nama_lengkap}</td>
                   <td>{item.jenis_kelamin}</td>
-                  <td style="color: #ef4444;">{item.deleted_at ? new Date(item.deleted_at).toLocaleString('id-ID') : '-'}</td>
+                  <td style="color: #ef4444;">{formatDeletedAt(item.deleted_at)}</td>
                 {:else}
                   <td><strong>{item.nik || '-'}</strong></td>
                   <td>{item.nama_lengkap}</td>
                   <td>{item.user ? item.user.email : '-'}</td>
-                  <td style="color: #ef4444;">{item.deleted_at ? new Date(item.deleted_at).toLocaleString('id-ID') : '-'}</td>
+                  <td style="color: #ef4444;">{formatDeletedAt(item.deleted_at)}</td>
                 {/if}
                 <td>
                   <div class="action-col">

@@ -14,6 +14,7 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"siakad-nawawi-be/internal/database"
+	"siakad-nawawi-be/internal/models"
 )
 
 func TestLoginHandler(t *testing.T) {
@@ -211,5 +212,70 @@ func TestLogoutHandler_Options(t *testing.T) {
 
 	if rr.Code != http.StatusOK {
 		t.Errorf("status code OPTIONS: mendapat %d, diharapkan %d", rr.Code, http.StatusOK)
+	}
+}
+
+func TestLoginHandler_GuruStates(t *testing.T) {
+	os.Setenv("JWT_SECRET", "secret-key-test")
+	os.Setenv("APP_ENV", "testing")
+
+	originalDB := database.DB
+	database.SetupTestDB()
+	defer func() { database.DB = originalDB }()
+
+	hashed, _ := bcrypt.GenerateFromPassword([]byte("secret123"), bcrypt.DefaultCost)
+
+	uMissing := models.User{Email: "missing@test.com", Password: string(hashed), Role: "guru"}
+	uDeleted := models.User{Email: "deleted@test.com", Password: string(hashed), Role: "guru"}
+	uInactive := models.User{Email: "inactive@test.com", Password: string(hashed), Role: "guru"}
+	uActive := models.User{Email: "active@test.com", Password: string(hashed), Role: "guru"}
+	for _, u := range []*models.User{&uMissing, &uDeleted, &uInactive, &uActive} {
+		if err := database.DB.Create(u).Error; err != nil {
+			t.Fatalf("seed user %s failed: %v", u.Email, err)
+		}
+	}
+
+	gDeleted := models.Guru{UserID: uDeleted.ID, NamaLengkap: "Deleted Guru", JamMasuk: "07:00", JamPulang: "15:00", AksesFitur: "[]", AksesSekolah: "{}", StatusAktif: true}
+	if err := database.DB.Create(&gDeleted).Error; err != nil {
+		t.Fatalf("seed deleted guru: %v", err)
+	}
+	if err := database.DB.Delete(&gDeleted).Error; err != nil {
+		t.Fatalf("soft delete guru: %v", err)
+	}
+
+	gInactive := models.Guru{UserID: uInactive.ID, NamaLengkap: "Inactive Guru", JamMasuk: "07:00", JamPulang: "15:00", AksesFitur: "[]", AksesSekolah: "{}", StatusAktif: true}
+	if err := database.DB.Create(&gInactive).Error; err != nil {
+		t.Fatalf("seed inactive guru: %v", err)
+	}
+	if err := database.DB.Model(&gInactive).Update("status_aktif", false).Error; err != nil {
+		t.Fatalf("deactivate guru: %v", err)
+	}
+
+	gActive := models.Guru{UserID: uActive.ID, NamaLengkap: "Active Guru", JamMasuk: "07:00", JamPulang: "15:00", AksesFitur: "[]", AksesSekolah: "{}", StatusAktif: true}
+	if err := database.DB.Create(&gActive).Error; err != nil {
+		t.Fatalf("seed active guru: %v", err)
+	}
+
+	cases := []struct {
+		name           string
+		email          string
+		expectedStatus int
+	}{
+		{"Orphan guru user blocked", "missing@test.com", http.StatusForbidden},
+		{"Soft-deleted guru blocked", "deleted@test.com", http.StatusForbidden},
+		{"Inactive guru blocked", "inactive@test.com", http.StatusForbidden},
+		{"Active guru allowed with whitespace trimmed", "  active@test.com  ", http.StatusOK},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body, _ := json.Marshal(LoginRequest{Email: tc.email, Password: "secret123"})
+			req, _ := http.NewRequest("POST", "/api/login", bytes.NewBuffer(body))
+			rr := httptest.NewRecorder()
+			http.HandlerFunc(LoginHandler).ServeHTTP(rr, req)
+			if rr.Code != tc.expectedStatus {
+				t.Fatalf("expected %d, got %d: %s", tc.expectedStatus, rr.Code, rr.Body.String())
+			}
+		})
 	}
 }

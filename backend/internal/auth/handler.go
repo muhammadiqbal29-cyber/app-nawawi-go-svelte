@@ -1,9 +1,12 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -44,6 +47,7 @@ func LoginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	req.Email = strings.TrimSpace(req.Email)
 	if err := utils.ValidateStruct(req); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(ErrorResponse{Message: err.Error()})
@@ -66,6 +70,12 @@ func LoginHandler(w http.ResponseWriter, r *http.Request) {
 	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password)); err != nil {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(ErrorResponse{Message: "Email atau password salah"})
+		return
+	}
+
+	if status, _, msg := checkGuruAccountStatus(r.Context(), user); status != http.StatusOK {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(ErrorResponse{Message: msg})
 		return
 	}
 
@@ -100,6 +110,27 @@ func LoginHandler(w http.ResponseWriter, r *http.Request) {
 		Role:  user.Role,
 		Token: tokenString,
 	})
+}
+
+func checkGuruAccountStatus(ctx context.Context, user models.User) (int, string, string) {
+	if user.Role != "guru" {
+		return http.StatusOK, "", ""
+	}
+	var guru models.Guru
+	err := database.DB.WithContext(ctx).Unscoped().Where("user_id = ?", user.ID).First(&guru).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return http.StatusForbidden, "guru_missing", "Profil guru untuk akun ini tidak ditemukan atau sudah dihapus. Hubungi admin sekolah."
+		}
+		return http.StatusInternalServerError, "server_error", "Terjadi kesalahan server saat memeriksa profil guru"
+	}
+	if guru.DeletedAt.Valid {
+		return http.StatusForbidden, "guru_deleted", "Akun guru Anda berada di Bak Sampah / telah dinonaktifkan. Hubungi admin untuk memulihkan."
+	}
+	if !guru.StatusAktif {
+		return http.StatusForbidden, "guru_inactive", "Akun guru Anda sedang nonaktif. Hubungi admin sekolah."
+	}
+	return http.StatusOK, "", ""
 }
 
 func LogoutHandler(w http.ResponseWriter, r *http.Request) {
