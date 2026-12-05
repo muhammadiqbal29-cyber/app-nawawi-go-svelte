@@ -8,6 +8,7 @@
   import KriteriaPenilaianBox from '$lib/components/rapor/KriteriaPenilaianBox.svelte';
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
+  import '$lib/components/rapor/raporMobilePreview.css';
   import {
     computeTahfizAverageScore,
     extractSekolahKopConfig,
@@ -208,10 +209,10 @@
   }
 </script>
 <svelte:head>
-  <meta name="viewport" content="width=850, user-scalable=yes">
+  <title>Rapor Ujian Tahfiz - {formInfo?.nama || 'Siswa'}</title>
 </svelte:head>
 
-
+<div class="rapor-preview-shell">
 <div class="no-print controls">
   <button type="button" class="btn-secondary" onclick={goBack}>
     <Icon name="arrowLeft" size={16} /> Kembali ke Daftar Siswa
@@ -273,6 +274,7 @@
   </div>
 </div>
 
+<div class="rapor-paper-scroll">
 <div class="page">
   <div>
     <div class="report-header">
@@ -381,6 +383,8 @@
       </div>
     {/if}
   </div>
+</div>
+</div>
 </div>
 
 <style>

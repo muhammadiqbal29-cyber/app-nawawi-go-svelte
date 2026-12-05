@@ -18,7 +18,14 @@
 
   let { children } = $props();
 
-  let sidebarOpen = $state(true);
+  function resolveSidebarOpenForViewport() {
+    if (typeof window === 'undefined') return false;
+    if (window.innerWidth <= 768) return false;
+    const saved = localStorage.getItem('guru_sidebar_open');
+    return saved !== null ? saved === 'true' : true;
+  }
+
+  let sidebarOpen = $state(resolveSidebarOpenForViewport());
   let showHelpModal = $state(false);
   let currentPath = $derived($page.url.pathname);
 
@@ -100,12 +107,12 @@
 
   onMount(() => {
     if (typeof window !== 'undefined') {
-      if (window.innerWidth <= 768) {
-        sidebarOpen = false;
-      } else {
-        const saved = localStorage.getItem('guru_sidebar_open');
-        sidebarOpen = saved !== null ? saved === 'true' : true;
-      }
+      sidebarOpen = resolveSidebarOpenForViewport();
+      const mobileMediaQuery = window.matchMedia?.('(max-width: 768px)');
+      const handleViewportChange = () => {
+        sidebarOpen = resolveSidebarOpenForViewport();
+      };
+      mobileMediaQuery?.addEventListener?.('change', handleViewportChange);
 
       const handlePresensiUpdated = () => refreshPresensiBanner();
       const handleVisibility = () => {
@@ -122,6 +129,7 @@
       document.addEventListener('visibilitychange', handleVisibility);
       return () => {
         clearInterval(clockTick);
+        mobileMediaQuery?.removeEventListener?.('change', handleViewportChange);
         window.removeEventListener('siakad-presensi-updated', handlePresensiUpdated);
         document.removeEventListener('visibilitychange', handleVisibility);
       };

@@ -1,0 +1,72 @@
+/* Shared responsive preview wrapper for fixed-width A4 rapor sheets.
+ * Keeps mobile browser viewport at device-width so back-navigation never sticks in PC layout. */
+.rapor-preview-shell {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.rapor-paper-scroll {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+@media screen and (max-width: 850px) {
+  .rapor-preview-shell {
+    padding: 0 12px 24px;
+    overflow-x: hidden;
+  }
+
+  div.rapor-preview-shell > .controls {
+    width: 100%;
+    max-width: 100%;
+    margin: 12px auto;
+    padding: 0;
+    gap: 8px;
+  }
+
+  div.rapor-preview-shell > .controls .btn-primary,
+  div.rapor-preview-shell > .controls .btn-secondary {
+    flex: 1 1 auto;
+    justify-content: center;
+    padding: 0.55rem 0.9rem;
+    font-size: 0.875rem;
+  }
+
+  div.rapor-preview-shell > .settings-box,
+  div.rapor-preview-shell > .riwayat-box {
+    width: 100%;
+    max-width: 100% !important;
+    margin: 0 auto 12px !important;
+    box-sizing: border-box;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  div.rapor-preview-shell > .riwayat-box table {
+    min-width: 560px;
+  }
+
+  .rapor-paper-scroll {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: visible;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 8px;
+  }
+
+  div.rapor-paper-scroll > .page {
+    margin: 4px auto 12px;
+  }
+}
+
+@media print {
+  .rapor-preview-shell,
+  .rapor-paper-scroll {
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    overflow: visible !important;
+  }
+}
