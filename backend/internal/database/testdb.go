@@ -49,6 +49,7 @@ func SetupTestDB() *gorm.DB {
 		&models.NilaiDiniyah{},
 		&models.MateriTahfiz{},
 		&models.Guru{},
+		&models.LogAktivitasGuru{},
 		&models.IndikatorKeseharian{},
 		&models.SesiKeseharian{},
 		&models.SesiKeseharianDetail{},

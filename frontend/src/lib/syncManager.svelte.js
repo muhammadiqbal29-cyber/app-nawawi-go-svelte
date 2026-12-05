@@ -1,4 +1,10 @@
 import { toastStore } from './toast.svelte.js';
+import {
+  SYNC_FETCH_TIMEOUT_MS,
+  computeRetryBackoffMs,
+  fetchWithTimeout,
+  upsertQueueItem
+} from './syncQueueCore.js';
 
 class SyncManager {
   queue = $state([]);
@@ -6,6 +12,12 @@ class SyncManager {
   isSyncing = $state(false);
   lastError = $state(null);
   isUnauthorized = $state(false);
+  consecutiveErrors = $state(0);
+
+  activeItemId = null;
+  nextRetryAt = 0;
+  ackListeners = new Set();
+  drainWaiters = new Set();
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -13,6 +25,8 @@ class SyncManager {
 
       window.addEventListener('online', () => {
         this.isOffline = false;
+        this.nextRetryAt = 0;
+        this.consecutiveErrors = 0;
         this.processQueue();
       });
 
@@ -20,14 +34,17 @@ class SyncManager {
         this.isOffline = true;
       });
 
-      // 1. Advanced Stability: visibilitychange listener (wake up from sleep/background)
+      // Wake up from sleep/tab switch and flush immediately
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && !this.isOffline && !this.isUnauthorized) {
-          this.processQueue();
+        if (document.visibilityState === 'visible') {
+          this.isOffline = typeof navigator !== 'undefined' ? !navigator.onLine : false;
+          if (!this.isOffline && !this.isUnauthorized && this.queue.length > 0) {
+            this.nextRetryAt = 0;
+            this.processQueue();
+          }
         }
       });
 
-      // 2. Advanced Stability: beforeunload listener (warn if closing with pending queue)
       window.addEventListener('beforeunload', (e) => {
         if (this.queue.length > 0) {
           e.preventDefault();
@@ -38,23 +55,63 @@ class SyncManager {
       const stored = localStorage.getItem('siakad_sync_queue');
       if (stored) {
         try {
-          this.queue = JSON.parse(stored);
+          const parsed = JSON.parse(stored);
+          this.queue = Array.isArray(parsed) ? parsed : [];
         } catch {
           this.queue = [];
         }
       }
 
       setInterval(() => {
-        if (!this.isOffline && !this.isSyncing && !this.isUnauthorized && this.queue.length > 0) {
+        if (typeof navigator !== 'undefined') {
+          this.isOffline = !navigator.onLine;
+        }
+        if (
+          !this.isOffline &&
+          !this.isSyncing &&
+          !this.isUnauthorized &&
+          this.queue.length > 0 &&
+          Date.now() >= this.nextRetryAt
+        ) {
           this.processQueue();
         }
-      }, 5000);
+      }, 2000);
     }
+  }
+
+  subscribeAck(listener) {
+    if (typeof listener !== 'function') return () => {};
+    this.ackListeners.add(listener);
+    return () => {
+      this.ackListeners.delete(listener);
+    };
+  }
+
+  emitAck(event) {
+    for (const listener of this.ackListeners) {
+      try {
+        listener(event);
+      } catch (err) {
+        console.error('Sync ack listener error:', err);
+      }
+    }
+  }
+
+  resolveDrainWaiters() {
+    if (this.drainWaiters.size === 0) return;
+    for (const resolve of this.drainWaiters) {
+      resolve(this.queue.length === 0);
+    }
+    this.drainWaiters.clear();
+  }
+
+  hasPendingMatch(predicate) {
+    if (typeof predicate !== 'function') return false;
+    return this.queue.some((item) => predicate(item));
   }
 
   saveQueue() {
     if (typeof window !== 'undefined') {
-      // 3. Advanced Stability: QuotaExceededError handling
       try {
         localStorage.setItem('siakad_sync_queue', JSON.stringify(this.queue));
       } catch (err) {
@@ -81,53 +138,9 @@ class SyncManager {
       timestamp: Date.now()
     };
 
-    // Deduplication logic:
-    // Prevent overwriting distinct records of the same student unless explicit dedupe === false
-    const siswaId = payload?.siswa_id;
-    const allowDedupe = options?.dedupe !== false;
-    let replaced = false;
-
-    if (allowDedupe && siswaId) {
-      const distinctKeys = [
-        'mapel_diniyah_id',
-        'indikator_id',
-        'kode',
-        'surah_id',
-        'nama_materi',
-        'tahap',
-        'jenis_penilaian',
-        'jilid',
-        'tahun_ajaran_id',
-        'semester_id',
-        'jenis_pelanggaran_id',
-        'jenis_iqob_id'
-      ];
-
-      for (let i = 0; i < this.queue.length; i++) {
-        const existing = this.queue[i];
-        if (existing.options?.dedupe === false) continue;
-        if (existing.url !== url || existing.payload?.siswa_id !== siswaId) continue;
-
-        let isDifferentRecord = false;
-        for (const key of distinctKeys) {
-          if (payload?.[key] !== undefined && existing.payload?.[key] !== payload[key]) {
-            isDifferentRecord = true;
-            break;
-          }
-        }
-        if (isDifferentRecord) continue;
-
-        this.queue[i] = item;
-        replaced = true;
-        break;
-      }
-    }
-
-    if (!replaced) {
-      this.queue.push(item);
-    }
-
+    this.queue = upsertQueueItem(this.queue, item, this.activeItemId);
     this.saveQueue();
+    this.nextRetryAt = 0;
     this.processQueue();
     return item.id;
   }
@@ -145,79 +158,205 @@ class SyncManager {
   retrySync() {
     this.isUnauthorized = false;
     this.lastError = null;
+    this.nextRetryAt = 0;
+    this.consecutiveErrors = 0;
     if (typeof navigator !== 'undefined') {
       this.isOffline = !navigator.onLine;
     }
     return this.processQueue();
   }
 
+  async flushWait(maxWaitMs = 1500) {
+    if (typeof navigator !== 'undefined') {
+      this.isOffline = !navigator.onLine;
+    }
+    if (this.queue.length === 0) return true;
+    if (this.isOffline || this.isUnauthorized) return false;
+
+    this.nextRetryAt = 0;
+    this.processQueue();
+
+    return new Promise((resolve) => {
+      if (this.queue.length === 0) {
+        resolve(true);
+        return;
+      }
+      const timer = setTimeout(() => {
+        this.drainWaiters.delete(onDone);
+        resolve(this.queue.length === 0);
+      }, maxWaitMs);
+
+      const onDone = (drained) => {
+        clearTimeout(timer);
+        resolve(drained);
+      };
+      this.drainWaiters.add(onDone);
+    });
+  }
+
   async processQueue() {
-    if (this.isSyncing || this.queue.length === 0 || this.isOffline || this.isUnauthorized) return;
+    if (this.isSyncing || this.queue.length === 0 || this.isOffline || this.isUnauthorized) {
+      if (this.queue.length === 0) {
+        this.resolveDrainWaiters();
+      }
+      return;
+    }
+
+    const fetchFn =
+      typeof window !== 'undefined' && typeof window.fetch === 'function'
+        ? window.fetch.bind(window)
+        : globalThis.fetch;
+    if (typeof fetchFn !== 'function') return;
 
     this.isSyncing = true;
     this.lastError = null;
 
-    while (this.queue.length > 0) {
-      if (this.isOffline || this.isUnauthorized) break;
-      const item = this.queue[0];
+    try {
+      while (this.queue.length > 0) {
+        if (this.isOffline || this.isUnauthorized) break;
+        const item = this.queue[0];
+        this.activeItemId = item.id;
 
-      try {
-        const fetchOptions = {
-          method: item.options.method || 'POST',
-          headers: { 'Content-Type': 'application/json', ...item.options.headers },
-          body: JSON.stringify(item.payload),
-          credentials: 'include'
-        };
+        try {
+          const fetchOptions = {
+            method: item.options?.method || 'POST',
+            headers: { 'Content-Type': 'application/json', ...item.options?.headers },
+            body: JSON.stringify(item.payload),
+            credentials: 'include'
+          };
 
-        const res = await window.fetch(item.url, fetchOptions);
+          const res = await fetchWithTimeout(fetchFn, item.url, fetchOptions, SYNC_FETCH_TIMEOUT_MS);
 
-        if (res.status === 401 || res.status === 403) {
-          // Token expired or unauthorized! DO NOT delete the queue!
-          this.isUnauthorized = true;
-          this.lastError = 'Sesi berakhir. Harap login kembali.';
-          break;
-        }
+          if (res.status === 401 || res.status === 403) {
+            this.isUnauthorized = true;
+            this.lastError = 'Sesi berakhir. Harap login kembali.';
+            this.emitAck({
+              id: item.id,
+              ok: false,
+              dropped: false,
+              status: res.status,
+              url: item.url,
+              payload: item.payload,
+              method: fetchOptions.method,
+              error: this.lastError
+            });
+            break;
+          }
 
-        if (res.status === 429) {
-          // Terlalu banyak request, sistem rate limiter menolak. Break loop agar tidak kehapus
-          this.lastError = 'Terlalu banyak permintaan. Menunggu sejenak...';
-          break;
-        }
+          if (res.status === 429) {
+            this.consecutiveErrors += 1;
+            this.nextRetryAt = Date.now() + computeRetryBackoffMs(this.consecutiveErrors);
+            this.lastError = 'Terlalu banyak permintaan. Mencoba ulang otomatis...';
+            this.emitAck({
+              id: item.id,
+              ok: false,
+              dropped: false,
+              status: 429,
+              url: item.url,
+              payload: item.payload,
+              method: fetchOptions.method,
+              error: this.lastError
+            });
+            break;
+          }
 
-        if (res.ok) {
-          this.queue.shift();
-          this.saveQueue();
-        } else if (res.status >= 400 && res.status < 500) {
-          // Client validation/bad request error: drop invalid payload so queue isn't permanently wedged,
-          // AND explicitly notify user so they are never misled by optimistic UI.
-          let serverMsg = `Data ditolak server (${res.status}).`;
-          try {
-            const errJson = await res.json();
-            if (errJson?.message || errJson?.error) {
-              serverMsg = errJson.message || errJson.error;
+          if (res.ok) {
+            let data = null;
+            try {
+              data = await res.json();
+            } catch {
+              data = null;
             }
-          } catch {}
-          this.lastError = serverMsg;
-          toastStore.show(`Gagal sinkronisasi ke server: ${serverMsg}`, 'error', 6000);
-          this.queue.shift();
-          this.saveQueue();
-        } else {
-          // Server error (5xx), keep in queue to retry later
-          this.lastError = `Server error ${res.status}`;
+            this.removeById(item.id);
+            this.consecutiveErrors = 0;
+            this.nextRetryAt = 0;
+            this.lastError = null;
+            this.emitAck({
+              id: item.id,
+              ok: true,
+              dropped: false,
+              status: res.status,
+              url: item.url,
+              payload: item.payload,
+              method: fetchOptions.method,
+              data
+            });
+          } else if (res.status >= 400 && res.status < 500) {
+            let serverMsg = `Data ditolak server (${res.status}).`;
+            try {
+              const errJson = await res.json();
+              if (errJson?.message || errJson?.error) {
+                serverMsg = errJson.message || errJson.error;
+              }
+            } catch {
+              // ignore non-json body
+            }
+            this.lastError = serverMsg;
+            this.consecutiveErrors = 0;
+            this.nextRetryAt = 0;
+            toastStore.show(`Gagal sinkronisasi ke server: ${serverMsg}`, 'error', 6000);
+            this.removeById(item.id);
+            this.emitAck({
+              id: item.id,
+              ok: false,
+              dropped: true,
+              status: res.status,
+              url: item.url,
+              payload: item.payload,
+              method: fetchOptions.method,
+              error: serverMsg
+            });
+          } else {
+            this.consecutiveErrors += 1;
+            this.nextRetryAt = Date.now() + computeRetryBackoffMs(this.consecutiveErrors);
+            this.lastError = `Server sibuk (${res.status}). Mencoba ulang otomatis...`;
+            this.emitAck({
+              id: item.id,
+              ok: false,
+              dropped: false,
+              status: res.status,
+              url: item.url,
+              payload: item.payload,
+              method: fetchOptions.method,
+              error: this.lastError
+            });
+            break;
+          }
+        } catch (err) {
+          const browserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+          this.isOffline = browserOffline;
+          if (browserOffline) {
+            this.lastError = 'Perangkat sedang offline. Menunggu koneksi...';
+          } else {
+            this.consecutiveErrors += 1;
+            this.nextRetryAt = Date.now() + computeRetryBackoffMs(this.consecutiveErrors);
+            this.lastError =
+              err?.name === 'AbortError'
+                ? 'Koneksi ke server lambat (timeout). Mencoba ulang otomatis...'
+                : 'Gangguan jaringan sementara. Mencoba ulang otomatis...';
+          }
+          this.emitAck({
+            id: item.id,
+            ok: false,
+            dropped: false,
+            status: 0,
+            url: item.url,
+            payload: item.payload,
+            method: item.options?.method || 'POST',
+            error: this.lastError
+          });
           break;
+        } finally {
+          this.activeItemId = null;
         }
-      } catch (err) {
-        // Network error
-        this.isOffline = true;
-        this.lastError = 'Jaringan terputus. Menunggu koneksi...';
-        break;
+
+        await new Promise((r) => setTimeout(r, 150));
       }
-
-      // Memberikan jeda (delay) antar request untuk menghindari spamming / 429 dari Cloudflare
-      await new Promise((r) => setTimeout(r, 300));
+    } finally {
+      this.activeItemId = null;
+      this.isSyncing = false;
+      this.resolveDrainWaiters();
     }
-
-    this.isSyncing = false;
   }
 }
 

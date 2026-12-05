@@ -1,11 +1,25 @@
 <script>
   import { SvelteMap, SvelteSet, SvelteURLSearchParams } from 'svelte/reactivity';
-  import { onMount } from 'svelte';
-  import { goto } from '$app/navigation';
+  import { onMount, onDestroy } from 'svelte';
+  import { goto, beforeNavigate } from '$app/navigation';
   import { page } from '$app/stores';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import SyncIndicator from '$lib/components/ui/SyncIndicator.svelte';
   import { syncManager } from '$lib/syncManager.svelte.js';
   import { modalStore } from '$lib/modal.svelte.js';
+  import {
+    TAHFIZ_V1_FIELDS,
+    flushAndLeaveSheet,
+    flushDebounceTimers,
+    getAckRowStatus,
+    getLoadedDetailStatus,
+    getPostEnqueueRowStatus,
+    hasRowAnyScore,
+    isRowBusyStatus,
+    isRowComplete,
+    isRowSavedTag,
+    setupSheetLifecycleListeners
+  } from '$lib/components/guru/tahfizSyncHelpers.js';
   import '$lib/components/guru/AlquranMobileUI.css';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
@@ -45,8 +59,92 @@
   let availableJuz = $state([]);
   let selectedJuz = $state([]);
   let savingJuz = $state(false);
+  let isLeaving = false;
 
-  onMount(init);
+  function flushPendingSaves() {
+    flushDebounceTimers(saveTimers, (idx) => {
+      if (rows[idx]) {
+        autosaveRow(idx);
+      }
+    });
+  }
+
+  async function handleBack() {
+    if (isLeaving) return;
+    isLeaving = true;
+    await flushAndLeaveSheet({
+      flushFn: flushPendingSaves,
+      syncManager,
+      navigateFn: () => goto(backUrl)
+    });
+  }
+
+  function hasPendingTasmiDetail(namaMateri, currentTahap = tahap) {
+    return syncManager.hasPendingMatch(
+      (item) =>
+        item.url?.includes('/nilai-tasmi/detail') &&
+        Number(item.payload?.siswa_id) === Number(siswaId) &&
+        Number(item.payload?.tahap) === Number(currentTahap) &&
+        (!item.payload?.jenis_penilaian || item.payload.jenis_penilaian === jenisPenilaian) &&
+        item.payload?.nama_materi === namaMateri
+    );
+  }
+
+  function updateRowStatusByMateri(namaMateri, nextStatus) {
+    rows = rows.map((r) => (r.namaMateri === namaMateri ? { ...r, saveStatus: nextStatus } : r));
+    allRows = allRows.map((r) => (r.namaMateri === namaMateri ? { ...r, saveStatus: nextStatus } : r));
+  }
+
+  beforeNavigate(() => {
+    flushPendingSaves();
+  });
+
+  let cleanupSheetLifecycle = () => {};
+  let unsubscribeAck = () => {};
+
+  onMount(() => {
+    cleanupSheetLifecycle = setupSheetLifecycleListeners({ flushFn: flushPendingSaves });
+    unsubscribeAck = syncManager.subscribeAck((evt) => {
+      if (!evt?.url?.includes('/nilai-tasmi/detail')) return;
+      if (Number(evt.payload?.siswa_id) !== Number(siswaId)) return;
+      if (Number(evt.payload?.tahap) !== Number(tahap)) return;
+      if (evt.payload?.jenis_penilaian && evt.payload.jenis_penilaian !== jenisPenilaian) return;
+
+      const namaMateri = evt.payload?.nama_materi;
+      if (!namaMateri) return;
+
+      if (evt.ok && evt.data?.nilai) {
+        lastSavedSummary = evt.data.nilai;
+      }
+
+      const hasActiveTimer = Array.from(saveTimers.keys()).some(
+        (idx) => rows[idx]?.namaMateri === namaMateri
+      );
+      if (hasActiveTimer || hasPendingTasmiDetail(namaMateri, tahap)) {
+        return;
+      }
+
+      const target =
+        rows.find((r) => r.namaMateri === namaMateri) ||
+        allRows.find((r) => r.namaMateri === namaMateri);
+      if (!target) return;
+
+      const complete = isRowComplete(target, TAHFIZ_V1_FIELDS);
+      const anyScore = hasRowAnyScore(target, TAHFIZ_V1_FIELDS);
+      updateRowStatusByMateri(
+        namaMateri,
+        getAckRowStatus(evt, complete, anyScore, syncManager.isOffline)
+      );
+    });
+
+    init();
+  });
+
+  onDestroy(() => {
+    flushPendingSaves();
+    cleanupSheetLifecycle();
+    unsubscribeAck();
+  });
 
   $effect(() => {
     if (typeof window !== 'undefined' && allRows.length > 0) {
@@ -215,10 +313,7 @@
   }
 
   async function handleTahapChange() {
-    for (const timer of saveTimers.values()) {
-      clearTimeout(timer);
-    }
-    saveTimers.clear();
+    flushPendingSaves();
     // Reset state before loading new tahap
     allRows = allRows.map(r => ({ ...r, hafalan: '', kelancaran: '', mad: '', tajwid: '', makharijulHuruf: '', saveStatus: '' }));
     selectedJuz = [];
@@ -251,6 +346,9 @@
 
       const detailMap = new Map((body.details || []).map((detail) => [detail.nama_materi, detail]));
       allRows = allRows.map((row) => {
+        if (hasPendingTasmiDetail(row.namaMateri, tahap)) {
+          return row;
+        }
         const detail = detailMap.get(row.namaMateri);
         if (!detail) {
           return {
@@ -272,13 +370,26 @@
           makharijulHuruf: toInputValue(detail.skor_makharijul_huruf),
           saveStatus: ''
         };
-        const isDraft = detail.status === 'draft' || (total(mappedRow) === '' && hasAnyScore(mappedRow));
-        mappedRow.saveStatus = isDraft ? 'Draft (belum lengkap)' : 'Tersimpan';
+        const complete = isRowComplete(mappedRow, TAHFIZ_V1_FIELDS);
+        const anyScore = hasRowAnyScore(mappedRow, TAHFIZ_V1_FIELDS);
+        mappedRow.saveStatus = detail.status === 'draft' && !complete
+          ? 'Draft (belum lengkap)'
+          : getLoadedDetailStatus(complete, anyScore);
         return mappedRow;
       });
       lastSavedSummary = body.nilai || null;
-      
-      if (lastSavedSummary && lastSavedSummary.juz_yang_diujikan) {
+
+      const pendingJuzItem = syncManager.queue.find(
+        (item) =>
+          item.url?.includes('/nilai-tasmi/juz') &&
+          Number(item.payload?.siswa_id) === Number(siswaId) &&
+          Number(item.payload?.tahap) === Number(tahap) &&
+          (!item.payload?.jenis_penilaian || item.payload.jenis_penilaian === jenisPenilaian)
+      );
+      if (pendingJuzItem?.payload?.juz_yang_diujikan) {
+        selectedJuz = pendingJuzItem.payload.juz_yang_diujikan.split(',').map(s => parseInt(s.trim())).filter(n => !isNaN(n));
+        applyJuzFilter();
+      } else if (lastSavedSummary && lastSavedSummary.juz_yang_diujikan) {
         selectedJuz = lastSavedSummary.juz_yang_diujikan.split(',').map(s => parseInt(s.trim())).filter(n => !isNaN(n));
         applyJuzFilter();
       } else {
@@ -394,8 +505,9 @@
 
       syncManager.enqueue(`${apiUrl}/api/guru/siswa/${siswaId}/nilai-tasmi/detail`, payload, { method: 'POST' });
 
-      const isDraft = total(row) === '' && hasAnyScore(row);
-      row.saveStatus = isDraft ? 'Draft (belum lengkap)' : 'Tersimpan (Auto)';
+      const complete = isRowComplete(row, TAHFIZ_V1_FIELDS);
+      const anyScore = hasRowAnyScore(row, TAHFIZ_V1_FIELDS);
+      row.saveStatus = getPostEnqueueRowStatus(syncManager, complete, anyScore);
     } catch (err) {
       row.saveStatus = err.message || 'Gagal';
     }
@@ -435,9 +547,10 @@
 <main class="sheet-page">
   <div class="desktop-only">
     <div class="back-button-wrapper">
-      <button type="button" class="back-button" onclick={() => goto(backUrl)}>
+      <button type="button" class="back-button" onclick={handleBack}>
         <Icon name="arrowLeft" size={16} /> Kembali
       </button>
+      <SyncIndicator />
     </div>
 
     <section class="sheet-header">
@@ -467,20 +580,23 @@
 
   <!-- Mobile Header -->
   <div class="mobile-app-ui mobile-app-header">
-     <div class="app-header-top" style="flex-direction: row; justify-content: space-between; align-items: center; width: 100%;">
-         <a class="back-btn" href={backUrl}>
+     <div class="app-header-top" style="flex-direction: row; justify-content: space-between; align-items: center; width: 100%; gap: 8px; flex-wrap: wrap;">
+         <a class="back-btn" href={backUrl} onclick={(e) => { e.preventDefault(); handleBack(); }}>
              <svg width="13" height="13" viewBox="0 0 13 13" fill="none">
                  <path d="M8 2L3.5 6.5L8 11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
              </svg>
              Kembali
          </a>
-         <select bind:value={tahap} onchange={handleTahapChange} style="padding: 4px 8px; border-radius: 8px; border: 1px solid var(--border); font-weight: 700; font-size: 12px; background: var(--card); color: var(--text);">
-           <option value={1}>Tahap 1</option>
-           <option value={2}>Tahap 2</option>
-           <option value={3}>Tahap 3</option>
-           <option value={4}>Tahap 4</option>
-           <option value={5}>Tahap 5</option>
-         </select>
+         <div style="display: flex; align-items: center; gap: 6px; margin-left: auto;">
+           <SyncIndicator />
+           <select bind:value={tahap} onchange={handleTahapChange} style="padding: 4px 8px; border-radius: 8px; border: 1px solid var(--border); font-weight: 700; font-size: 12px; background: var(--card); color: var(--text);">
+             <option value={1}>Tahap 1</option>
+             <option value={2}>Tahap 2</option>
+             <option value={3}>Tahap 3</option>
+             <option value={4}>Tahap 4</option>
+             <option value={5}>Tahap 5</option>
+           </select>
+         </div>
      </div>
      <div class="page-title" style="margin-top: 12px;">{pageTitle}</div>
      <div class="student-row">
@@ -497,7 +613,7 @@
              <div class="stat-label">Materi disetor</div>
          </div>
          <div class="stat-item stat-live">
-             <div class="live-dot" class:active={loading || rows.some(r => r.saveStatus === 'Menunggu...' || r.saveStatus === 'Menyimpan...')}></div>
+             <div class="live-dot" class:active={loading || rows.some(r => isRowBusyStatus(r.saveStatus))}></div>
              <div>
                  <div class="stat-live-label">Autosave</div>
                  <div class="stat-label" style="margin-top:0;">{loading ? 'proses' : 'aktif'}</div>
@@ -696,8 +812,8 @@
                 <span class="footer-label">Total skor</span>
                 <div class="footer-total">
                   <span class="total-num" data-total>{total(row) !== '' ? total(row) : '-'}</span>
-                  <span class="total-tag" class:is-draft={row.saveStatus === 'Draft (belum lengkap)'} style:opacity={row.saveStatus === 'Menunggu...' || row.saveStatus === 'Menyimpan...' ? '0.35' : '1'}>
-                    {#if row.saveStatus === 'Tersimpan' || row.saveStatus === 'Tersimpan (Auto)'}
+                  <span class="total-tag" class:is-draft={row.saveStatus === 'Draft (belum lengkap)'} style:opacity={isRowBusyStatus(row.saveStatus) ? '0.45' : '1'}>
+                    {#if isRowSavedTag(row.saveStatus)}
                       <svg viewBox="0 0 12 12" fill="none"><path d="M2.5 6.2L4.8 8.5L9.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg> {row.saveStatus}
                     {:else if row.saveStatus}
                       {row.saveStatus}
@@ -772,16 +888,18 @@
 
   .back-button-wrapper {
     max-width: 1320px;
-    margin: 0 auto;
+    margin: 0 auto 12px;
     display: flex;
-    justify-content: flex-start;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
   }
 
   .back-button {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    margin: 0 0 16px;
+    margin: 0;
     border: 1px solid #e2e8f0;
     border-radius: 8px;
     background: #fff;

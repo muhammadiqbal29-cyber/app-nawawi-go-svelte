@@ -12,7 +12,7 @@
   import Icon from '$lib/components/ui/Icon.svelte';
   import { guruState, clearGuruSessionStorage } from '$lib/guruState.svelte.js';
   import { parseFiturList } from '$lib/diniyahAnalitik.js';
-  import { startPrecache } from '$lib/offlinePrecacher.svelte.js';
+  import { startPrecache, clearPrecacheMemory } from '$lib/offlinePrecacher.svelte.js';
   import { syncManager } from '$lib/syncManager.svelte.js';
   import { modalStore } from '$lib/modal.svelte.js';
 
@@ -419,6 +419,7 @@
       auth.role = '';
       guruState.reset();
       clearGuruSessionStorage();
+      clearPrecacheMemory();
       goto('/login');
     });
   }

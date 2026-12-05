@@ -3,7 +3,7 @@
   import { page } from '$app/stores';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
-  import { hasScoredSambungAyat } from '$lib/components/rapor/raporUtils.js';
+  import { getTahfizV2StudentStatus } from '$lib/components/guru/tahfizSyncHelpers.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -20,12 +20,17 @@
   let loading = $state(false);
   let error = $state('');
   let searchQuery = $state('');
-  let statusFilter = $state('all'); // 'all' | 'graded' | 'ungraded'
+  let statusFilter = $state('all'); // 'all' | 'graded' | 'draft' | 'ungraded'
+
+  function getStatusNilai(s) {
+    return s.statusNilai || (s.sudahDinilai ? 'graded' : 'ungraded');
+  }
 
   // Reactive Stats
   let totalSiswa = $derived(siswaList.length);
-  let jumlahDinilai = $derived(siswaList.filter((s) => s.sudahDinilai).length);
-  let belumDinilai = $derived(totalSiswa - jumlahDinilai);
+  let jumlahDinilai = $derived(siswaList.filter((s) => getStatusNilai(s) === 'graded').length);
+  let jumlahDraft = $derived(siswaList.filter((s) => getStatusNilai(s) === 'draft').length);
+  let belumDinilai = $derived(siswaList.filter((s) => getStatusNilai(s) === 'ungraded').length);
   let progressPercent = $derived(
     totalSiswa > 0 ? Math.min(100, Math.round((jumlahDinilai / totalSiswa) * 100)) : 0
   );
@@ -39,26 +44,15 @@
         (s.nisn && s.nisn.includes(q));
       if (!matchSearch) return false;
 
-      if (statusFilter === 'graded') return s.sudahDinilai;
-      if (statusFilter === 'ungraded') return !s.sudahDinilai;
+      const st = getStatusNilai(s);
+      if (statusFilter === 'graded') return st === 'graded';
+      if (statusFilter === 'draft') return st === 'draft';
+      if (statusFilter === 'ungraded') return st === 'ungraded';
       return true;
     })
   );
 
   onMount(loadSiswa);
-
-  function hasScoredTahfizV2Data(details, sambungAyat) {
-    const hasDetails =
-      Array.isArray(details) &&
-      details.some(
-        (d) =>
-          d.skor_kelancaran != null ||
-          d.skor_tajwid != null ||
-          d.skor_makharijul_huruf != null
-      );
-    const hasSambung = hasScoredSambungAyat(sambungAyat);
-    return hasDetails || hasSambung;
-  }
 
   async function loadSiswa() {
     siswaList = [];
@@ -109,12 +103,13 @@
           masalLoaded = true;
           fetchedList = rawMasal.map((item) => {
             const s = item.siswa || {};
-            const hasNilai = hasScoredTahfizV2Data(item.details, item.sambung_ayat);
+            const statusNilai = getTahfizV2StudentStatus(item.details, item.sambung_ayat, item.nilai);
             return {
               id: s.id || s.siswa_id,
               nama: s.nama_lengkap || s.nama || '-',
               nisn: s.nisn || '-',
-              sudahDinilai: hasNilai,
+              statusNilai,
+              sudahDinilai: statusNilai === 'graded',
               nilai: item.nilai || null
             };
           });
@@ -135,17 +130,15 @@
         const nilaiMap = body.nilai_map || {};
         fetchedList = (body.siswa || []).map((s) => {
           const n = nilaiMap[`${s.siswa_id}_TahfizV2`];
-          const hasNilai = Boolean(
-            n &&
-              (Array.isArray(n.details) || Array.isArray(n.sambung_ayat)
-                ? hasScoredTahfizV2Data(n.details, n.sambung_ayat)
-                : Number(n.jumlah_materi || 0) > 0)
-          );
+          const statusNilai = n
+            ? getTahfizV2StudentStatus(n.details, n.sambung_ayat, n)
+            : 'ungraded';
           return {
             id: s.siswa_id,
             nama: s.nama_lengkap || '-',
             nisn: s.nisn || '-',
-            sudahDinilai: hasNilai,
+            statusNilai,
+            sudahDinilai: statusNilai === 'graded',
             nilai: n || null
           };
         });
@@ -237,10 +230,17 @@
         <span class="stat-label">Sudah Dinilai:</span>
         <strong class="stat-value text-emerald">{jumlahDinilai}</strong>
       </div>
+      {#if jumlahDraft > 0}
+        <div class="meta-stat-item">
+          <span class="stat-dot dot-draft"></span>
+          <span class="stat-label">Draft (Belum Lengkap):</span>
+          <strong class="stat-value text-amber">{jumlahDraft}</strong>
+        </div>
+      {/if}
       <div class="meta-stat-item">
         <span class="stat-dot dot-ungraded"></span>
         <span class="stat-label">Belum Dinilai:</span>
-        <strong class="stat-value text-amber">{belumDinilai}</strong>
+        <strong class="stat-value text-slate">{belumDinilai}</strong>
       </div>
     </div>
   </div>
@@ -265,6 +265,17 @@
       >
         <span class="pill-icon">✓</span> Sudah Dinilai <span class="pill-count">{jumlahDinilai}</span>
       </button>
+
+      {#if jumlahDraft > 0}
+        <button
+          type="button"
+          class="filter-pill pill-draft"
+          class:active={statusFilter === 'draft'}
+          onclick={() => (statusFilter = 'draft')}
+        >
+          <span class="pill-icon">⚠️</span> Draft <span class="pill-count">{jumlahDraft}</span>
+        </button>
+      {/if}
 
       <button
         type="button"
@@ -306,9 +317,18 @@
   {:else}
     <div class="student-list">
       {#each filteredSiswa as siswa (siswa.id)}
-        <div class="student-row" class:row-graded={siswa.sudahDinilai}>
+        {@const status = getStatusNilai(siswa)}
+        <div
+          class="student-row"
+          class:row-graded={status === 'graded'}
+          class:row-draft={status === 'draft'}
+        >
           <div class="student-info-group">
-            <div class="avatar-circle" class:avatar-graded={siswa.sudahDinilai}>
+            <div
+              class="avatar-circle"
+              class:avatar-graded={status === 'graded'}
+              class:avatar-draft={status === 'draft'}
+            >
               {getInitials(siswa.nama)}
             </div>
             <div class="student-text">
@@ -318,7 +338,7 @@
           </div>
 
           <div class="student-right-actions">
-            {#if siswa.sudahDinilai}
+            {#if status === 'graded'}
               <span class="status-badge badge-graded">
                 <Icon name="check" size={13} /> Sudah Dinilai
               </span>
@@ -327,6 +347,16 @@
                 href={`/guru/input-nilai-v2/${siswa.id}?kelas=${encodeURIComponent(`${kelasLabel} - ${rombelText}`)}&nama=${encodeURIComponent(siswa.nama)}&sekolah_id=${sekolahId}&kelas_id=${kelasId}&rombel=${encodeURIComponent(rombel)}&kelas_label=${encodeURIComponent(kelasLabel)}&jenis_penilaian=${encodeURIComponent(jenisPenilaian)}${tahunAjaranId ? `&tahun_ajaran_id=${tahunAjaranId}` : ''}${semesterId ? `&semester_id=${semesterId}` : ''}`}
               >
                 <Icon name="edit" size={14} /> Edit Nilai
+              </a>
+            {:else if status === 'draft'}
+              <span class="status-badge badge-draft">
+                <Icon name="alertTriangle" size={13} /> Draft (Belum Lengkap)
+              </span>
+              <a
+                class="btn-action btn-draft"
+                href={`/guru/input-nilai-v2/${siswa.id}?kelas=${encodeURIComponent(`${kelasLabel} - ${rombelText}`)}&nama=${encodeURIComponent(siswa.nama)}&sekolah_id=${sekolahId}&kelas_id=${kelasId}&rombel=${encodeURIComponent(rombel)}&kelas_label=${encodeURIComponent(kelasLabel)}&jenis_penilaian=${encodeURIComponent(jenisPenilaian)}${tahunAjaranId ? `&tahun_ajaran_id=${tahunAjaranId}` : ''}${semesterId ? `&semester_id=${semesterId}` : ''}`}
+              >
+                <Icon name="edit" size={14} /> Lanjutkan Nilai
               </a>
             {:else}
               <span class="status-badge badge-ungraded">
@@ -535,7 +565,8 @@
 
   .dot-all { background: #94a3b8; }
   .dot-graded { background: #10b981; }
-  .dot-ungraded { background: #f59e0b; }
+  .dot-draft { background: #f59e0b; }
+  .dot-ungraded { background: #94a3b8; }
 
   .stat-value {
     color: #0f172a;
@@ -544,6 +575,7 @@
 
   .text-emerald { color: #15803d !important; }
   .text-amber { color: #d97706 !important; }
+  .text-slate { color: #475569 !important; }
 
   /* CONTROLS BAR */
   .controls-bar {
@@ -677,6 +709,10 @@
     border-left: 4px solid #10b981;
   }
 
+  .student-row.row-draft {
+    border-left: 4px solid #f59e0b;
+  }
+
   .student-info-group {
     display: flex;
     align-items: center;
@@ -703,6 +739,12 @@
     background: #ecfdf5;
     color: #059669;
     border-color: #a7f3d0;
+  }
+
+  .avatar-circle.avatar-draft {
+    background: #fffbeb;
+    color: #d97706;
+    border-color: #fde68a;
   }
 
   .student-text {
@@ -751,10 +793,16 @@
     border: 1px solid #a7f3d0;
   }
 
-  .status-badge.badge-ungraded {
+  .status-badge.badge-draft {
     background: #fffbeb;
     color: #b45309;
     border: 1px solid #fde68a;
+  }
+
+  .status-badge.badge-ungraded {
+    background: #f8fafc;
+    color: #64748b;
+    border: 1px solid #cbd5e1;
   }
 
   /* BUTTON ACTIONS */
@@ -779,6 +827,18 @@
 
   .btn-action.btn-input:hover {
     background: #4338ca;
+  }
+
+  .btn-action.btn-draft {
+    background: #fffbeb;
+    color: #b45309;
+    border: 1px solid #fcd34d;
+  }
+
+  .btn-action.btn-draft:hover {
+    background: #fef3c7;
+    border-color: #f59e0b;
+    color: #92400e;
   }
 
   .btn-action.btn-edit {

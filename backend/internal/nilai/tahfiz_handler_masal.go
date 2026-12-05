@@ -1,7 +1,6 @@
 package nilai
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,12 +12,33 @@ import (
 	"siakad-nawawi-be/internal/response"
 )
 
-func GetNilaiTahfizMasalHandler(w http.ResponseWriter, r *http.Request) {
+type tahfizMasalKey struct {
+	siswaID   int
+	sekolahID int
+}
+
+type tahfizMasalContext struct {
+	kelasID        int
+	taID           int
+	semID          int
+	jenisPenilaian string
+	mapel          string
+	riwayatList    []models.RiwayatKelas
+	siswaByID      map[int]models.Siswa
+	sekolahByID    map[int]models.Sekolah
+	kelas          models.Kelas
+	semester       models.Semester
+	tahunAjaran    models.TahunAjaran
+	siswaIDs       []int
+	sekolahIDs     []int
+}
+
+func loadTahfizMasalContext(w http.ResponseWriter, r *http.Request) (*tahfizMasalContext, bool) {
 	vars := mux.Vars(r)
 	kelasID, err := strconv.Atoi(vars["kelas_id"])
 	if err != nil {
 		response.Error(w, http.StatusBadRequest, "ID Kelas tidak valid", err)
-		return
+		return nil, false
 	}
 
 	rombel := r.URL.Query().Get("rombel")
@@ -27,7 +47,7 @@ func GetNilaiTahfizMasalHandler(w http.ResponseWriter, r *http.Request) {
 		var ta models.TahunAjaran
 		if err := database.DB.Where("status = ?", "Active").First(&ta).Error; err != nil {
 			response.Error(w, http.StatusBadRequest, "tahun ajaran aktif tidak tersedia", err)
-			return
+			return nil, false
 		}
 		taID = ta.ID
 	}
@@ -37,7 +57,7 @@ func GetNilaiTahfizMasalHandler(w http.ResponseWriter, r *http.Request) {
 		var sem models.Semester
 		if err := database.DB.Where("tahun_ajaran_id = ? AND status_aktif = ?", taID, true).First(&sem).Error; err != nil {
 			response.Error(w, http.StatusBadRequest, "semester aktif tidak tersedia", err)
-			return
+			return nil, false
 		}
 		semID = sem.ID
 	}
@@ -49,7 +69,7 @@ func GetNilaiTahfizMasalHandler(w http.ResponseWriter, r *http.Request) {
 	jenisPenilaian = normalizeJenisPenilaian(jenisPenilaian)
 	if err := validateJenisPenilaian(jenisPenilaian); err != nil {
 		response.Error(w, http.StatusBadRequest, err.Error(), err)
-		return
+		return nil, false
 	}
 
 	mapel := strings.TrimSpace(r.URL.Query().Get("mata_pelajaran"))
@@ -67,74 +87,184 @@ func GetNilaiTahfizMasalHandler(w http.ResponseWriter, r *http.Request) {
 
 	if err := query.Find(&riwayatList).Error; err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal mengambil daftar siswa", err)
+		return nil, false
+	}
+
+	ctx := &tahfizMasalContext{
+		kelasID:        kelasID,
+		taID:           taID,
+		semID:          semID,
+		jenisPenilaian: jenisPenilaian,
+		mapel:          mapel,
+		riwayatList:    riwayatList,
+		siswaByID:      make(map[int]models.Siswa, len(riwayatList)),
+		sekolahByID:    make(map[int]models.Sekolah),
+	}
+	if len(riwayatList) == 0 {
+		return ctx, true
+	}
+
+	siswaSeen := make(map[int]struct{}, len(riwayatList))
+	sekolahSeen := make(map[int]struct{})
+	for _, riwayat := range riwayatList {
+		if _, ok := siswaSeen[riwayat.SiswaID]; !ok {
+			siswaSeen[riwayat.SiswaID] = struct{}{}
+			ctx.siswaIDs = append(ctx.siswaIDs, riwayat.SiswaID)
+		}
+		if _, ok := sekolahSeen[riwayat.SekolahID]; !ok {
+			sekolahSeen[riwayat.SekolahID] = struct{}{}
+			ctx.sekolahIDs = append(ctx.sekolahIDs, riwayat.SekolahID)
+		}
+	}
+
+	database.DB.First(&ctx.kelas, kelasID)
+	database.DB.First(&ctx.semester, semID)
+	database.DB.First(&ctx.tahunAjaran, taID)
+
+	var siswas []models.Siswa
+	if err := database.DB.Where("id IN ?", ctx.siswaIDs).Find(&siswas).Error; err != nil {
+		response.Error(w, http.StatusInternalServerError, "Gagal mengambil data siswa masal", err)
+		return nil, false
+	}
+	for _, s := range siswas {
+		ctx.siswaByID[s.ID] = s
+	}
+
+	var sekolahs []models.Sekolah
+	if err := database.DB.Where("id IN ?", ctx.sekolahIDs).Find(&sekolahs).Error; err != nil {
+		response.Error(w, http.StatusInternalServerError, "Gagal mengambil data sekolah masal", err)
+		return nil, false
+	}
+	for _, s := range sekolahs {
+		ctx.sekolahByID[s.ID] = s
+	}
+
+	return ctx, true
+}
+
+func buildMasalResultEntry(
+	ctx *tahfizMasalContext,
+	siswa models.Siswa,
+	riwayat models.RiwayatKelas,
+	nilai interface{},
+	details interface{},
+	sambungAyat interface{},
+	includeSambungAyat bool,
+) map[string]interface{} {
+	entry := map[string]interface{}{
+		"nilai":           nilai,
+		"details":         details,
+		"siswa":           siswa,
+		"riwayat":         riwayat,
+		"sekolah":         ctx.sekolahByID[riwayat.SekolahID],
+		"kelas":           ctx.kelas,
+		"semester":        ctx.semester,
+		"tahun_ajaran":    ctx.tahunAjaran,
+		"sekolah_id":      riwayat.SekolahID,
+		"tahun_ajaran_id": ctx.taID,
+		"semester_id":     ctx.semID,
+		"jenis_penilaian": ctx.jenisPenilaian,
+		"mata_pelajaran":  ctx.mapel,
+	}
+	if includeSambungAyat {
+		entry["sambung_ayat"] = sambungAyat
+	}
+	return entry
+}
+
+func parseValidJuzSetInMemory(juzYangDiujikan *string) map[int]bool {
+	if juzYangDiujikan == nil || strings.TrimSpace(*juzYangDiujikan) == "" {
+		return nil
+	}
+	validInts, normalizedStr, err := normalizeJuzSelectionList(*juzYangDiujikan)
+	if err != nil || len(validInts) == 0 {
+		return nil
+	}
+	*juzYangDiujikan = normalizedStr
+	validSet := make(map[int]bool, len(validInts))
+	for _, j := range validInts {
+		validSet[j] = true
+	}
+	return validSet
+}
+
+func computeTahfizMasalHeaderInMemory(
+	header *models.NilaiTahfiz,
+	kriteriaCache map[kriteriaCacheKey][]models.KriteriaPenilaianItem,
+) {
+	kriteria := getCachedKriteria(database.DB, kriteriaCache, header.SekolahID, header.JenisPenilaian)
+	if header.JenisPenilaian != JenisPenilaianKelulusan && header.PembaginYangDigunakan > 0 {
+		header.PembaginYangDigunakan = 0
+		details := header.Details
+		if validSet := parseValidJuzSetInMemory(&header.JuzYangDiujikan); len(validSet) > 0 {
+			filtered := make([]models.NilaiTahfizDetail, 0, len(details))
+			for _, d := range details {
+				if d.Juz == 0 || validSet[d.Juz] {
+					filtered = append(filtered, d)
+				}
+			}
+			details = filtered
+		}
+		calculateNilaiTahfizHeader(header, details, kriteria)
+		return
+	}
+	header.Predikat = expectedHeaderPredikat(header.JumlahMateri, header.NilaiAkhir, kriteria)
+}
+
+func GetNilaiTahfizMasalHandler(w http.ResponseWriter, r *http.Request) {
+	ctx, ok := loadTahfizMasalContext(w, r)
+	if !ok {
+		return
+	}
+	results := make([]map[string]interface{}, 0, len(ctx.riwayatList))
+	if len(ctx.riwayatList) == 0 {
+		response.JSON(w, http.StatusOK, results)
 		return
 	}
 
-	var results []map[string]interface{}
+	var headers []models.NilaiTahfiz
+	if err := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
+		return db.Order("urutan ASC, id ASC")
+	}).Where(
+		"siswa_id IN ? AND sekolah_id IN ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
+		ctx.siswaIDs, ctx.sekolahIDs, ctx.taID, ctx.semID, ctx.jenisPenilaian, ctx.mapel,
+	).Order("id ASC").Find(&headers).Error; err != nil {
+		response.Error(w, http.StatusInternalServerError, "Gagal mengambil nilai tahfiz masal", err)
+		return
+	}
 
-	for _, riwayat := range riwayatList {
-		var siswa models.Siswa
-		if err := database.DB.First(&siswa, riwayat.SiswaID).Error; err != nil {
+	headerByKey := make(map[tahfizMasalKey]models.NilaiTahfiz, len(headers))
+	kriteriaCache := make(map[kriteriaCacheKey][]models.KriteriaPenilaianItem)
+	for _, h := range headers {
+		key := tahfizMasalKey{siswaID: h.SiswaID, sekolahID: h.SekolahID}
+		if _, exists := headerByKey[key]; !exists {
+			computeTahfizMasalHeaderInMemory(&h, kriteriaCache)
+			headerByKey[key] = h
+		}
+	}
+
+	for _, riwayat := range ctx.riwayatList {
+		siswa, foundSiswa := ctx.siswaByID[riwayat.SiswaID]
+		if !foundSiswa {
 			continue
 		}
 
-		var header models.NilaiTahfiz
-		err := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
-			return db.Order("urutan ASC, id ASC")
-		}).Where(
-			"siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
-			siswa.ID, riwayat.SekolahID, taID, semID, jenisPenilaian, mapel,
-		).First(&header).Error
-
-		var sekolah models.Sekolah
-		database.DB.First(&sekolah, riwayat.SekolahID)
-
-		var kelas models.Kelas
-		database.DB.First(&kelas, kelasID)
-
-		var semester models.Semester
-		database.DB.First(&semester, semID)
-		var tahunAjaran models.TahunAjaran
-		database.DB.First(&tahunAjaran, taID)
-
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				results = append(results, map[string]interface{}{
-					"nilai":           nil,
-					"details":         []models.NilaiTahfizDetail{},
-					"siswa":           siswa,
-					"riwayat":         riwayat,
-					"sekolah":         sekolah,
-					"kelas":           kelas,
-					"semester":        semester,
-					"tahun_ajaran":    tahunAjaran,
-					"sekolah_id":      riwayat.SekolahID,
-					"tahun_ajaran_id": taID,
-					"semester_id":     semID,
-					"jenis_penilaian": jenisPenilaian,
-					"mata_pelajaran":  mapel,
-				})
-			}
+		key := tahfizMasalKey{siswaID: siswa.ID, sekolahID: riwayat.SekolahID}
+		header, foundHeader := headerByKey[key]
+		if !foundHeader {
+			results = append(results, buildMasalResultEntry(
+				ctx, siswa, riwayat, nil, []models.NilaiTahfizDetail{}, nil, false,
+			))
 			continue
 		}
 
-		_ = syncSemesterTahfizHeaderIfStale(database.DB, &header)
-
-		results = append(results, map[string]interface{}{
-			"nilai":           header,
-			"details":         header.Details,
-			"siswa":           siswa,
-			"riwayat":         riwayat,
-			"sekolah":         sekolah,
-			"kelas":           kelas,
-			"semester":        semester,
-					"tahun_ajaran":    tahunAjaran,
-			"sekolah_id":      riwayat.SekolahID,
-			"tahun_ajaran_id": taID,
-			"semester_id":     semID,
-			"jenis_penilaian": jenisPenilaian,
-			"mata_pelajaran":  mapel,
-		})
+		details := header.Details
+		if details == nil {
+			details = []models.NilaiTahfizDetail{}
+		}
+		results = append(results, buildMasalResultEntry(
+			ctx, siswa, riwayat, header, details, nil, false,
+		))
 	}
 
 	response.JSON(w, http.StatusOK, results)

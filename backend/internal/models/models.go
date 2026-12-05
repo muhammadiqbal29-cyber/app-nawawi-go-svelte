@@ -877,15 +877,15 @@ type BankCatatanKeseharian struct {
 
 type LogAktivitasGuru struct {
 	ID         int       `gorm:"primaryKey;autoIncrement" json:"id"`
-	SekolahID  int       `gorm:"not null" json:"sekolah_id"`
-	GuruID     int       `gorm:"not null" json:"guru_id"`
-	Modul      string    `gorm:"type:varchar(100);not null" json:"modul"`
-	Aksi       string    `gorm:"type:varchar(100);not null" json:"aksi"`
+	SekolahID  int       `gorm:"not null;index:idx_log_autosave_lookup,priority:1" json:"sekolah_id"`
+	GuruID     int       `gorm:"not null;index:idx_log_autosave_lookup,priority:2" json:"guru_id"`
+	Modul      string    `gorm:"type:varchar(100);not null;index:idx_log_autosave_lookup,priority:3" json:"modul"`
+	Aksi       string    `gorm:"type:varchar(100);not null;index:idx_log_autosave_lookup,priority:4" json:"aksi"`
 	Deskripsi  string    `gorm:"type:text;not null" json:"deskripsi"`
 	IPAddress  string    `gorm:"type:varchar(50)" json:"ip_address"`
 	UserAgent  string    `gorm:"type:text" json:"user_agent"`
 	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	UpdatedAt  time.Time `gorm:"index:idx_log_autosave_lookup,priority:5" json:"updated_at"`
 
 	Sekolah Sekolah `gorm:"foreignKey:SekolahID" json:"sekolah"`
 	Guru    Guru    `gorm:"foreignKey:GuruID" json:"guru"`

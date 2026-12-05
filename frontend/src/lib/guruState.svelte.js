@@ -45,6 +45,14 @@ export function clearGuruSessionStorage() {
       localStorage.removeItem(key);
     }
   }
+  if (window.sessionStorage) {
+    for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
+      const key = window.sessionStorage.key(i);
+      if (key && key.startsWith('siakad_precache_done_')) {
+        window.sessionStorage.removeItem(key);
+      }
+    }
+  }
 }
 
 export const guruState = new GuruState();

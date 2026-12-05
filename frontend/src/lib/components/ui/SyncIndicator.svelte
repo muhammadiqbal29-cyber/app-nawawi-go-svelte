@@ -5,7 +5,7 @@
   let showHelpPopover = $state(false);
 </script>
 
-{#if syncManager.queue.length > 0 || syncManager.isOffline || syncManager.isUnauthorized}
+{#if syncManager.queue.length > 0 || syncManager.isOffline || syncManager.isUnauthorized || syncManager.consecutiveErrors > 0}
   <div class="sync-wrapper">
     {#if syncManager.isUnauthorized}
       <button
@@ -54,8 +54,18 @@
     {:else if syncManager.isSyncing}
       <div class="sync-indicator syncing" role="status" aria-live="polite">
         <div class="spinner" aria-hidden="true"></div>
-        <span>Menyinkronkan {syncManager.queue.length}...</span>
+        <span>Mengirim {syncManager.queue.length}...</span>
       </div>
+    {:else if syncManager.consecutiveErrors > 0}
+      <button
+        type="button"
+        class="sync-indicator retrying"
+        onclick={() => syncManager.retrySync()}
+        title={syncManager.lastError || 'Koneksi lambat, klik untuk mencoba kirim ulang sekarang'}
+      >
+        <Icon name="alertTriangle" size={14} color="#c2410c" />
+        <span>Tunggu Jaringan ({syncManager.queue.length}) · Coba Lagi</span>
+      </button>
     {:else}
       <button
         type="button"
@@ -128,6 +138,12 @@
     background: #e0f2fe;
     border-color: #bae6fd;
     color: #0369a1;
+  }
+
+  .sync-indicator.retrying {
+    background: #ffedd5;
+    border-color: #fdba74;
+    color: #9a3412;
   }
 
   .popover-backdrop {

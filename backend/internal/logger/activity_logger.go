@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"strconv"
+	"sync"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/models"
 	"time"
@@ -75,43 +76,120 @@ func LogGuruAction(ctx context.Context, sekolahID int, modul, aksi, deskripsi, i
 	LogActivity(ctx, &guru, sekolahID, modul, aksi, deskripsi, ip, userAgent)
 }
 
-// LogAutosaveActivity merekam aktivitas yang dilakukan berulang kali dalam satu rentang waktu (misalnya saat mengetik nilai).
-func LogAutosaveActivity(ctx context.Context, guru *models.Guru, sekolahID int, modul, aksi, deskripsi, ip, userAgent string) {
-	if !isLogAktivitasEnabled(guru, sekolahID) {
+type autosaveLogTask struct {
+	guru      models.Guru
+	sekolahID int
+	modul     string
+	aksi      string
+	deskripsi string
+	ip        string
+	userAgent string
+	flushDone chan struct{}
+}
+
+const autosaveQueueCapacity = 512
+
+var (
+	autosaveQueueOnce sync.Once
+	autosaveQueue     chan autosaveLogTask
+)
+
+func getAutosaveQueue() chan autosaveLogTask {
+	autosaveQueueOnce.Do(func() {
+		autosaveQueue = make(chan autosaveLogTask, autosaveQueueCapacity)
+		go runAutosaveWorker(autosaveQueue)
+	})
+	return autosaveQueue
+}
+
+func runAutosaveWorker(ch <-chan autosaveLogTask) {
+	for task := range ch {
+		if task.flushDone != nil {
+			close(task.flushDone)
+			continue
+		}
+		persistAutosaveActivity(task)
+	}
+}
+
+func persistAutosaveActivity(task autosaveLogTask) {
+	if database.DB == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 
 	var existingLog models.LogAktivitasGuru
-
 	thirtyMinutesAgo := time.Now().Add(-30 * time.Minute)
 
 	err := database.DB.WithContext(ctx).
-		Where("guru_id = ? AND sekolah_id = ? AND modul = ? AND aksi = ? AND updated_at >= ?", 
-			guru.ID, sekolahID, modul, aksi, thirtyMinutesAgo).
+		Where("guru_id = ? AND sekolah_id = ? AND modul = ? AND aksi = ? AND updated_at >= ?",
+			task.guru.ID, task.sekolahID, task.modul, task.aksi, thirtyMinutesAgo).
 		Order("updated_at DESC").
 		First(&existingLog).Error
 
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
-			// Belum ada sesi log dalam 30 menit terakhir, buat baru.
-			LogActivity(ctx, guru, sekolahID, modul, aksi, deskripsi, ip, userAgent)
+			guruCopy := task.guru
+			LogActivity(ctx, &guruCopy, task.sekolahID, task.modul, task.aksi, task.deskripsi, task.ip, task.userAgent)
 		} else {
 			slog.Error("Gagal mencari LogAktivitasGuru untuk autosave", "error", err)
 		}
 		return
 	}
 
-	// Jika ada, kita update deskripsi terbarunya (kalau-kalau guru pindah kelas, dll)
-	// dan perbarui updated_at.
 	err = database.DB.WithContext(ctx).Model(&existingLog).
 		Updates(map[string]interface{}{
-			"deskripsi": deskripsi,
-			"ip_address": ip,
-			"user_agent": userAgent,
-			// updated_at otomatis di-update oleh GORM
+			"deskripsi":  task.deskripsi,
+			"ip_address": task.ip,
+			"user_agent": task.userAgent,
 		}).Error
 
 	if err != nil {
 		slog.Error("Gagal update LogAutosaveActivity", "error", err, "id", existingLog.ID)
+	}
+}
+
+// FlushAutosaveLogs menunggu seluruh antrean log autosave saat ini selesai diproses worker.
+func FlushAutosaveLogs(timeout time.Duration) bool {
+	done := make(chan struct{})
+	ch := getAutosaveQueue()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case ch <- autosaveLogTask{flushDone: done}:
+	case <-timer.C:
+		return false
+	}
+
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// LogAutosaveActivity merekam aktivitas autosave secara non-blocking agar endpoint input nilai selalu responsif.
+func LogAutosaveActivity(_ context.Context, guru *models.Guru, sekolahID int, modul, aksi, deskripsi, ip, userAgent string) {
+	if !isLogAktivitasEnabled(guru, sekolahID) {
+		return
+	}
+
+	task := autosaveLogTask{
+		guru:      *guru,
+		sekolahID: sekolahID,
+		modul:     modul,
+		aksi:      aksi,
+		deskripsi: deskripsi,
+		ip:        ip,
+		userAgent: userAgent,
+	}
+
+	select {
+	case getAutosaveQueue() <- task:
+	default:
+		slog.Warn("Antrean LogAutosaveActivity penuh, log dilewati agar autosave tetap cepat", "guru_id", guru.ID, "modul", modul)
 	}
 }

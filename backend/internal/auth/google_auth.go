@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"time"
@@ -49,6 +50,7 @@ func generateStateOauthCookie(w http.ResponseWriter) string {
 		Expires:  expiration,
 		HttpOnly: true,
 		Secure:   isProd,
+		SameSite: http.SameSiteLaxMode,
 		Path:     "/",
 	}
 	http.SetCookie(w, &cookie)
@@ -73,14 +75,18 @@ func GoogleCallbackHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Jika cookie tidak ada (expired / request tidak valid), langsung tolak
 	if oauthState == nil || r.FormValue("state") != oauthState.Value {
-		fmt.Println("invalid oauth google state")
+		slog.Warn("invalid oauth google state",
+			"has_cookie", oauthState != nil,
+			"has_state_param", r.FormValue("state") != "",
+			"remote_addr", r.RemoteAddr,
+		)
 		http.Redirect(w, r, frontendURL+"/login?error=invalid_state", http.StatusTemporaryRedirect)
 		return
 	}
 
 	data, err := getUserDataFromGoogle(r.FormValue("code"))
 	if err != nil {
-		fmt.Println(err.Error())
+		slog.Warn("google oauth failed to fetch user info", "error", err)
 		http.Redirect(w, r, frontendURL+"/login?error=auth_failed", http.StatusTemporaryRedirect)
 		return
 	}
@@ -90,7 +96,7 @@ func GoogleCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		Email string `json:"email"`
 	}
 	if err := json.Unmarshal(data, &googleUser); err != nil {
-		fmt.Println(err.Error())
+		slog.Warn("google oauth failed to decode user info", "error", err)
 		http.Redirect(w, r, frontendURL+"/login?error=auth_failed", http.StatusTemporaryRedirect)
 		return
 	}
@@ -130,7 +136,7 @@ func GoogleCallbackHandler(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   isProd,
-		SameSite: http.SameSiteStrictMode,
+		SameSite: http.SameSiteLaxMode,
 		MaxAge:   15552000,
 	})
 

@@ -1,0 +1,214 @@
+import { test, expect } from '@playwright/test';
+
+const JUZ_30_MATERI = [
+  { id: 1, nama_materi: 'An-Naba', juz: 30, urutan: 1, aktif: true },
+  { id: 2, nama_materi: "An-Nazi'at", juz: 30, urutan: 2, aktif: true }
+];
+
+async function setupGuruMock(page, handlers = {}) {
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('__hardening_init')) {
+      localStorage.clear();
+      localStorage.setItem('siakad_role', 'guru');
+      localStorage.setItem('siakad_active_sekolah_id', '1');
+      localStorage.setItem('siakad_active_ta_id', '2');
+      localStorage.setItem('siakad_active_sem_id', '3');
+      localStorage.setItem(
+        'siakad_offline_sekolahList',
+        JSON.stringify([{ id: 1, nama_sekolah: 'SD Nawawi', jenjang: 'SD' }])
+      );
+      localStorage.setItem(
+        'siakad_offline_aksesMap',
+        JSON.stringify({ '1': ['input_tahfiz', 'input_tahfiz_v2'] })
+      );
+      sessionStorage.setItem('__hardening_init', '1');
+    }
+  });
+
+  await page.route('http://localhost:8080/api/**', async (route) => {
+    const req = route.request();
+    const url = req.url();
+    const json = async (data, status = 200) => {
+      await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
+      return true;
+    };
+
+    if (url.includes('/api/system/status')) return json({ maintenance_mode: false });
+    if (url.includes('/api/me')) {
+      return json({
+        id: 1,
+        role: 'guru',
+        nama_lengkap: 'Ustadz Uji',
+        sekolah_list: [{ id: 1, nama_sekolah: 'SD Nawawi', jenjang: 'SD' }],
+        akses_map: { '1': ['input_tahfiz', 'input_tahfiz_v2'] },
+        tahun_list: [{ id: 2, nama_tahun: '2026/2027', status: 'Active', semesters: [{ id: 3, tipe_semester: 'Ganjil', status_aktif: true }] }]
+      });
+    }
+    if (url.includes('/materi-tahfiz')) return json(JUZ_30_MATERI);
+    if (handlers.onRequest) {
+      const handled = await handlers.onRequest(req, route, json);
+      if (handled) return;
+    }
+    if (url.includes('/api/guru/kelas/1/tahfiz-v2-masal')) return json([]);
+    if (url.includes('/api/guru/kelas/1/tahfiz-masal')) return json([]);
+    if (url.includes('/nilai-tahfiz-v2/detail')) {
+      return json({ nilai: { juz_yang_diujikan: '30', nilai_akhir: 85 }, detail: {} });
+    }
+    if (url.includes('/nilai-tahfiz/detail')) {
+      return json({ nilai: { juz_yang_diujikan: '30', nilai_akhir: 100 }, detail: {} });
+    }
+    if (url.includes('/nilai-tahfiz/juz') || url.includes('/nilai-tahfiz-v2/juz')) {
+      return json({ message: 'OK', nilai: { juz_yang_diujikan: '30' } });
+    }
+    if (url.includes('/nilai-tahfiz')) {
+      return json({
+        nilai: { juz_yang_diujikan: '30', nilai_akhir: 0 },
+        details: []
+      });
+    }
+    return json({});
+  });
+}
+
+test.describe('Hardening Hari-H: Draft Status, Flush Kembali, dan Badge Kelas', () => {
+  test('input sebagian tampil Draft, input penuh tampil Tersimpan, dan Kembali flush debounce', async ({
+    page
+  }) => {
+    const detailPosts = [];
+    const juzPosts = [];
+
+    await setupGuruMock(page, {
+      onRequest: async (req, _route, json) => {
+        const url = req.url();
+        if (url.includes('/nilai-tahfiz/detail') && req.method() === 'POST') {
+          detailPosts.push(req.postDataJSON());
+          return json({ nilai: { juz_yang_diujikan: '30', nilai_akhir: 100 }, detail: {} });
+        }
+        if (url.includes('/nilai-tahfiz/juz') && req.method() === 'POST') {
+          juzPosts.push(req.postDataJSON());
+          return json({ message: 'OK', nilai: { juz_yang_diujikan: '30' } });
+        }
+        return false;
+      }
+    });
+
+    await page.goto(
+      '/guru/input-nilai/10?nama=Mahya&kelas=1%20-%20A&sekolah_id=1&kelas_id=1&rombel=A&kelas_label=Kelas%201&jenis_penilaian=semester&tahun_ajaran_id=2&semester_id=3'
+    );
+
+    await expect(page.locator('[data-cell="0-0"]')).toBeVisible();
+
+    // 1. Isi sebagian komponen An-Naba (2 dari 5) -> harus berstatus Draft (belum lengkap)
+    await page.locator('[data-cell="0-0"]').fill('5');
+    await page.locator('[data-cell="0-1"]').fill('4');
+    await expect(page.locator('.draft-alert')).toContainText('1 surah');
+    await expect(page.locator('tbody tr').nth(0).locator('.save-state')).toHaveText('Draft (belum lengkap)', {
+      timeout: 5000
+    });
+
+    // 2. Lengkapi sisa 3 komponen -> harus terkonfirmasi ✓ Tersimpan
+    await page.locator('[data-cell="0-2"]').fill('5');
+    await page.locator('[data-cell="0-3"]').fill('4');
+    await page.locator('[data-cell="0-4"]').fill('5');
+    await expect(page.locator('tbody tr').nth(0).locator('.save-state')).toHaveText('✓ Tersimpan', {
+      timeout: 5000
+    });
+    await expect(page.locator('.draft-alert')).toHaveCount(0);
+
+    // 3. Ketik baris ke-2 lalu LANGSUNG klik Kembali dalam <650ms debounce window
+    await page.locator('[data-cell="1-0"]').fill('4');
+    await page.locator('.desktop-only .back-button').click();
+
+    await expect(page).toHaveURL(/\/guru\/input-nilai\/tahfiz\/kelas\/1/, { timeout: 5000 });
+    expect(detailPosts.some((p) => p.nama_materi === "An-Nazi'at" && p.skor_hafalan === 4)).toBe(true);
+    expect(juzPosts.every((p) => (p.juz_yang_diujikan || '').trim() !== '')).toBe(true);
+  });
+
+  test('daftar siswa kelas Tahfiz V1 & V2 membedakan Sudah Dinilai, Draft, dan Belum Dinilai', async ({
+    page
+  }) => {
+    await setupGuruMock(page, {
+      onRequest: async (req, _route, json) => {
+        const url = req.url();
+        if (url.includes('/api/guru/kelas/1/tahfiz-masal')) {
+          return json([
+            {
+              siswa: { id: 101, nama_lengkap: 'Siswa Lengkap V1', nisn: '101' },
+              nilai: { jumlah_materi: 1 },
+              details: [
+                {
+                  nama_materi: 'An-Naba',
+                  skor_hafalan: 5,
+                  skor_kelancaran: 5,
+                  skor_mad: 5,
+                  skor_tajwid: 5,
+                  skor_makharijul_huruf: 5
+                }
+              ]
+            },
+            {
+              siswa: { id: 102, nama_lengkap: 'Siswa Draft V1', nisn: '102' },
+              nilai: { jumlah_materi: 0 },
+              details: [
+                {
+                  nama_materi: 'An-Naba',
+                  skor_hafalan: 4,
+                  skor_kelancaran: null,
+                  skor_mad: null,
+                  skor_tajwid: null,
+                  skor_makharijul_huruf: null
+                }
+              ]
+            },
+            {
+              siswa: { id: 103, nama_lengkap: 'Siswa Kosong V1', nisn: '103' },
+              nilai: null,
+              details: []
+            }
+          ]);
+        }
+        if (url.includes('/api/guru/kelas/1/tahfiz-v2-masal')) {
+          return json([
+            {
+              siswa: { id: 201, nama_lengkap: 'Siswa Sambung V2', nisn: '201' },
+              nilai: { jumlah_materi: 0 },
+              details: [],
+              sambung_ayat: [{ juz: 30, nilai: 88 }]
+            },
+            {
+              siswa: { id: 202, nama_lengkap: 'Siswa Draft V2', nisn: '202' },
+              nilai: { jumlah_materi: 0 },
+              details: [{ nama_materi: 'An-Naba', skor_kelancaran: 80, skor_tajwid: null, skor_makharijul_huruf: null }],
+              sambung_ayat: []
+            },
+            {
+              siswa: { id: 203, nama_lengkap: 'Siswa Kosong V2', nisn: '203' },
+              nilai: null,
+              details: [],
+              sambung_ayat: []
+            }
+          ]);
+        }
+        return false;
+      }
+    });
+
+    await page.goto(
+      '/guru/input-nilai/tahfiz/kelas/1?kelas=Kelas%201&rombel=A&sekolah_id=1&jenis_penilaian=semester&tahun_ajaran_id=2&semester_id=3'
+    );
+    await expect(page.locator('.student-row', { hasText: 'Siswa Lengkap V1' })).toContainText('Sudah Dinilai');
+    await expect(page.locator('.student-row', { hasText: 'Siswa Lengkap V1' })).toContainText('Edit Nilai');
+    await expect(page.locator('.student-row', { hasText: 'Siswa Draft V1' })).toContainText('Draft (Belum Lengkap)');
+    await expect(page.locator('.student-row', { hasText: 'Siswa Draft V1' })).toContainText('Lanjutkan Nilai');
+    await expect(page.locator('.student-row', { hasText: 'Siswa Kosong V1' })).toContainText('Belum Dinilai');
+    await expect(page.locator('.student-row', { hasText: 'Siswa Kosong V1' })).toContainText('Input Nilai');
+
+    await page.goto(
+      '/guru/input-nilai/tahfiz-v2/kelas/1?kelas=Kelas%201&rombel=A&sekolah_id=1&jenis_penilaian=semester&tahun_ajaran_id=2&semester_id=3'
+    );
+    await expect(page.locator('.student-row', { hasText: 'Siswa Sambung V2' })).toContainText('Sudah Dinilai');
+    await expect(page.locator('.student-row', { hasText: 'Siswa Draft V2' })).toContainText('Draft (Belum Lengkap)');
+    await expect(page.locator('.student-row', { hasText: 'Siswa Draft V2' })).toContainText('Lanjutkan Nilai');
+    await expect(page.locator('.student-row', { hasText: 'Siswa Kosong V2' })).toContainText('Belum Dinilai');
+  });
+});

@@ -1,11 +1,27 @@
 <script>
-  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-  import { onMount } from 'svelte';
-  import { goto } from '$app/navigation';
+  import { SvelteMap, SvelteSet, SvelteURLSearchParams } from 'svelte/reactivity';
+  import { onMount, onDestroy } from 'svelte';
+  import { goto, beforeNavigate } from '$app/navigation';
   import { page } from '$app/stores';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import SyncIndicator from '$lib/components/ui/SyncIndicator.svelte';
   import { syncManager } from '$lib/syncManager.svelte.js';
   import { modalStore } from '$lib/modal.svelte.js';
+  import {
+    TAHFIZ_V2_FIELDS,
+    flushAndLeaveSheet,
+    flushDebounceTimers,
+    getAckRowStatus,
+    getLoadedDetailStatus,
+    getPostEnqueueRowStatus,
+    hasPendingDetailInQueue,
+    hasPendingJuzInQueue,
+    hasRowAnyScore,
+    isRowBusyStatus,
+    isRowComplete,
+    isRowSavedTag,
+    setupSheetLifecycleListeners
+  } from '$lib/components/guru/tahfizSyncHelpers.js';
   import '$lib/components/guru/AlquranMobileUI.css';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
@@ -38,7 +54,6 @@
   let showJuzSelection = $state(false);
   let availableJuz = $state([]);
   let selectedJuz = $state([]);
-  let savingJuz = $state(false);
   let isJuzPanelOpen = $state(true);
   let juzWarningMessage = $state('');
   let warningTimer = null;
@@ -67,8 +82,99 @@
   let loadError = $state('');
   let lastSavedSummary = $state(null);
   const saveTimers = new SvelteMap();
+  let isLeaving = false;
 
-  onMount(init);
+  function flushPendingSaves() {
+    flushDebounceTimers(saveTimers, (idx) => {
+      if (rows[idx]) {
+        autosaveRow(idx);
+      }
+    });
+    flushSambungAutosave();
+  }
+
+  async function handleBack() {
+    if (isLeaving) return;
+    isLeaving = true;
+    await flushAndLeaveSheet({
+      flushFn: flushPendingSaves,
+      syncManager,
+      navigateFn: () => goto(backUrl)
+    });
+  }
+
+  function updateRowStatusByMateri(namaMateri, nextStatus) {
+    rows = rows.map((r) => (r.namaMateri === namaMateri ? { ...r, saveStatus: nextStatus } : r));
+    allRows = allRows.map((r) => (r.namaMateri === namaMateri ? { ...r, saveStatus: nextStatus } : r));
+  }
+
+  beforeNavigate(() => {
+    flushPendingSaves();
+  });
+
+  let cleanupSheetLifecycle = () => {};
+  let unsubscribeAck = () => {};
+
+  onMount(() => {
+    cleanupSheetLifecycle = setupSheetLifecycleListeners({ flushFn: flushPendingSaves });
+    unsubscribeAck = syncManager.subscribeAck((evt) => {
+      if (Number(evt?.payload?.siswa_id) !== Number(siswaId)) return;
+      if (evt.payload?.jenis_penilaian && evt.payload.jenis_penilaian !== jenisPenilaian) return;
+
+      if (evt.url?.includes('/nilai-tahfiz-v2/detail')) {
+        const namaMateri = evt.payload?.nama_materi;
+        if (!namaMateri) return;
+        if (evt.ok && evt.data?.nilai) {
+          lastSavedSummary = evt.data.nilai;
+        }
+        const hasActiveTimer = Array.from(saveTimers.keys()).some(
+          (idx) => rows[idx]?.namaMateri === namaMateri
+        );
+        if (
+          hasActiveTimer ||
+          hasPendingDetailInQueue(syncManager.queue, '/nilai-tahfiz-v2/detail', siswaId, jenisPenilaian, namaMateri)
+        ) {
+          return;
+        }
+        const target =
+          rows.find((r) => r.namaMateri === namaMateri) ||
+          allRows.find((r) => r.namaMateri === namaMateri);
+        if (!target) return;
+        const complete = isRowComplete(target, TAHFIZ_V2_FIELDS);
+        const anyScore = hasRowAnyScore(target, TAHFIZ_V2_FIELDS);
+        updateRowStatusByMateri(namaMateri, getAckRowStatus(evt, complete, anyScore, syncManager.isOffline));
+      } else if (evt.url?.includes('/nilai-tahfiz-v2/sambung-ayat')) {
+        const hasPendingSambung =
+          sambungSaveTimer !== null ||
+          syncManager.hasPendingMatch(
+            (item) =>
+              item.url?.includes('/nilai-tahfiz-v2/sambung-ayat') &&
+              Number(item.payload?.siswa_id) === Number(siswaId) &&
+              (!item.payload?.jenis_penilaian || item.payload.jenis_penilaian === jenisPenilaian)
+          );
+        if (hasPendingSambung) return;
+        sambungAyatList = sambungAyatList.map((item) => {
+          const numericVal = scoreNumber(item.nilai);
+          const hasValue = (numericVal !== null && numericVal >= 1 && numericVal <= 100) || Boolean(item.predikat);
+          if (!hasValue) return item;
+          if (evt.ok) return { ...item, saveStatus: '✓ Tersimpan' };
+          if (evt.dropped) return { ...item, saveStatus: 'Gagal dikirim' };
+          return {
+            ...item,
+            saveStatus: syncManager.isOffline ? 'Tersimpan di HP (Offline)' : 'Menunggu kirim ulang...'
+          };
+        });
+      }
+    });
+
+    init();
+  });
+
+  onDestroy(() => {
+    flushPendingSaves();
+    cleanupSheetLifecycle();
+    unsubscribeAck();
+  });
 
   $effect(() => {
     if (typeof window !== 'undefined' && allRows.length > 0) {
@@ -180,7 +286,9 @@
             materiTidakAda = false;
             loading = false; // Matikan loading seketika!
           }
-        } catch (e) {}
+        } catch {
+          // Abaikan cache korup
+        }
       }
     }
 
@@ -258,7 +366,7 @@
 
   async function loadNilaiTahfiz() {
     try {
-      const params = new URLSearchParams({
+      const params = new SvelteURLSearchParams({
         mata_pelajaran: mataPelajaran,
         jenis_penilaian: jenisPenilaian
       });
@@ -278,15 +386,32 @@
       const body = await res.json();
       const detailMap = new Map((body.details || []).map((detail) => [detail.nama_materi, detail]));
       allRows = allRows.map((row) => {
+        if (hasPendingDetailInQueue(syncManager.queue, '/nilai-tahfiz-v2/detail', siswaId, jenisPenilaian, row.namaMateri)) {
+          return row;
+        }
         const detail = detailMap.get(row.namaMateri);
-        if (!detail) return row;
-        return {
+        if (!detail) {
+          return {
+            ...row,
+            kelancaran: '',
+            tajwid: '',
+            makharijulHuruf: '',
+            saveStatus: ''
+          };
+        }
+        const mapped = {
           ...row,
           kelancaran: toInputValue(detail.skor_kelancaran),
           tajwid: toInputValue(detail.skor_tajwid),
           makharijulHuruf: toInputValue(detail.skor_makharijul_huruf),
-          saveStatus: 'Tersimpan'
+          saveStatus: ''
         };
+        const complete = isRowComplete(mapped, TAHFIZ_V2_FIELDS);
+        const anyScore = hasRowAnyScore(mapped, TAHFIZ_V2_FIELDS);
+        mapped.saveStatus = detail.status_setor === 'draft' && !complete
+          ? 'Draft (belum lengkap)'
+          : getLoadedDetailStatus(complete, anyScore);
+        return mapped;
       });
       lastSavedSummary = body.nilai || null;
       if (Array.isArray(body.sambung_ayat)) {
@@ -311,12 +436,14 @@
         return;
       }
 
-      const pendingJuzItem = syncManager.queue.find(
-        (item) =>
-          item.url?.endsWith('/nilai-tahfiz-v2/juz') &&
-          Number(item.payload?.siswa_id) === Number(siswaId) &&
-          (item.payload?.jenis_penilaian || 'semester') === jenisPenilaian
-      );
+      const pendingJuzItem = hasPendingJuzInQueue(syncManager.queue, '/nilai-tahfiz-v2/juz', siswaId, jenisPenilaian)
+        ? syncManager.queue.find(
+            (item) =>
+              item.url?.endsWith('/nilai-tahfiz-v2/juz') &&
+              Number(item.payload?.siswa_id) === Number(siswaId) &&
+              (item.payload?.jenis_penilaian || 'semester') === jenisPenilaian
+          )
+        : null;
 
       if (pendingJuzItem?.payload?.juz_yang_diujikan) {
         selectedJuz = pendingJuzItem.payload.juz_yang_diujikan
@@ -379,10 +506,6 @@
     return count;
   }
 
-  function isJuzLocked(juzNum) {
-    return getJuzScoredCount(juzNum) > 0;
-  }
-
   function applyJuzFilter() {
     if (selectedJuz.length > 0) {
       rows = allRows.filter((r) => selectedJuz.includes(r.juz));
@@ -393,6 +516,7 @@
   }
 
   function toggleJuz(j) {
+    flushPendingSaves();
     juzWarningMessage = '';
     const isCurrentlySelected = selectedJuz.includes(j);
 
@@ -419,6 +543,14 @@
     try {
       const sortedJuz = [...selectedJuz].sort((a, b) => a - b);
       const juzStr = sortedJuz.join(',');
+      if (sortedJuz.length === 0) {
+        lastSavedSummary = {
+          ...(lastSavedSummary || {}),
+          juz_yang_diujikan: '',
+          nilai_akhir: lastSavedSummary?.nilai_akhir ?? null
+        };
+        return;
+      }
       const payload = {
         siswa_id: Number(siswaId),
         mata_pelajaran: mataPelajaran,
@@ -438,10 +570,6 @@
     } catch (err) {
       console.error('Gagal menyimpan pilihan juz:', err);
     }
-  }
-
-  async function saveJuzSelection() {
-    await saveJuzSelectionQuietly();
   }
 
   function addSambungAyat(juzNum) {
@@ -550,7 +678,10 @@
       sambungAyatList = sambungAyatList.map((item) => {
         const numericVal = scoreNumber(item.nilai);
         if ((numericVal !== null && numericVal >= 1 && numericVal <= 100) || item.predikat) {
-          return { ...item, saveStatus: 'Tersimpan (Auto)' };
+          return {
+            ...item,
+            saveStatus: syncManager.isOffline ? 'Tersimpan di HP (Offline)' : 'Mengirim...'
+          };
         }
         return item;
       });
@@ -605,7 +736,9 @@
 
       syncManager.enqueue(`${apiUrl}/api/guru/siswa/${siswaId}/nilai-tahfiz-v2/detail`, payload, { method: 'POST' });
 
-      row.saveStatus = 'Tersimpan (Auto)';
+      const complete = isRowComplete(row, TAHFIZ_V2_FIELDS);
+      const anyScore = hasRowAnyScore(row, TAHFIZ_V2_FIELDS);
+      row.saveStatus = getPostEnqueueRowStatus(syncManager, complete, anyScore);
       syncRowToAllRows(rowIndex);
     } catch (err) {
       row.saveStatus = err.message || 'Gagal';
@@ -614,6 +747,7 @@
   }
 
   let submittedRows = $derived(rows.filter((row) => total(row) !== ''));
+  let draftRows = $derived(rows.filter((row) => total(row) === '' && hasRowAnyScore(row, TAHFIZ_V2_FIELDS)));
   let totalPoin = $derived(submittedRows.reduce((sum, row) => sum + total(row), 0));
   let pembagiPreview = $derived(
     isKelulusan ? rows.length || 1 : submittedRows.length || 1
@@ -649,9 +783,10 @@
 <main class="sheet-page">
   <div class="desktop-only">
     <div class="back-button-wrapper">
-      <button type="button" class="back-button" onclick={() => goto(backUrl)}>
+      <button type="button" class="back-button" onclick={handleBack}>
         <Icon name="arrowLeft" size={16} /> Kembali
       </button>
+      <SyncIndicator />
     </div>
 
     <section class="sheet-header">
@@ -669,15 +804,16 @@
 
   <!-- Mobile Header -->
   <div class="mobile-app-ui mobile-app-header">
-     <div class="app-header-top">
-         <a class="back-btn" href={backUrl}>
+     <div class="app-header-top" style="flex-direction: row; justify-content: space-between; align-items: center; width: 100%;">
+         <a class="back-btn" href={backUrl} onclick={(e) => { e.preventDefault(); handleBack(); }}>
              <svg width="13" height="13" viewBox="0 0 13 13" fill="none">
                  <path d="M8 2L3.5 6.5L8 11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
              </svg>
              Kembali
          </a>
-         <div class="page-title">{pageTitle}</div>
+         <SyncIndicator />
      </div>
+     <div class="page-title" style="margin-top: 10px;">{pageTitle}</div>
      <div class="student-row">
          <div class="student-avatar">{namaSiswa.charAt(0)}</div>
          <div class="student-sub"><b>{namaSiswa}</b> · {kelasLabel} - {rombel === '__kosong__' || !rombel ? 'Tanpa Rombel' : 'Rombel ' + rombel}</div>
@@ -692,7 +828,7 @@
              <div class="stat-label">Materi disetor</div>
          </div>
          <div class="stat-item stat-live">
-             <div class="live-dot" class:active={loading || rows.some(r => r.saveStatus === 'Menunggu...' || r.saveStatus === 'Menyimpan...')}></div>
+             <div class="live-dot" class:active={loading || rows.some(r => isRowBusyStatus(r.saveStatus))}></div>
              <div>
                  <div class="stat-live-label">Autosave</div>
                  <div class="stat-label" style="margin-top:0;">{loading ? 'proses' : 'aktif'}</div>
@@ -974,7 +1110,7 @@
               <td class="locked total-cell text-center">
                 <strong>{total(row)}</strong>
                 {#if row.saveStatus}
-                  <span class="save-state">{row.saveStatus}</span>
+                  <span class="save-state" class:is-draft={row.saveStatus === 'Draft (belum lengkap)'}>{row.saveStatus}</span>
                 {/if}
               </td>
             </tr>
@@ -998,6 +1134,12 @@
         </tfoot>
       </table>
     </section>
+
+    {#if draftRows.length > 0}
+      <div class="draft-alert" role="status">
+        ⚠️ <strong>{draftRows.length} surah</strong> baru terisi sebagian (Draft) dan belum masuk ke perhitungan nilai akhir. Lengkapi seluruh komponen skor agar dinilai penuh.
+      </div>
+    {/if}
 
     <!-- Mobile Cards -->
     <section class="mobile-app-ui mobile-cards-view">
@@ -1025,9 +1167,13 @@
               <div class="surah-footer">
                 <span class="footer-label">Total skor</span>
                 <div class="footer-total">
-                  <span class="total-num" data-total>{total(row) !== '' ? total(row) : 0}</span>
-                  <span class="total-tag" style:opacity={row.saveStatus === 'Menunggu...' || row.saveStatus === 'Menyimpan...' ? '0.35' : '1'}>
-                    {#if row.saveStatus === 'Tersimpan' || row.saveStatus === 'Tersimpan (Auto)'}
+                  <span class="total-num" data-total>{total(row) !== '' ? total(row) : '-'}</span>
+                  <span
+                    class="total-tag"
+                    class:is-draft={row.saveStatus === 'Draft (belum lengkap)'}
+                    style:opacity={isRowBusyStatus(row.saveStatus) ? '0.45' : '1'}
+                  >
+                    {#if isRowSavedTag(row.saveStatus)}
                       <svg viewBox="0 0 12 12" fill="none"><path d="M2.5 6.2L4.8 8.5L9.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg> {row.saveStatus}
                     {:else if row.saveStatus}
                       {row.saveStatus}
@@ -1109,16 +1255,18 @@
 
   .back-button-wrapper {
     max-width: 1320px;
-    margin: 0 auto;
+    margin: 0 auto 12px;
     display: flex;
-    justify-content: flex-start;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
   }
 
   .back-button {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    margin: 0 0 16px;
+    margin: 0;
     border: 1px solid #e2e8f0;
     border-radius: 8px;
     background: #fff;
@@ -1261,6 +1409,23 @@
     font-size: 10px;
     font-weight: 700;
     line-height: 1.1;
+  }
+
+  .save-state.is-draft,
+  .total-tag.is-draft {
+    color: #b45309;
+  }
+
+  .draft-alert {
+    max-width: 1320px;
+    margin: 0 auto 12px;
+    border: 1px solid #fcd34d;
+    border-radius: 8px;
+    background: #fffbeb;
+    color: #92400e;
+    padding: 8px 12px;
+    font-size: 12px;
+    line-height: 1.45;
   }
 
   .summary-label,

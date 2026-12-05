@@ -1,144 +1,97 @@
 package nilai
 
 import (
-	"errors"
 	"net/http"
-	"strconv"
-	"strings"
 
-	"github.com/gorilla/mux"
 	"gorm.io/gorm"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/models"
 	"siakad-nawawi-be/internal/response"
 )
 
-func GetNilaiTahfizV2MasalHandler(w http.ResponseWriter, r *http.Request) {
-	vars := mux.Vars(r)
-	kelasID, err := strconv.Atoi(vars["kelas_id"])
-	if err != nil {
-		response.Error(w, http.StatusBadRequest, "ID Kelas tidak valid", err)
-		return
-	}
-
-	rombel := r.URL.Query().Get("rombel")
-	taID, _ := strconv.Atoi(r.URL.Query().Get("tahun_ajaran_id"))
-	if taID == 0 {
-		var ta models.TahunAjaran
-		if err := database.DB.Where("status = ?", "Active").First(&ta).Error; err != nil {
-			response.Error(w, http.StatusBadRequest, "tahun ajaran aktif tidak tersedia", err)
-			return
-		}
-		taID = ta.ID
-	}
-
-	semID, _ := strconv.Atoi(r.URL.Query().Get("semester_id"))
-	if semID == 0 {
-		var sem models.Semester
-		if err := database.DB.Where("tahun_ajaran_id = ? AND status_aktif = ?", taID, true).First(&sem).Error; err != nil {
-			response.Error(w, http.StatusBadRequest, "semester aktif tidak tersedia", err)
-			return
-		}
-		semID = sem.ID
-	}
-
-	jenisPenilaian := r.URL.Query().Get("jenis_penilaian")
-	if jenisPenilaian == "" {
-		jenisPenilaian = JenisPenilaianSemester
-	}
-	jenisPenilaian = normalizeJenisPenilaian(jenisPenilaian)
-	if err := validateJenisPenilaian(jenisPenilaian); err != nil {
-		response.Error(w, http.StatusBadRequest, err.Error(), err)
-		return
-	}
-
-	mapel := strings.TrimSpace(r.URL.Query().Get("mata_pelajaran"))
-	if mapel == "" {
-		mapel = "Tahfiz"
-	}
-
-	var riwayatList []models.RiwayatKelas
-	query := database.DB.Where("kelas_id = ? AND tahun_ajaran_id = ?", kelasID, taID)
-	if rombel != "" && rombel != "__kosong__" {
-		query = query.Where("rombel = ?", rombel)
-	} else if rombel == "__kosong__" {
-		query = query.Where("(rombel = '' OR rombel IS NULL)")
-	}
-
-	if err := query.Find(&riwayatList).Error; err != nil {
-		response.Error(w, http.StatusInternalServerError, "Gagal mengambil daftar siswa", err)
-		return
-	}
-
-	var results []map[string]interface{}
-
-	for _, riwayat := range riwayatList {
-		var siswa models.Siswa
-		if err := database.DB.First(&siswa, riwayat.SiswaID).Error; err != nil {
-			continue
-		}
-
-		var header models.NilaiTahfizV2
-		err := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
-			return db.Order("urutan ASC, id ASC")
-		}).Preload("SambungAyat", func(db *gorm.DB) *gorm.DB {
-			return db.Order("juz ASC, id ASC")
-		}).Where(
-			"siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
-			siswa.ID, riwayat.SekolahID, taID, semID, jenisPenilaian, mapel,
-		).First(&header).Error
-
-		var sekolah models.Sekolah
-		database.DB.First(&sekolah, riwayat.SekolahID)
-
-		var kelas models.Kelas
-		database.DB.First(&kelas, kelasID)
-
-		var semester models.Semester
-		database.DB.First(&semester, semID)
-		var tahunAjaran models.TahunAjaran
-		database.DB.First(&tahunAjaran, taID)
-
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				results = append(results, map[string]interface{}{
-					"nilai":           nil,
-					"details":         []models.NilaiTahfizDetailV2{},
-					"sambung_ayat":    []models.NilaiTahfizSambungAyatV2{},
-					"siswa":           siswa,
-					"riwayat":         riwayat,
-					"sekolah":         sekolah,
-					"kelas":           kelas,
-					"semester":        semester,
-					"tahun_ajaran":    tahunAjaran,
-					"sekolah_id":      riwayat.SekolahID,
-					"tahun_ajaran_id": taID,
-					"semester_id":     semID,
-					"jenis_penilaian": jenisPenilaian,
-					"mata_pelajaran":  mapel,
-				})
+func computeTahfizV2MasalHeaderInMemory(
+	header *models.NilaiTahfizV2,
+	kriteriaCache map[kriteriaCacheKey][]models.KriteriaPenilaianItem,
+) {
+	kriteria := getCachedKriteria(database.DB, kriteriaCache, header.SekolahID, header.JenisPenilaian)
+	if header.JenisPenilaian != JenisPenilaianKelulusan && header.PembaginYangDigunakan > 0 {
+		header.PembaginYangDigunakan = 0
+		details := header.Details
+		if validSet := parseValidJuzSetInMemory(&header.JuzYangDiujikan); len(validSet) > 0 {
+			filtered := make([]models.NilaiTahfizDetailV2, 0, len(details))
+			for _, d := range details {
+				if d.Juz == 0 || validSet[d.Juz] {
+					filtered = append(filtered, d)
+				}
 			}
+			details = filtered
+		}
+		calculateNilaiTahfizV2Header(header, details, kriteria)
+		return
+	}
+	header.Predikat = expectedHeaderPredikat(header.JumlahMateri, header.NilaiAkhir, kriteria)
+}
+
+func GetNilaiTahfizV2MasalHandler(w http.ResponseWriter, r *http.Request) {
+	ctx, ok := loadTahfizMasalContext(w, r)
+	if !ok {
+		return
+	}
+	results := make([]map[string]interface{}, 0, len(ctx.riwayatList))
+	if len(ctx.riwayatList) == 0 {
+		response.JSON(w, http.StatusOK, results)
+		return
+	}
+
+	var headers []models.NilaiTahfizV2
+	if err := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
+		return db.Order("urutan ASC, id ASC")
+	}).Preload("SambungAyat", func(db *gorm.DB) *gorm.DB {
+		return db.Order("juz ASC, id ASC")
+	}).Where(
+		"siswa_id IN ? AND sekolah_id IN ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
+		ctx.siswaIDs, ctx.sekolahIDs, ctx.taID, ctx.semID, ctx.jenisPenilaian, ctx.mapel,
+	).Order("id ASC").Find(&headers).Error; err != nil {
+		response.Error(w, http.StatusInternalServerError, "Gagal mengambil nilai tahfiz v2 masal", err)
+		return
+	}
+
+	headerByKey := make(map[tahfizMasalKey]models.NilaiTahfizV2, len(headers))
+	kriteriaCache := make(map[kriteriaCacheKey][]models.KriteriaPenilaianItem)
+	for _, h := range headers {
+		key := tahfizMasalKey{siswaID: h.SiswaID, sekolahID: h.SekolahID}
+		if _, exists := headerByKey[key]; !exists {
+			computeTahfizV2MasalHeaderInMemory(&h, kriteriaCache)
+			headerByKey[key] = h
+		}
+	}
+
+	for _, riwayat := range ctx.riwayatList {
+		siswa, foundSiswa := ctx.siswaByID[riwayat.SiswaID]
+		if !foundSiswa {
 			continue
 		}
 
-		_ = syncSemesterTahfizV2HeaderIfStale(database.DB, &header)
+		key := tahfizMasalKey{siswaID: siswa.ID, sekolahID: riwayat.SekolahID}
+		header, foundHeader := headerByKey[key]
+		if !foundHeader {
+			results = append(results, buildMasalResultEntry(
+				ctx, siswa, riwayat, nil, []models.NilaiTahfizDetailV2{}, []models.NilaiTahfizSambungAyatV2{}, true,
+			))
+			continue
+		}
 
-		results = append(results, map[string]interface{}{
-			"nilai":           header,
-			"details":         header.Details,
-			"sambung_ayat":    header.SambungAyat,
-			"siswa":           siswa,
-			"riwayat":         riwayat,
-			"sekolah":         sekolah,
-			"kelas":           kelas,
-			"semester":        semester,
-			"tahun_ajaran":    tahunAjaran,
-			"sekolah_id":      riwayat.SekolahID,
-			"tahun_ajaran_id": taID,
-			"semester_id":     semID,
-			"jenis_penilaian": jenisPenilaian,
-			"mata_pelajaran":  mapel,
-		})
+		details := header.Details
+		if details == nil {
+			details = []models.NilaiTahfizDetailV2{}
+		}
+		sambungAyat := header.SambungAyat
+		if sambungAyat == nil {
+			sambungAyat = []models.NilaiTahfizSambungAyatV2{}
+		}
+		results = append(results, buildMasalResultEntry(
+			ctx, siswa, riwayat, header, details, sambungAyat, true,
+		))
 	}
 
 	response.JSON(w, http.StatusOK, results)

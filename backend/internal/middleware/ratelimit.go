@@ -111,13 +111,14 @@ func GlobalRateLimiterMiddleware(maxReqs int, duration time.Duration) func(http.
 
 			ip := getRealIP(r)
 
-			// Gunakan token otorisasi sebagai key jika ada.
+			// Gunakan token otorisasi (header Bearer atau cookie token) sebagai key jika ada.
 			// Ini agar banyak guru yang menggunakan WiFi sekolah (IP yang sama)
 			// masing-masing mendapatkan limit terpisah.
 			key := ip
-			authHeader := r.Header.Get("Authorization")
-			if authHeader != "" {
+			if authHeader := r.Header.Get("Authorization"); authHeader != "" {
 				key = authHeader
+			} else if cookie, err := r.Cookie("token"); err == nil && cookie.Value != "" {
+				key = "cookie:" + cookie.Value
 			}
 
 			globalMtx.Lock()

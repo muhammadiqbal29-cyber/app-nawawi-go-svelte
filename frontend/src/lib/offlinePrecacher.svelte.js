@@ -1,8 +1,13 @@
 import { guruState } from './guruState.svelte.js';
 import { SvelteMap, SvelteSet, SvelteURLSearchParams } from 'svelte/reactivity';
 import { hasScoredSambungAyat } from './components/rapor/raporUtils.js';
+import {
+  getTahfizV1StudentStatus,
+  getTahfizV2StudentStatus
+} from './components/guru/tahfizSyncHelpers.js';
 
 const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
+const PRECACHE_COOLDOWN_MS = 10 * 60 * 1000;
 
 export const precacheState = $state({
   isPrecaching: false,
@@ -14,6 +19,53 @@ export const precacheState = $state({
 // Melacak kombinasi jenjang+periode yang sudah diunduh di sesi ini
 const precachedSet = new SvelteSet();
 let quotaExceededFlag = false;
+
+function getPrecacheSessionStorageKey(sessionKey) {
+  return `siakad_precache_done_${sessionKey}`;
+}
+
+function hasRecentPrecache(sessionKey) {
+  if (precachedSet.has(sessionKey)) return true;
+  if (typeof window === 'undefined' || !window.sessionStorage) return false;
+  try {
+    const raw = window.sessionStorage.getItem(getPrecacheSessionStorageKey(sessionKey));
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (!Number.isFinite(ts)) return false;
+    if (Date.now() - ts < PRECACHE_COOLDOWN_MS) {
+      precachedSet.add(sessionKey);
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function markPrecacheComplete(sessionKey) {
+  precachedSet.add(sessionKey);
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    window.sessionStorage.setItem(getPrecacheSessionStorageKey(sessionKey), String(Date.now()));
+  } catch {
+    // Abaikan jika sessionStorage tidak tersedia
+  }
+}
+
+export function clearPrecacheMemory() {
+  precachedSet.clear();
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
+      const k = window.sessionStorage.key(i);
+      if (k && k.startsWith('siakad_precache_done_')) {
+        window.sessionStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Abaikan jika sessionStorage tidak tersedia
+  }
+}
 
 function safeParseJson(raw, fallback = null) {
   if (!raw || typeof raw !== 'string') return fallback;
@@ -126,30 +178,6 @@ async function fetchWithRetry(url, options = {}, retries = 1) {
   return { ok: false, status: 0, data: null };
 }
 
-function hasScoredTahfizV1Details(details) {
-  return (
-    Array.isArray(details) &&
-    details.some(
-      (d) =>
-        d.skor_hafalan != null ||
-        d.skor_kelancaran != null ||
-        d.skor_mad != null ||
-        d.skor_tajwid != null ||
-        d.skor_makharijul_huruf != null
-    )
-  );
-}
-
-function hasScoredTahfizV2Data(details, sambungAyat) {
-  if (hasScoredSambungAyat(sambungAyat)) return true;
-  return (
-    Array.isArray(details) &&
-    details.some(
-      (d) => d.skor_kelancaran != null || d.skor_tajwid != null || d.skor_makharijul_huruf != null
-    )
-  );
-}
-
 export async function startPrecache() {
   if (precacheState.isPrecaching) return;
   if (!guruState.activeSekolahId || !guruState.activeTahunId || !guruState.activeSemesterId) return;
@@ -163,7 +191,7 @@ export async function startPrecache() {
   if (akses.length === 0) return;
 
   const sessionKey = `${sekolahId}_${taId}_${semId}`;
-  if (precachedSet.has(sessionKey)) {
+  if (hasRecentPrecache(sessionKey)) {
     return;
   }
 
@@ -363,13 +391,15 @@ export async function startPrecache() {
           if (masalRes.ok && Array.isArray(masalRes.data)) {
             const siswaList = masalRes.data.map((item) => {
               const s = item.siswa || {};
+              const statusNilai = isV2
+                ? getTahfizV2StudentStatus(item.details, item.sambung_ayat, item.nilai)
+                : getTahfizV1StudentStatus(item.details, item.nilai);
               return {
                 id: s.id || s.siswa_id,
                 nama: s.nama_lengkap || s.nama || '-',
                 nisn: s.nisn || '-',
-                sudahDinilai: isV2
-                  ? hasScoredTahfizV2Data(item.details, item.sambung_ayat)
-                  : hasScoredTahfizV1Details(item.details),
+                statusNilai,
+                sudahDinilai: statusNilai === 'graded',
                 nilai: item.nilai || null
               };
             });
@@ -552,7 +582,7 @@ export async function startPrecache() {
     } else if (guruState.activeSekolahId === sekolahId) {
       precacheState.label = 'Selesai!';
       precacheState.progress = precacheState.total;
-      precachedSet.add(sessionKey);
+      markPrecacheComplete(sessionKey);
     }
   } catch (err) {
     console.error('Error precaching data:', err);
