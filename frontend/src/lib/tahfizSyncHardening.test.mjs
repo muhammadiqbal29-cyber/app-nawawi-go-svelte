@@ -17,7 +17,11 @@ import {
   hasPendingDetailInQueue,
   flushDebounceTimers,
   getPostEnqueueRowStatus,
-  getAckRowStatus
+  getAckRowStatus,
+  getTahsinStudentStatus,
+  getPendingTahsinDetailMap,
+  getPendingTahsinJilid,
+  mapTahsinMasalStudentEntry
 } from './components/guru/tahfizSyncHelpers.js';
 
 test('upsertQueueItem protects active in-flight item from being overwritten by newer edit', () => {
@@ -173,4 +177,80 @@ test('sheet helpers: row completeness, pending queue matching, status labels, an
   flushDebounceTimers(timers, (k) => flushed.push(k));
   assert.deepEqual(flushed, [2]);
   assert.equal(timers.size, 0);
+});
+
+test('getTahsinStudentStatus distinguishes ungraded, partial draft (e.g. 3/18), and complete graded', () => {
+  const indikatorList = Array.from({ length: 18 }, (_, idx) => ({
+    id: idx + 1,
+    jilid: 3,
+    kode: `J3.${idx + 1}`,
+    urutan: idx + 1
+  }));
+  const header = { jilid: 3, nilai_akhir: 15 };
+
+  assert.deepEqual(getTahsinStudentStatus([], indikatorList, header), {
+    status: 'ungraded',
+    filledCount: 0,
+    totalCount: 18
+  });
+
+  // 3/18 -> draft (bukan sudah dinilai hijau)
+  const partialDetails = [
+    { jilid: 3, kode: 'J3.1', nilai: 90 },
+    { jilid: 3, kode: 'J3.2', nilai: 85 },
+    { jilid: 3, kode: 'J3.3', nilai: 95 },
+    { jilid: 3, kode: 'J3.4', nilai: null }
+  ];
+  assert.deepEqual(getTahsinStudentStatus(partialDetails, indikatorList, header), {
+    status: 'draft',
+    filledCount: 3,
+    totalCount: 18
+  });
+
+  // 18/18 -> graded
+  const fullDetails = indikatorList.map((ind) => ({ jilid: 3, kode: ind.kode, nilai: 88 }));
+  assert.deepEqual(getTahsinStudentStatus(fullDetails, indikatorList, header), {
+    status: 'graded',
+    filledCount: 18,
+    totalCount: 18
+  });
+});
+
+test('mapTahsinMasalStudentEntry overlays pending queue items safely and detects draft vs graded', () => {
+  const indikatorList = [1, 2, 3, 4].map((n) => ({ id: n, jilid: 2, kode: `J2.${n}`, urutan: n }));
+  const masalItem = {
+    siswa: { id: 77, nama_lengkap: 'Fatimah', nisn: '001' },
+    jenis_penilaian: 'semester',
+    nilai: null,
+    details: [],
+    indikator_list: indikatorList
+  };
+
+  const queuePartial = [
+    {
+      url: 'https://api.test/api/guru/siswa/77/nilai-tahsin-v2/jilid',
+      payload: { siswa_id: 77, jenis_penilaian: 'semester', jilid: 2 }
+    },
+    {
+      url: 'https://api.test/api/guru/siswa/77/nilai-tahsin-v2/detail',
+      payload: { siswa_id: 77, jenis_penilaian: 'semester', jilid: 2, kode: 'J2.1', nilai: 85 }
+    },
+    {
+      url: 'https://api.test/api/guru/siswa/77/nilai-tahsin-v2/detail',
+      payload: { siswa_id: 77, jenis_penilaian: 'semester', jilid: 2, kode: 'J2.2', nilai: 90 }
+    }
+  ];
+
+  assert.equal(getPendingTahsinJilid(queuePartial, '/nilai-tahsin-v2/jilid', 77, 'semester'), 2);
+  assert.equal(getPendingTahsinDetailMap(queuePartial, '/nilai-tahsin-v2/detail', 77, 'semester').size, 2);
+
+  const partialMapped = mapTahsinMasalStudentEntry(masalItem, {
+    detailSegment: '/nilai-tahsin-v2/detail',
+    jilidSegment: '/nilai-tahsin-v2/jilid',
+    queue: queuePartial
+  });
+  assert.equal(partialMapped.statusNilai, 'draft');
+  assert.equal(partialMapped.sudahDinilai, false);
+  assert.equal(partialMapped.filledCount, 2);
+  assert.equal(partialMapped.totalCount, 4);
 });

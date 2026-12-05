@@ -5,8 +5,10 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/konfigurasiTahsin"
 	"siakad-nawawi-be/internal/middleware"
@@ -56,8 +58,8 @@ func calculateNilaiTahsinV2Header(header *models.NilaiTahsinV2, details []models
 
 func getOrCreateNilaiTahsinV2Header(tx *gorm.DB, scope tahsinScope, createIfMissing bool) (models.NilaiTahsinV2, error) {
 	var header models.NilaiTahsinV2
-	err := tx.Where(
-		"siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
+	err := applyRowLockIfMySQL(tx).Where(
+		tahsinScopeWhere,
 		scope.SiswaID, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, scope.JenisPenilaian, scope.MataPelajaran,
 	).First(&header).Error
 
@@ -73,6 +75,7 @@ func getOrCreateNilaiTahsinV2Header(tx *gorm.DB, scope tahsinScope, createIfMiss
 		return models.NilaiTahsinV2{}, nil
 	}
 
+	now := time.Now()
 	header = models.NilaiTahsinV2{
 		SiswaID:         scope.SiswaID,
 		SekolahID:       scope.SekolahID,
@@ -85,13 +88,26 @@ func getOrCreateNilaiTahsinV2Header(tx *gorm.DB, scope tahsinScope, createIfMiss
 		TotalPoin:       0,
 		NilaiAkhir:      0,
 		Predikat:        "-",
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
 
-	if err := tx.Create(&header).Error; err != nil {
+	if err := tx.Clauses(clause.OnConflict{
+		Columns:   tahsinHeaderConflictCols,
+		DoNothing: true,
+	}).Create(&header).Error; err != nil {
 		return models.NilaiTahsinV2{}, err
 	}
 
-	return header, nil
+	var lockedHeader models.NilaiTahsinV2
+	if err := applyRowLockIfMySQL(tx).Where(
+		tahsinScopeWhere,
+		scope.SiswaID, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, scope.JenisPenilaian, scope.MataPelajaran,
+	).First(&lockedHeader).Error; err != nil {
+		return models.NilaiTahsinV2{}, err
+	}
+
+	return lockedHeader, nil
 }
 
 func recalculateAndSaveNilaiTahsinV2Header(tx *gorm.DB, header *models.NilaiTahsinV2) error {
@@ -235,7 +251,7 @@ func AutosaveNilaiTahsinDetailV2Handler(w http.ResponseWriter, r *http.Request) 
 	var savedDetail models.NilaiTahsinDetailV2
 	var header models.NilaiTahsinV2
 
-	err = database.DB.Transaction(func(tx *gorm.DB) error {
+	err = runTahsinTx("v2", scope, func(tx *gorm.DB) error {
 		h, err := getOrCreateNilaiTahsinV2Header(tx, scope, true)
 		if err != nil {
 			return err
@@ -245,48 +261,41 @@ func AutosaveNilaiTahsinDetailV2Handler(w http.ResponseWriter, r *http.Request) 
 		// Update jilid yang diujikan jika jilid di payload berbeda
 		if header.Jilid != payload.Jilid {
 			header.Jilid = payload.Jilid
-			_ = tx.Model(&header).Update("jilid", payload.Jilid)
 		}
-
-		var existing models.NilaiTahsinDetailV2
-		findErr := tx.Where(
-			"nilai_tahsin_v2_id = ? AND kode = ?",
-			header.ID, payload.Kode,
-		).First(&existing).Error
 
 		if payload.Nilai == nil {
-			// Jika nilai dihapus
-			if findErr == nil {
-				if err := tx.Delete(&existing).Error; err != nil {
-					return err
-				}
+			if err := tx.Where("nilai_tahsin_v2_id = ? AND kode = ?", header.ID, payload.Kode).
+				Delete(&models.NilaiTahsinDetailV2{}).Error; err != nil {
+				return err
 			}
 		} else {
-			if findErr == nil {
-				existing.Jilid = payload.Jilid
-				existing.Indikator = payload.Indikator
-				existing.Urutan = payload.Urutan
-				existing.Nilai = payload.Nilai
-				if err := tx.Save(&existing).Error; err != nil {
-					return err
-				}
-				savedDetail = existing
-			} else {
-				newDetail := models.NilaiTahsinDetailV2{
-					NilaiTahsinV2ID: header.ID,
-					Jilid:           payload.Jilid,
-					Kode:            payload.Kode,
-					Indikator:       payload.Indikator,
-					Urutan:          payload.Urutan,
-					Nilai:           payload.Nilai,
-				}
-				if err := tx.Create(&newDetail).Error; err != nil {
-					return err
-				}
-				savedDetail = newDetail
+			now := time.Now()
+			detail := models.NilaiTahsinDetailV2{
+				NilaiTahsinV2ID: header.ID,
+				Jilid:           payload.Jilid,
+				Kode:            payload.Kode,
+				Indikator:       payload.Indikator,
+				Urutan:          payload.Urutan,
+				Nilai:           payload.Nilai,
+				CreatedAt:       now,
+				UpdatedAt:       now,
+			}
+			if err := tx.Clauses(clause.OnConflict{
+				Columns: []clause.Column{
+					{Name: "nilai_tahsin_v2_id"},
+					{Name: "kode"},
+				},
+				DoUpdates: clause.AssignmentColumns([]string{"jilid", "indikator", "urutan", "nilai", "updated_at"}),
+			}).Create(&detail).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("nilai_tahsin_v2_id = ? AND kode = ?", header.ID, payload.Kode).
+				First(&savedDetail).Error; err != nil {
+				return err
 			}
 		}
 
+		header.UpdatedAt = time.Now()
 		return recalculateAndSaveNilaiTahsinV2Header(tx, &header)
 	})
 
@@ -331,7 +340,7 @@ func SaveTahsinV2JilidHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var header models.NilaiTahsinV2
-	err = database.DB.Transaction(func(tx *gorm.DB) error {
+	err = runTahsinTx("v2", scope, func(tx *gorm.DB) error {
 		h, err := getOrCreateNilaiTahsinV2Header(tx, scope, true)
 		if err != nil {
 			return err
@@ -377,7 +386,7 @@ func SaveCatatanTahsinV2Handler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var header models.NilaiTahsinV2
-	err = database.DB.Transaction(func(tx *gorm.DB) error {
+	err = runTahsinTx("v2", scope, func(tx *gorm.DB) error {
 		h, err := getOrCreateNilaiTahsinV2Header(tx, scope, true)
 		if err != nil {
 			return err
@@ -428,10 +437,13 @@ func ResetNilaiTahsinV2Handler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var header models.NilaiTahsinV2
-	err = database.DB.Transaction(func(tx *gorm.DB) error {
+	err = runTahsinTx("v2", scope, func(tx *gorm.DB) error {
 		h, err := getOrCreateNilaiTahsinV2Header(tx, scope, false)
 		if err != nil {
-			return nil // Belum ada data, aman
+			return err
+		}
+		if h.ID == 0 {
+			return nil
 		}
 		header = h
 

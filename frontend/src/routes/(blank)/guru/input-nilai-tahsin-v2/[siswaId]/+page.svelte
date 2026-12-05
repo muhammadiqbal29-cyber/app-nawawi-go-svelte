@@ -1,10 +1,10 @@
 <script>
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';
   import Icon from '$lib/components/ui/Icon.svelte';
   import SyncIndicator from '$lib/components/ui/SyncIndicator.svelte';
-  import { syncManager } from '$lib/syncManager.svelte.js';
+  import { createTahsinSheetSync } from '$lib/components/guru/tahsinSheetSync.js';
   import { toastStore } from '$lib/toast.svelte.js';
   import { modalStore } from '$lib/modal.svelte.js';
   import { SvelteMap } from 'svelte/reactivity';
@@ -39,9 +39,7 @@
   let savedDetails = $state([]);
   let headerData = $state(null);
 
-  // Row-level save timers & status
-  const saveTimers = new SvelteMap();
-  const pendingSaves = new SvelteMap();
+  // Row-level status
   const rowStatus = new SvelteMap();
 
   let detailCacheKey = $derived(
@@ -64,16 +62,20 @@
     } catch {}
   }
 
-  onDestroy(() => {
-    for (const [kode, timer] of saveTimers.entries()) {
-      clearTimeout(timer);
-      saveTimers.delete(kode);
-    }
-    for (const [kode, entry] of pendingSaves.entries()) {
-      const payload = buildDetailPayload(entry.indikator, entry.val);
-      syncManager.enqueue(`${apiUrl}/api/guru/siswa/${siswaId}/nilai-tahsin-v2/detail`, payload);
-      pendingSaves.delete(kode);
-    }
+  const sheetSync = createTahsinSheetSync({
+    apiUrl,
+    getSiswaId: () => siswaId,
+    getJenisPenilaian: () => jenisPenilaian,
+    detailSegment: '/nilai-tahsin-v2/detail',
+    jilidSegment: '/nilai-tahsin-v2/jilid',
+    onRowStatus: (kode, status) => rowStatus.set(kode, status),
+    onGlobalStatus: (status) => {
+      globalSaveStatus = status;
+    },
+    onHeaderUpdate: (header) => {
+      headerData = header;
+    },
+    onSnapshot: saveLocalSnapshot
   });
 
   let currentJilidInfo = $derived(
@@ -134,31 +136,14 @@
               : 'E (Perlu Bimbingan)'
   );
 
-  onMount(loadData);
-
-  function cancelPendingTimers() {
-    for (const [kode, timer] of saveTimers.entries()) {
-      clearTimeout(timer);
-      saveTimers.delete(kode);
-    }
-    pendingSaves.clear();
-  }
-
-  async function flushPendingSaves() {
-    const entries = Array.from(pendingSaves.entries());
-    for (const [kode, entry] of entries) {
-      if (saveTimers.has(kode)) {
-        clearTimeout(saveTimers.get(kode));
-        saveTimers.delete(kode);
-      }
-      pendingSaves.delete(kode);
-      await saveScoreToServer(entry.indikator, entry.val);
-    }
-  }
+  onMount(() => {
+    const unmountSync = sheetSync.mount();
+    loadData();
+    return unmountSync;
+  });
 
   async function handleBack() {
-    await flushPendingSaves();
-    goto(backUrl);
+    await sheetSync.flushAndNavigate(() => goto(backUrl));
   }
 
   function buildDetailPayload(indikator, val) {
@@ -188,8 +173,12 @@
             jilidList = parsed.jilidList || [];
             allIndikators = parsed.allIndikators || [];
             headerData = parsed.headerData || null;
-            selectedJilid = parsed.selectedJilid || 1;
-            scoreMap = parsed.scoreMap || {};
+            const merged = sheetSync.applyPendingOverrides(
+              parsed.scoreMap || {},
+              parsed.selectedJilid || 1
+            );
+            selectedJilid = merged.selectedJilid;
+            scoreMap = merged.scoreMap;
             loading = false;
           }
         } catch {}
@@ -220,18 +209,18 @@
       headerData = data.nilai || null;
       savedDetails = data.details || [];
 
-      if (headerData) {
-        selectedJilid = headerData.jilid || 1;
-      }
+      const nextJilid = headerData ? headerData.jilid || 1 : 1;
 
-      // Populate score map from saved details
+      // Populate score map from saved details, while preserving any unsynced edits in queue
       const map = {};
       for (const d of savedDetails) {
         if (d.nilai !== null && d.nilai !== undefined) {
           map[d.kode] = d.nilai;
         }
       }
-      scoreMap = map;
+      const merged = sheetSync.applyPendingOverrides(map, nextJilid);
+      selectedJilid = merged.selectedJilid;
+      scoreMap = merged.scoreMap;
       saveLocalSnapshot();
     } catch (err) {
       if (allIndikators.length === 0) {
@@ -255,9 +244,6 @@
     }
 
     selectedJilid = j;
-    globalSaveStatus = 'Menyimpan Iqro...';
-    saveLocalSnapshot();
-
     const params = {
       siswa_id: Number(siswaId),
       tahun_ajaran_id: Number(tahunAjaranId) || 0,
@@ -266,35 +252,7 @@
       mata_pelajaran: 'Tahsin',
       jilid: j
     };
-    const endpoint = `${apiUrl}/api/guru/siswa/${siswaId}/nilai-tahsin-v2/jilid`;
-
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      syncManager.enqueue(endpoint, params);
-      globalSaveStatus = 'Tersimpan (Lokal)';
-      return;
-    }
-
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params)
-      });
-
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.message || 'Gagal menyimpan pilihan Iqro');
-      }
-
-      const body = await res.json();
-      headerData = body.header;
-      globalSaveStatus = 'Tersimpan';
-      saveLocalSnapshot();
-    } catch {
-      syncManager.enqueue(endpoint, params);
-      globalSaveStatus = 'Tersimpan (Lokal)';
-    }
+    sheetSync.enqueueJilid(params);
   }
 
   // Handle Score Input with debounce autosave
@@ -344,60 +302,7 @@
   }
 
   function scheduleAutosave(indikator, val) {
-    rowStatus.set(indikator.kode, 'Menyimpan...');
-    globalSaveStatus = 'Menyimpan...';
-    saveLocalSnapshot();
-
-    if (saveTimers.has(indikator.kode)) {
-      clearTimeout(saveTimers.get(indikator.kode));
-    }
-
-    pendingSaves.set(indikator.kode, { indikator, val });
-    const timer = setTimeout(async () => {
-      saveTimers.delete(indikator.kode);
-      pendingSaves.delete(indikator.kode);
-      await saveScoreToServer(indikator, val);
-    }, 400);
-
-    saveTimers.set(indikator.kode, timer);
-  }
-
-  async function saveScoreToServer(indikator, val) {
-    const payload = buildDetailPayload(indikator, val);
-    const endpoint = `${apiUrl}/api/guru/siswa/${siswaId}/nilai-tahsin-v2/detail`;
-
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      syncManager.enqueue(endpoint, payload);
-      rowStatus.set(indikator.kode, 'Tersimpan (Lokal)');
-      globalSaveStatus = 'Tersimpan (Lokal)';
-      saveLocalSnapshot();
-      return;
-    }
-
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.message || 'Gagal menyimpan nilai');
-      }
-
-      const body = await res.json();
-      headerData = body.header;
-      rowStatus.set(indikator.kode, 'Tersimpan');
-      globalSaveStatus = 'Tersimpan';
-      saveLocalSnapshot();
-    } catch {
-      syncManager.enqueue(endpoint, payload);
-      rowStatus.set(indikator.kode, 'Tersimpan (Lokal)');
-      globalSaveStatus = 'Tersimpan (Lokal)';
-      saveLocalSnapshot();
-    }
+    sheetSync.scheduleAutosave(indikator, buildDetailPayload(indikator, val));
   }
 
   // Action: Reset/Hapus Seluruh Nilai Jilid agar jilid terbuka kembali
@@ -410,7 +315,7 @@
     });
     if (!confirmed) return;
 
-    cancelPendingTimers();
+    await sheetSync.clearStudentQueueBeforeReset();
     globalSaveStatus = 'Menghapus nilai...';
     try {
       const payload = {

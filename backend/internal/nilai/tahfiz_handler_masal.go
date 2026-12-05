@@ -34,6 +34,10 @@ type tahfizMasalContext struct {
 }
 
 func loadTahfizMasalContext(w http.ResponseWriter, r *http.Request) (*tahfizMasalContext, bool) {
+	return loadMasalContextWithDefaultMapel(w, r, "Tahfiz")
+}
+
+func loadMasalContextWithDefaultMapel(w http.ResponseWriter, r *http.Request, defaultMapel string) (*tahfizMasalContext, bool) {
 	vars := mux.Vars(r)
 	kelasID, err := strconv.Atoi(vars["kelas_id"])
 	if err != nil {
@@ -74,7 +78,7 @@ func loadTahfizMasalContext(w http.ResponseWriter, r *http.Request) (*tahfizMasa
 
 	mapel := strings.TrimSpace(r.URL.Query().Get("mata_pelajaran"))
 	if mapel == "" {
-		mapel = "Tahfiz"
+		mapel = defaultMapel
 	}
 
 	var riwayatList []models.RiwayatKelas

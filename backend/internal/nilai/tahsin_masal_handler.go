@@ -1,295 +1,210 @@
 package nilai
 
 import (
-	"errors"
 	"net/http"
-	"strconv"
-	"strings"
 
-	"github.com/gorilla/mux"
 	"gorm.io/gorm"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/models"
 	"siakad-nawawi-be/internal/response"
 )
 
-// GetNilaiTahsinMasalHandler mengambil nilai tahsin V1 masal untuk seluruh siswa di satu rombel kelas
+type tahsinMasalAux struct {
+	indikatorsBySekolah map[int][]models.IndikatorTahsin
+	catatanBySiswa      map[int]string
+}
+
+func loadTahsinMasalAux(ctx *tahfizMasalContext) (*tahsinMasalAux, error) {
+	aux := &tahsinMasalAux{
+		indikatorsBySekolah: make(map[int][]models.IndikatorTahsin, len(ctx.sekolahIDs)),
+		catatanBySiswa:      make(map[int]string, len(ctx.siswaIDs)),
+	}
+	if len(ctx.riwayatList) == 0 {
+		return aux, nil
+	}
+
+	var allIndikators []models.IndikatorTahsin
+	if err := database.DB.Where("sekolah_id IN ? AND aktif = ?", ctx.sekolahIDs, true).
+		Order("jilid ASC, urutan ASC, id ASC").
+		Find(&allIndikators).Error; err != nil {
+		return nil, err
+	}
+	for _, ind := range allIndikators {
+		aux.indikatorsBySekolah[ind.SekolahID] = append(aux.indikatorsBySekolah[ind.SekolahID], ind)
+	}
+
+	var catList []models.CatatanRapor
+	if err := database.DB.Where("siswa_id IN ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_rapor = ?",
+		ctx.siswaIDs, ctx.taID, ctx.semID, "tahsin").
+		Order("id ASC").
+		Find(&catList).Error; err != nil {
+		return nil, err
+	}
+	for _, c := range catList {
+		if _, exists := aux.catatanBySiswa[c.SiswaID]; !exists {
+			aux.catatanBySiswa[c.SiswaID] = c.Catatan
+		}
+	}
+
+	return aux, nil
+}
+
+func buildTahsinMasalEntry(
+	ctx *tahfizMasalContext,
+	aux *tahsinMasalAux,
+	siswa models.Siswa,
+	riwayat models.RiwayatKelas,
+	nilai interface{},
+	details interface{},
+	headerCatatan string,
+) map[string]interface{} {
+	indikators := aux.indikatorsBySekolah[riwayat.SekolahID]
+	if indikators == nil {
+		indikators = []models.IndikatorTahsin{}
+	}
+	catatanText := aux.catatanBySiswa[siswa.ID]
+	if catatanText == "" && headerCatatan != "" {
+		catatanText = headerCatatan
+	}
+
+	return map[string]interface{}{
+		"nilai":           nilai,
+		"details":         details,
+		"indikator_list":  indikators,
+		"catatan":         catatanText,
+		"siswa":           siswa,
+		"riwayat":         riwayat,
+		"sekolah":         ctx.sekolahByID[riwayat.SekolahID],
+		"kelas":           ctx.kelas,
+		"semester":        ctx.semester,
+		"tahun_ajaran":    ctx.tahunAjaran,
+		"sekolah_id":      riwayat.SekolahID,
+		"tahun_ajaran_id": ctx.taID,
+		"semester_id":     ctx.semID,
+		"jenis_penilaian": ctx.jenisPenilaian,
+		"mata_pelajaran":  ctx.mapel,
+	}
+}
+
+// GetNilaiTahsinMasalHandler mengambil nilai tahsin V1 masal untuk seluruh siswa di satu rombel kelas secara bulk.
 func GetNilaiTahsinMasalHandler(w http.ResponseWriter, r *http.Request) {
-	vars := mux.Vars(r)
-	kelasID, err := strconv.Atoi(vars["kelas_id"])
+	ctx, ok := loadMasalContextWithDefaultMapel(w, r, "Tahsin")
+	if !ok {
+		return
+	}
+	results := make([]map[string]interface{}, 0, len(ctx.riwayatList))
+	if len(ctx.riwayatList) == 0 {
+		response.JSON(w, http.StatusOK, results)
+		return
+	}
+
+	aux, err := loadTahsinMasalAux(ctx)
 	if err != nil {
-		response.Error(w, http.StatusBadRequest, "ID Kelas tidak valid", err)
+		response.Error(w, http.StatusInternalServerError, "Gagal mengambil data tahsin masal", err)
 		return
 	}
 
-	rombel := r.URL.Query().Get("rombel")
-	taID, _ := strconv.Atoi(r.URL.Query().Get("tahun_ajaran_id"))
-	if taID == 0 {
-		var ta models.TahunAjaran
-		if err := database.DB.Where("status = ?", "Active").First(&ta).Error; err != nil {
-			response.Error(w, http.StatusBadRequest, "tahun ajaran aktif tidak tersedia", err)
-			return
+	var headers []models.NilaiTahsin
+	if err := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
+		return db.Order("jilid ASC, urutan ASC, id ASC")
+	}).Where(
+		"siswa_id IN ? AND sekolah_id IN ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
+		ctx.siswaIDs, ctx.sekolahIDs, ctx.taID, ctx.semID, ctx.jenisPenilaian, ctx.mapel,
+	).Order("id ASC").Find(&headers).Error; err != nil {
+		response.Error(w, http.StatusInternalServerError, "Gagal mengambil nilai tahsin masal", err)
+		return
+	}
+
+	headerByKey := make(map[tahfizMasalKey]models.NilaiTahsin, len(headers))
+	for _, h := range headers {
+		key := tahfizMasalKey{siswaID: h.SiswaID, sekolahID: h.SekolahID}
+		if _, exists := headerByKey[key]; !exists {
+			headerByKey[key] = h
 		}
-		taID = ta.ID
 	}
 
-	semID, _ := strconv.Atoi(r.URL.Query().Get("semester_id"))
-	if semID == 0 {
-		var sem models.Semester
-		if err := database.DB.Where("tahun_ajaran_id = ? AND status_aktif = ?", taID, true).First(&sem).Error; err != nil {
-			response.Error(w, http.StatusBadRequest, "semester aktif tidak tersedia", err)
-			return
-		}
-		semID = sem.ID
-	}
-
-	jenisPenilaian := r.URL.Query().Get("jenis_penilaian")
-	if jenisPenilaian == "" {
-		jenisPenilaian = JenisPenilaianSemester
-	}
-	jenisPenilaian = normalizeJenisPenilaian(jenisPenilaian)
-	if err := validateJenisPenilaian(jenisPenilaian); err != nil {
-		response.Error(w, http.StatusBadRequest, err.Error(), err)
-		return
-	}
-
-	mapel := strings.TrimSpace(r.URL.Query().Get("mata_pelajaran"))
-	if mapel == "" {
-		mapel = "Tahsin"
-	}
-
-	var riwayatList []models.RiwayatKelas
-	query := database.DB.Where("kelas_id = ? AND tahun_ajaran_id = ?", kelasID, taID)
-	if rombel != "" && rombel != "__kosong__" {
-		query = query.Where("rombel = ?", rombel)
-	} else if rombel == "__kosong__" {
-		query = query.Where("(rombel = '' OR rombel IS NULL)")
-	}
-
-	if err := query.Find(&riwayatList).Error; err != nil {
-		response.Error(w, http.StatusInternalServerError, "Gagal mengambil daftar siswa", err)
-		return
-	}
-
-	var results []map[string]interface{}
-
-	for _, riwayat := range riwayatList {
-		var siswa models.Siswa
-		if err := database.DB.First(&siswa, riwayat.SiswaID).Error; err != nil {
+	for _, riwayat := range ctx.riwayatList {
+		siswa, found := ctx.siswaByID[riwayat.SiswaID]
+		if !found {
 			continue
 		}
-
-		var header models.NilaiTahsin
-		err := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
-			return db.Order("jilid ASC, urutan ASC, id ASC")
-		}).Where(
-			"siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
-			siswa.ID, riwayat.SekolahID, taID, semID, jenisPenilaian, mapel,
-		).First(&header).Error
-
-		var sekolah models.Sekolah
-		database.DB.First(&sekolah, riwayat.SekolahID)
-
-		var kelas models.Kelas
-		database.DB.First(&kelas, kelasID)
-
-		var semester models.Semester
-		database.DB.First(&semester, semID)
-		var tahunAjaran models.TahunAjaran
-		database.DB.First(&tahunAjaran, taID)
-
-		var indikators []models.IndikatorTahsin
-		database.DB.Where("sekolah_id = ? AND aktif = ?", riwayat.SekolahID, true).Order("jilid ASC, urutan ASC, id ASC").Find(&indikators)
-
-		var catRapor models.CatatanRapor
-		catatanText := ""
-		if errCat := database.DB.Where("siswa_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_rapor = ?", siswa.ID, taID, semID, "tahsin").First(&catRapor).Error; errCat == nil {
-			catatanText = catRapor.Catatan
-		} else if err == nil && header.Catatan != "" {
-			catatanText = header.Catatan
-		}
-
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				results = append(results, map[string]interface{}{
-					"nilai":           nil,
-					"details":         []models.NilaiTahsinDetail{},
-					"indikator_list":  indikators,
-					"catatan":         catatanText,
-					"siswa":           siswa,
-					"riwayat":         riwayat,
-					"sekolah":         sekolah,
-					"kelas":           kelas,
-					"semester":        semester,
-					"tahun_ajaran":    tahunAjaran,
-					"sekolah_id":      riwayat.SekolahID,
-					"tahun_ajaran_id": taID,
-					"semester_id":     semID,
-					"jenis_penilaian": jenisPenilaian,
-					"mata_pelajaran":  mapel,
-				})
-			}
+		key := tahfizMasalKey{siswaID: siswa.ID, sekolahID: riwayat.SekolahID}
+		header, foundHeader := headerByKey[key]
+		if !foundHeader {
+			results = append(results, buildTahsinMasalEntry(
+				ctx, aux, siswa, riwayat, nil, []models.NilaiTahsinDetail{}, "",
+			))
 			continue
 		}
-
-		results = append(results, map[string]interface{}{
-			"nilai":           header,
-			"details":         header.Details,
-			"indikator_list":  indikators,
-			"catatan":         catatanText,
-			"siswa":           siswa,
-			"riwayat":         riwayat,
-			"sekolah":         sekolah,
-			"kelas":           kelas,
-			"semester":        semester,
-			"tahun_ajaran":    tahunAjaran,
-			"sekolah_id":      riwayat.SekolahID,
-			"tahun_ajaran_id": taID,
-			"semester_id":     semID,
-			"jenis_penilaian": jenisPenilaian,
-			"mata_pelajaran":  mapel,
-		})
+		details := header.Details
+		if details == nil {
+			details = []models.NilaiTahsinDetail{}
+		}
+		results = append(results, buildTahsinMasalEntry(
+			ctx, aux, siswa, riwayat, header, details, header.Catatan,
+		))
 	}
 
 	response.JSON(w, http.StatusOK, results)
 }
 
-// GetNilaiTahsinV2MasalHandler mengambil nilai tahsin V2 masal untuk seluruh siswa di satu rombel kelas
+// GetNilaiTahsinV2MasalHandler mengambil nilai tahsin V2 masal untuk seluruh siswa di satu rombel kelas secara bulk.
 func GetNilaiTahsinV2MasalHandler(w http.ResponseWriter, r *http.Request) {
-	vars := mux.Vars(r)
-	kelasID, err := strconv.Atoi(vars["kelas_id"])
+	ctx, ok := loadMasalContextWithDefaultMapel(w, r, "Tahsin")
+	if !ok {
+		return
+	}
+	results := make([]map[string]interface{}, 0, len(ctx.riwayatList))
+	if len(ctx.riwayatList) == 0 {
+		response.JSON(w, http.StatusOK, results)
+		return
+	}
+
+	aux, err := loadTahsinMasalAux(ctx)
 	if err != nil {
-		response.Error(w, http.StatusBadRequest, "ID Kelas tidak valid", err)
+		response.Error(w, http.StatusInternalServerError, "Gagal mengambil data tahsin v2 masal", err)
 		return
 	}
 
-	rombel := r.URL.Query().Get("rombel")
-	taID, _ := strconv.Atoi(r.URL.Query().Get("tahun_ajaran_id"))
-	if taID == 0 {
-		var ta models.TahunAjaran
-		if err := database.DB.Where("status = ?", "Active").First(&ta).Error; err != nil {
-			response.Error(w, http.StatusBadRequest, "tahun ajaran aktif tidak tersedia", err)
-			return
+	var headers []models.NilaiTahsinV2
+	if err := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
+		return db.Order("jilid ASC, urutan ASC, id ASC")
+	}).Where(
+		"siswa_id IN ? AND sekolah_id IN ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
+		ctx.siswaIDs, ctx.sekolahIDs, ctx.taID, ctx.semID, ctx.jenisPenilaian, ctx.mapel,
+	).Order("id ASC").Find(&headers).Error; err != nil {
+		response.Error(w, http.StatusInternalServerError, "Gagal mengambil nilai tahsin v2 masal", err)
+		return
+	}
+
+	headerByKey := make(map[tahfizMasalKey]models.NilaiTahsinV2, len(headers))
+	for _, h := range headers {
+		key := tahfizMasalKey{siswaID: h.SiswaID, sekolahID: h.SekolahID}
+		if _, exists := headerByKey[key]; !exists {
+			headerByKey[key] = h
 		}
-		taID = ta.ID
 	}
 
-	semID, _ := strconv.Atoi(r.URL.Query().Get("semester_id"))
-	if semID == 0 {
-		var sem models.Semester
-		if err := database.DB.Where("tahun_ajaran_id = ? AND status_aktif = ?", taID, true).First(&sem).Error; err != nil {
-			response.Error(w, http.StatusBadRequest, "semester aktif tidak tersedia", err)
-			return
-		}
-		semID = sem.ID
-	}
-
-	jenisPenilaian := r.URL.Query().Get("jenis_penilaian")
-	if jenisPenilaian == "" {
-		jenisPenilaian = JenisPenilaianSemester
-	}
-	jenisPenilaian = normalizeJenisPenilaian(jenisPenilaian)
-	if err := validateJenisPenilaian(jenisPenilaian); err != nil {
-		response.Error(w, http.StatusBadRequest, err.Error(), err)
-		return
-	}
-
-	mapel := strings.TrimSpace(r.URL.Query().Get("mata_pelajaran"))
-	if mapel == "" {
-		mapel = "Tahsin"
-	}
-
-	var riwayatList []models.RiwayatKelas
-	query := database.DB.Where("kelas_id = ? AND tahun_ajaran_id = ?", kelasID, taID)
-	if rombel != "" && rombel != "__kosong__" {
-		query = query.Where("rombel = ?", rombel)
-	} else if rombel == "__kosong__" {
-		query = query.Where("(rombel = '' OR rombel IS NULL)")
-	}
-
-	if err := query.Find(&riwayatList).Error; err != nil {
-		response.Error(w, http.StatusInternalServerError, "Gagal mengambil daftar siswa", err)
-		return
-	}
-
-	var results []map[string]interface{}
-
-	for _, riwayat := range riwayatList {
-		var siswa models.Siswa
-		if err := database.DB.First(&siswa, riwayat.SiswaID).Error; err != nil {
+	for _, riwayat := range ctx.riwayatList {
+		siswa, found := ctx.siswaByID[riwayat.SiswaID]
+		if !found {
 			continue
 		}
-
-		var header models.NilaiTahsinV2
-		err := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
-			return db.Order("jilid ASC, urutan ASC, id ASC")
-		}).Where(
-			"siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
-			siswa.ID, riwayat.SekolahID, taID, semID, jenisPenilaian, mapel,
-		).First(&header).Error
-
-		var sekolah models.Sekolah
-		database.DB.First(&sekolah, riwayat.SekolahID)
-
-		var kelas models.Kelas
-		database.DB.First(&kelas, kelasID)
-
-		var semester models.Semester
-		database.DB.First(&semester, semID)
-		var tahunAjaran models.TahunAjaran
-		database.DB.First(&tahunAjaran, taID)
-
-		var indikators []models.IndikatorTahsin
-		database.DB.Where("sekolah_id = ? AND aktif = ?", riwayat.SekolahID, true).Order("jilid ASC, urutan ASC, id ASC").Find(&indikators)
-
-		var catRapor models.CatatanRapor
-		catatanText := ""
-		if errCat := database.DB.Where("siswa_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_rapor = ?", siswa.ID, taID, semID, "tahsin").First(&catRapor).Error; errCat == nil {
-			catatanText = catRapor.Catatan
-		} else if err == nil && header.Catatan != "" {
-			catatanText = header.Catatan
-		}
-
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				results = append(results, map[string]interface{}{
-					"nilai":           nil,
-					"details":         []models.NilaiTahsinDetailV2{},
-					"indikator_list":  indikators,
-					"catatan":         catatanText,
-					"siswa":           siswa,
-					"riwayat":         riwayat,
-					"sekolah":         sekolah,
-					"kelas":           kelas,
-					"semester":        semester,
-					"tahun_ajaran":    tahunAjaran,
-					"sekolah_id":      riwayat.SekolahID,
-					"tahun_ajaran_id": taID,
-					"semester_id":     semID,
-					"jenis_penilaian": jenisPenilaian,
-					"mata_pelajaran":  mapel,
-				})
-			}
+		key := tahfizMasalKey{siswaID: siswa.ID, sekolahID: riwayat.SekolahID}
+		header, foundHeader := headerByKey[key]
+		if !foundHeader {
+			results = append(results, buildTahsinMasalEntry(
+				ctx, aux, siswa, riwayat, nil, []models.NilaiTahsinDetailV2{}, "",
+			))
 			continue
 		}
-
-		results = append(results, map[string]interface{}{
-			"nilai":           header,
-			"details":         header.Details,
-			"indikator_list":  indikators,
-			"catatan":         catatanText,
-			"siswa":           siswa,
-			"riwayat":         riwayat,
-			"sekolah":         sekolah,
-			"kelas":           kelas,
-			"semester":        semester,
-			"tahun_ajaran":    tahunAjaran,
-			"sekolah_id":      riwayat.SekolahID,
-			"tahun_ajaran_id": taID,
-			"semester_id":     semID,
-			"jenis_penilaian": jenisPenilaian,
-			"mata_pelajaran":  mapel,
-		})
+		details := header.Details
+		if details == nil {
+			details = []models.NilaiTahsinDetailV2{}
+		}
+		results = append(results, buildTahsinMasalEntry(
+			ctx, aux, siswa, riwayat, header, details, header.Catatan,
+		))
 	}
 
 	response.JSON(w, http.StatusOK, results)

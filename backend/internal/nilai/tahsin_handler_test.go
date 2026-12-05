@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/gorilla/mux"
 	"siakad-nawawi-be/internal/database"
+	"siakad-nawawi-be/internal/konfigurasiTahsin"
 	"siakad-nawawi-be/internal/models"
 )
 
@@ -252,5 +254,145 @@ func TestGetNilaiTahsinMasalHandler(t *testing.T) {
 	}
 	if len(list) != 1 {
 		t.Errorf("Jumlah siswa masal diharapkan 1, didapat %d", len(list))
+	}
+}
+
+func TestAutosaveNilaiTahsinV2ConcurrentNoDuplicateOrDeadlock(t *testing.T) {
+	sekolah, ta, sem, _, siswa := setupTahsinTestDB()
+	_ = konfigurasiTahsin.EnsureDefaultTahsinTemplate(sekolah.ID)
+
+	var indikators []models.IndikatorTahsin
+	database.DB.Where("sekolah_id = ? AND jilid = ? AND aktif = ?", sekolah.ID, 3, true).
+		Order("urutan ASC").
+		Find(&indikators)
+	if len(indikators) == 0 {
+		t.Fatal("Indikator default jilid 3 tidak ditemukan")
+	}
+
+	handler := http.HandlerFunc(AutosaveNilaiTahsinDetailV2Handler)
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	errCh := make(chan string, len(indikators)+2)
+
+	for i, ind := range indikators {
+		wg.Add(1)
+		go func(idx int, item models.IndikatorTahsin) {
+			defer wg.Done()
+			<-start
+			score := 80 + (idx % 20)
+			payload := tahsinDetailPayload{
+				TahunAjaranID:  ta.ID,
+				SemesterID:     sem.ID,
+				JenisPenilaian: "semester",
+				MataPelajaran:  "Tahsin",
+				Jilid:          3,
+				Kode:           item.Kode,
+				Indikator:      item.Indikator,
+				Urutan:         item.Urutan,
+				Nilai:          &score,
+			}
+			body, _ := json.Marshal(payload)
+			req, _ := http.NewRequest("POST", "/api/guru/siswa/"+strconv.Itoa(siswa.ID)+"/nilai-tahsin-v2/detail", bytes.NewBuffer(body))
+			req = mux.SetURLVars(req, map[string]string{"siswa_id": strconv.Itoa(siswa.ID)})
+			req = withAdminContextTahsin(req)
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			if rr.Code != http.StatusOK {
+				errCh <- "status " + strconv.Itoa(rr.Code) + ": " + rr.Body.String()
+			}
+		}(i, ind)
+	}
+
+	// Tambahkan tulis ganda konkuren pada indikator pertama untuk menguji atomic detail upsert
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		score := 95
+		payload := tahsinDetailPayload{
+			TahunAjaranID:  ta.ID,
+			SemesterID:     sem.ID,
+			JenisPenilaian: "semester",
+			MataPelajaran:  "Tahsin",
+			Jilid:          3,
+			Kode:           indikators[0].Kode,
+			Indikator:      indikators[0].Indikator,
+			Urutan:         indikators[0].Urutan,
+			Nilai:          &score,
+		}
+		body, _ := json.Marshal(payload)
+		req, _ := http.NewRequest("POST", "/api/guru/siswa/"+strconv.Itoa(siswa.ID)+"/nilai-tahsin-v2/detail", bytes.NewBuffer(body))
+		req = mux.SetURLVars(req, map[string]string{"siswa_id": strconv.Itoa(siswa.ID)})
+		req = withAdminContextTahsin(req)
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			errCh <- "duplicate status " + strconv.Itoa(rr.Code) + ": " + rr.Body.String()
+		}
+	}()
+
+	close(start)
+	wg.Wait()
+	close(errCh)
+
+	for errMsg := range errCh {
+		t.Errorf("request konkuren gagal: %s", errMsg)
+	}
+
+	var headers []models.NilaiTahsinV2
+	database.DB.Where("siswa_id = ?", siswa.ID).Find(&headers)
+	if len(headers) != 1 {
+		t.Fatalf("diharapkan tepat 1 header nilai_tahsin_v2, didapat %d", len(headers))
+	}
+	if headers[0].JumlahIndikator != len(indikators) {
+		t.Errorf("diharapkan jumlah_indikator = %d, didapat %d", len(indikators), headers[0].JumlahIndikator)
+	}
+	if headers[0].Jilid != 3 {
+		t.Errorf("diharapkan jilid = 3, didapat %d", headers[0].Jilid)
+	}
+}
+
+func TestResetAndMasalTahsinV2Consistency(t *testing.T) {
+	sekolah, ta, sem, kelas, siswa := setupTahsinTestDB()
+	_ = konfigurasiTahsin.EnsureDefaultTahsinTemplate(sekolah.ID)
+
+	// Reset saat siswa belum punya header harus tetap 200 OK tanpa error
+	resetBody, _ := json.Marshal(map[string]interface{}{
+		"tahun_ajaran_id": ta.ID,
+		"semester_id":     sem.ID,
+		"jenis_penilaian": "semester",
+		"mata_pelajaran":  "Tahsin",
+	})
+	reqReset, _ := http.NewRequest("POST", "/api/guru/siswa/"+strconv.Itoa(siswa.ID)+"/nilai-tahsin-v2/reset", bytes.NewBuffer(resetBody))
+	reqReset = mux.SetURLVars(reqReset, map[string]string{"siswa_id": strconv.Itoa(siswa.ID)})
+	reqReset = withAdminContextTahsin(reqReset)
+	rrReset := httptest.NewRecorder()
+	http.HandlerFunc(ResetNilaiTahsinV2Handler).ServeHTTP(rrReset, reqReset)
+	if rrReset.Code != http.StatusOK {
+		t.Fatalf("Reset kosong diharapkan 200, didapat %d: %s", rrReset.Code, rrReset.Body.String())
+	}
+
+	// Masal V2 endpoint
+	url := "/api/guru/kelas/" + strconv.Itoa(kelas.ID) + "/tahsin-v2-masal?tahun_ajaran_id=" + strconv.Itoa(ta.ID) + "&semester_id=" + strconv.Itoa(sem.ID) + "&rombel=A"
+	reqMasal, _ := http.NewRequest("GET", url, nil)
+	reqMasal = mux.SetURLVars(reqMasal, map[string]string{"kelas_id": strconv.Itoa(kelas.ID)})
+	reqMasal = withAdminContextTahsin(reqMasal)
+	rrMasal := httptest.NewRecorder()
+	http.HandlerFunc(GetNilaiTahsinV2MasalHandler).ServeHTTP(rrMasal, reqMasal)
+	if rrMasal.Code != http.StatusOK {
+		t.Fatalf("Masal V2 status code diharapkan 200, didapat %d: %s", rrMasal.Code, rrMasal.Body.String())
+	}
+
+	var list []map[string]interface{}
+	if err := json.Unmarshal(rrMasal.Body.Bytes(), &list); err != nil {
+		t.Fatalf("Gagal unmarshal response masal V2: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("Jumlah siswa masal V2 diharapkan 1, didapat %d", len(list))
+	}
+	inds, ok := list[0]["indikator_list"].([]interface{})
+	if !ok || len(inds) == 0 {
+		t.Errorf("indikator_list pada masal V2 seharusnya terisi")
 	}
 }

@@ -199,3 +199,138 @@ export function isRowBusyStatus(saveStatus) {
     saveStatus === 'Mengirim draft...'
   );
 }
+
+export function getTahsinStudentStatus(details, indikatorList, nilaiHeader = null) {
+  const detailRows = Array.isArray(details) ? details : [];
+  const scoredRows = detailRows.filter((d) => d && isScoreFilled(d.nilai));
+
+  const activeJilid = Number(
+    nilaiHeader?.jilid || scoredRows[0]?.jilid || detailRows[0]?.jilid || 1
+  );
+  const jilidIndikators = Array.isArray(indikatorList)
+    ? indikatorList.filter((ind) => Number(ind.jilid) === activeJilid)
+    : [];
+  const activeKodes = new Set(jilidIndikators.map((ind) => ind.kode).filter(Boolean));
+  const totalCount = jilidIndikators.length;
+
+  if (scoredRows.length === 0) {
+    return { status: 'ungraded', filledCount: 0, totalCount };
+  }
+
+  let filledCount;
+  if (activeKodes.size > 0) {
+    const matchedKodes = new Set();
+    for (const row of scoredRows) {
+      if (activeKodes.has(row.kode)) {
+        matchedKodes.add(row.kode);
+      }
+    }
+    filledCount = matchedKodes.size;
+    if (filledCount === 0) {
+      const legacyKodes = new Set(
+        scoredRows
+          .filter((row) => Number(row.jilid) === activeJilid)
+          .map((row) => row.kode || row.id)
+      );
+      filledCount = legacyKodes.size;
+    }
+  } else {
+    filledCount = new Set(scoredRows.map((row) => row.kode || row.id)).size;
+  }
+
+  if (filledCount === 0) {
+    return { status: 'ungraded', filledCount: 0, totalCount };
+  }
+  if (totalCount > 0 && filledCount < totalCount) {
+    return { status: 'draft', filledCount, totalCount };
+  }
+  return { status: 'graded', filledCount, totalCount: totalCount || filledCount };
+}
+
+export function getPendingTahsinDetailMap(queue, endpointSegment, siswaId, jenisPenilaian) {
+  const map = new Map();
+  if (!Array.isArray(queue) || queue.length === 0) return map;
+  for (const item of queue) {
+    if (
+      typeof item?.url === 'string' &&
+      item.url.includes(endpointSegment) &&
+      Number(item.payload?.siswa_id) === Number(siswaId) &&
+      (!jenisPenilaian || item.payload?.jenis_penilaian === jenisPenilaian) &&
+      item.payload?.kode
+    ) {
+      map.set(item.payload.kode, item.payload);
+    }
+  }
+  return map;
+}
+
+export function getPendingTahsinJilid(queue, endpointSegment, siswaId, jenisPenilaian) {
+  if (!Array.isArray(queue) || queue.length === 0) return null;
+  let pendingJilid = null;
+  for (const item of queue) {
+    if (
+      typeof item?.url === 'string' &&
+      item.url.includes(endpointSegment) &&
+      Number(item.payload?.siswa_id) === Number(siswaId) &&
+      (!jenisPenilaian || item.payload?.jenis_penilaian === jenisPenilaian) &&
+      item.payload?.jilid != null
+    ) {
+      pendingJilid = Number(item.payload.jilid);
+    }
+  }
+  return pendingJilid;
+}
+
+export function mapTahsinMasalStudentEntry(item, { detailSegment, jilidSegment, queue = [] } = {}) {
+  const s = item?.siswa || {};
+  const siswaId = s.id || s.siswa_id;
+  const jenisPenilaian = item?.jenis_penilaian || '';
+  const serverDetails = Array.isArray(item?.details) ? item.details : [];
+  const serverHeader = item?.nilai || null;
+
+  const pendingDetails = detailSegment
+    ? getPendingTahsinDetailMap(queue, detailSegment, siswaId, jenisPenilaian)
+    : new Map();
+  const pendingJilid = jilidSegment
+    ? getPendingTahsinJilid(queue, jilidSegment, siswaId, jenisPenilaian)
+    : null;
+
+  let mergedHeader = serverHeader;
+  if (pendingJilid != null) {
+    mergedHeader = { ...(serverHeader || {}), jilid: pendingJilid };
+  }
+
+  let mergedDetails = serverDetails;
+  if (pendingDetails.size > 0) {
+    const byKode = new Map();
+    for (const d of serverDetails) {
+      if (d?.kode) byKode.set(d.kode, d);
+    }
+    for (const [kode, payload] of pendingDetails.entries()) {
+      if (!isScoreFilled(payload.nilai)) {
+        byKode.delete(kode);
+      } else {
+        byKode.set(kode, {
+          ...(byKode.get(kode) || {}),
+          kode,
+          jilid: payload.jilid,
+          nilai: payload.nilai
+        });
+      }
+    }
+    mergedDetails = Array.from(byKode.values());
+  }
+
+  const result = getTahsinStudentStatus(mergedDetails, item?.indikator_list, mergedHeader);
+  return {
+    id: siswaId,
+    nama: s.nama_lengkap || s.nama || '-',
+    nisn: s.nisn || '-',
+    jilid: mergedHeader?.jilid || 1,
+    statusNilai: result.status,
+    sudahDinilai: result.status === 'graded',
+    filledCount: result.filledCount,
+    totalCount: result.totalCount,
+    nilai: mergedHeader
+  };
+}

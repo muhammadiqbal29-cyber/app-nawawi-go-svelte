@@ -155,6 +155,20 @@ class SyncManager {
     return false;
   }
 
+  removeMatching(predicate) {
+    if (typeof predicate !== 'function') return 0;
+    const prevLen = this.queue.length;
+    this.queue = this.queue.filter((item) => !predicate(item));
+    const removed = prevLen - this.queue.length;
+    if (removed > 0) {
+      this.saveQueue();
+      if (this.queue.length === 0) {
+        this.resolveDrainWaiters();
+      }
+    }
+    return removed;
+  }
+
   retrySync() {
     this.isUnauthorized = false;
     this.lastError = null;
