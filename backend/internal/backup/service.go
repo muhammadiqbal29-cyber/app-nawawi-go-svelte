@@ -474,3 +474,20 @@ func decryptFile(src, dst string) error {
 	/* #nosec G703 */
 	return os.WriteFile(dst, plaintext, 0600)
 }
+
+// DecryptToGzip mendekripsi file backup (.enc) menjadi file .sql.gz tanpa menghapus file sumber.
+func DecryptToGzip(encFile, outGzFile string) error {
+	if !strings.HasSuffix(encFile, ".enc") {
+		return errors.New("file bukan berformat .enc")
+	}
+	tmpOut := outGzFile + ".tmp"
+	if err := decryptFile(encFile, tmpOut); err != nil {
+		_ = os.Remove(tmpOut)
+		return err
+	}
+	if err := os.Rename(tmpOut, outGzFile); err != nil {
+		_ = os.Remove(tmpOut)
+		return err
+	}
+	return nil
+}

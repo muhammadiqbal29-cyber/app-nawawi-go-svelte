@@ -145,6 +145,52 @@ class SyncManager {
     return item.id;
   }
 
+  enqueueBatch(items) {
+    if (!Array.isArray(items) || items.length === 0) return 0;
+    let added = 0;
+    for (const entry of items) {
+      if (!entry || typeof entry.url !== 'string' || !entry.payload) continue;
+      const item = {
+        id: `${Date.now()}_${added}_${Math.random().toString(36).slice(2, 8)}`,
+        url: entry.url,
+        payload: entry.payload,
+        options: entry.options || { method: 'POST' },
+        timestamp: Date.now()
+      };
+      this.queue = upsertQueueItem(this.queue, item, this.activeItemId);
+      added += 1;
+    }
+    if (added > 0) {
+      this.saveQueue();
+      this.isUnauthorized = false;
+      this.nextRetryAt = 0;
+      this.consecutiveErrors = 0;
+      this.processQueue();
+    }
+    return added;
+  }
+
+  reloadFromStorage() {
+    if (typeof window === 'undefined') return;
+    const stored = localStorage.getItem('siakad_sync_queue');
+    if (stored) {
+      try {
+        const parsed = JSON.parse(stored);
+        this.queue = Array.isArray(parsed) ? parsed : [];
+      } catch {
+        this.queue = [];
+      }
+    } else {
+      this.queue = [];
+    }
+    this.isUnauthorized = false;
+    this.nextRetryAt = 0;
+    this.consecutiveErrors = 0;
+    if (this.queue.length > 0 && !this.isOffline) {
+      this.processQueue();
+    }
+  }
+
   removeById(id) {
     const prevLen = this.queue.length;
     this.queue = this.queue.filter((item) => item.id !== id);

@@ -1,8 +1,28 @@
 <script>
   import { syncManager } from '$lib/syncManager.svelte.js';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import { toastStore } from '$lib/toast.svelte.js';
+  import { buildLocalBackupSnapshot, triggerJsonDownload } from '$lib/localBackupRecovery.js';
 
   let showHelpPopover = $state(false);
+  const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
+
+  function quickDownloadBackup() {
+    if (typeof window === 'undefined') return;
+    try {
+      const snap = buildLocalBackupSnapshot(window.localStorage, {
+        apiUrl,
+        origin: window.location.origin
+      });
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+      triggerJsonDownload(`siakad-cadangan-hp-${stamp}.json`, snap);
+      toastStore.show('Cadangan data HP berhasil diunduh', 'success');
+    } catch {
+      toastStore.show('Gagal mengunduh cadangan lokal', 'error');
+    }
+  }
 </script>
 
 {#if syncManager.queue.length > 0 || syncManager.isOffline || syncManager.isUnauthorized || syncManager.consecutiveErrors > 0}
@@ -44,6 +64,14 @@
               Coba Sinkronkan
             </button>
           </div>
+          <button
+            type="button"
+            class="btn-popover backup-link"
+            onclick={quickDownloadBackup}
+          >
+            <Icon name="download" size={13} />
+            <span>Unduh Cadangan Nilai HP (.json)</span>
+          </button>
         </div>
       {/if}
     {:else if syncManager.isOffline}
@@ -77,6 +105,18 @@
         <span>{syncManager.queue.length} antrean</span>
       </button>
     {/if}
+
+    {#if syncManager.queue.length > 0 || syncManager.isOffline || syncManager.consecutiveErrors > 0}
+      <button
+        type="button"
+        class="sync-rescue-btn"
+        onclick={quickDownloadBackup}
+        title="Unduh cadangan lokal (.json) dari HP ini sebagai pengaman darurat"
+        aria-label="Unduh cadangan lokal (.json)"
+      >
+        <Icon name="download" size={13} />
+      </button>
+    {/if}
   </div>
 {/if}
 
@@ -85,6 +125,34 @@
     position: relative;
     display: inline-flex;
     align-items: center;
+    gap: 0.35rem;
+  }
+
+  .sync-rescue-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 26px;
+    height: 26px;
+    border-radius: 9999px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155;
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  }
+  .sync-rescue-btn:hover {
+    background: #f1f5f9;
+  }
+
+  .btn-popover.backup-link {
+    width: 100%;
+    margin-top: 8px;
+    gap: 6px;
+    background: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
   }
 
   .sync-indicator {

@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import LocalBackupCard from '$lib/components/guru/LocalBackupCard.svelte';
   import { toastStore } from '$lib/toast.svelte.js';
   import '$lib/components/guru/AlquranMobileUI.css';
 
@@ -21,15 +22,36 @@
   let showPassKonf = $state(false);
 
   onMount(async () => {
+    if (typeof window !== 'undefined') {
+      const cached = localStorage.getItem('siakad_offline_guru_profil');
+      if (cached) {
+        try {
+          profilData = JSON.parse(cached);
+          loading = false;
+        } catch {
+          // ignore corrupted cached profile
+        }
+      }
+    }
     try {
       const res = await fetch(`${apiUrl}/api/guru/me/profil`, { credentials: 'include' });
       if (res.ok) {
         profilData = await res.json();
-      } else {
+        error = '';
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem('siakad_offline_guru_profil', JSON.stringify(profilData));
+          } catch {
+            // ignore storage quota limit
+          }
+        }
+      } else if (!profilData) {
         error = 'Gagal memuat profil.';
       }
     } catch {
-      error = 'Terjadi kesalahan jaringan.';
+      if (!profilData) {
+        error = 'Terjadi kesalahan jaringan.';
+      }
     } finally {
       loading = false;
     }
@@ -250,7 +272,7 @@
 </div>
 
 <!-- TAMPILAN MOBILE: PROFIL -->
-<div class="mobile-app-ui sheet-page mobile-only" style="padding-top: 0 !important; margin-bottom: 80px;">
+<div class="mobile-app-ui sheet-page mobile-only" style="padding-top: 0 !important; margin-bottom: 12px;">
   <div class="mobile-app-header">
     <h1 class="page-title">Profil Saya</h1>
   </div>
@@ -314,7 +336,7 @@
           <div class="surah-name">Hak Akses Anda</div>
         </div>
         <div style="padding: 12px 14px;">
-          {#each getFiturNames(profilData.akses_fitur) as fitur}
+          {#each getFiturNames(profilData.akses_fitur) as fitur (fitur)}
             <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
               <Icon name="check" size={14} color="#16a34a" />
               <span style="font-size: 13px; font-weight: 600; color: var(--text);">{fiturLabels[fitur] || fitur}</span>
@@ -372,13 +394,29 @@
   {/if}
 </div>
 
+<div class="profil-backup-section">
+  <LocalBackupCard
+    email={profilData?.user?.email || ''}
+    nama={profilData?.nama_lengkap || ''}
+  />
+</div>
+
 <style>
 
   .desktop-only { display: block; }
   .mobile-only { display: none !important; }
+  .profil-backup-section {
+    padding: 0 1.5rem 2rem;
+    max-width: 1000px;
+    margin: 0 auto;
+    box-sizing: border-box;
+  }
   @media (max-width: 768px) {
     .desktop-only { display: none !important; }
     .mobile-only { display: block !important; }
+    .profil-backup-section {
+      padding: 0 14px 96px;
+    }
   }
 
   .page-container {
