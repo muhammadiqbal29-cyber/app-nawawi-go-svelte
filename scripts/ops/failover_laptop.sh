@@ -241,6 +241,60 @@ dump_darurat() {
   echo "OK: Data darurat tersimpan di $out_file ($(wc -c < "$out_file") bytes)"
 }
 
+push_db_to_vps() {
+  if ! ssh -o BatchMode=yes -o ConnectTimeout=6 "$VPS_SSH_TARGET" "test -r '$VPS_ENV_PATH'" 2>/dev/null; then
+    echo "ERROR: VPS ($VPS_SSH_TARGET) belum bisa diakses via SSH. Pastikan VPS sudah di-Start dan berstatus RUNNING." >&2
+    return 1
+  fi
+
+  mkdir -p "$BACKUP_ROOT/archive"
+  local ts vps_bak laptop_dump
+  ts="$(date '+%Y%m%d_%H%M%S')"
+  vps_bak="$BACKUP_ROOT/archive/vps_sebelum_sync_${ts}.sql.gz"
+  laptop_dump="$BACKUP_ROOT/archive/laptop_ke_vps_${ts}.sql.gz"
+
+  echo "[1/4] Mengamankan snapshot DB VPS saat ini ke $vps_bak..."
+  ssh -o BatchMode=yes -o ConnectTimeout=10 -T "$VPS_SSH_TARGET" "bash -s" <<EOF > "${vps_bak}.tmp"
+set -euo pipefail
+set -a
+source "$VPS_ENV_PATH"
+set +a
+MYSQL_PWD="\$DB_PASS" mysqldump -h "\$DB_HOST" -P "\${DB_PORT:-3306}" -u "\$DB_USER" \
+  --single-transaction --quick --no-tablespaces --set-gtid-purged=OFF "\$DB_NAME" | gzip -9
+EOF
+  gzip -t "${vps_bak}.tmp"
+  mv "${vps_bak}.tmp" "$vps_bak"
+
+  echo "[2/4] Membuat dump final dari database laptop (siakad)..."
+  {
+    printf "SET FOREIGN_KEY_CHECKS=0;\n"
+    docker exec siakad_mysql mariadb-dump -uroot -ppassword --single-transaction --quick siakad \
+      | sed -E '/^\/\*M!/d; s/utf8mb4_uca1400_ai_ci/utf8mb4_unicode_ci/g'
+    printf "\nSET FOREIGN_KEY_CHECKS=1;\n"
+  } | gzip -9 > "${laptop_dump}.tmp"
+  gzip -t "${laptop_dump}.tmp"
+  mv "${laptop_dump}.tmp" "$laptop_dump"
+
+  echo "[3/4] Mengunggah & memulihkan database laptop ke VPS db_siakad..."
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$VPS_SSH_TARGET" "pm2 stop siakad-backend >/dev/null 2>&1 || true"
+  if ! gzip -dc "$laptop_dump" | ssh -o BatchMode=yes -o ConnectTimeout=15 -T "$VPS_SSH_TARGET" "bash -s" <<EOF
+set -euo pipefail
+set -a
+source "$VPS_ENV_PATH"
+set +a
+MYSQL_PWD="\$DB_PASS" mysql --default-character-set=utf8mb4 -h "\$DB_HOST" -P "\${DB_PORT:-3306}" -u "\$DB_USER" "\$DB_NAME"
+EOF
+  then
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "$VPS_SSH_TARGET" "pm2 start siakad-backend >/dev/null 2>&1 || true"
+    echo "ERROR: Gagal memulihkan data ke VPS. Cadangan aman ada di $vps_bak dan $laptop_dump" >&2
+    return 1
+  fi
+
+  echo "[4/4] Menyalakan kembali siakad-backend & siakad-frontend di VPS..."
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$VPS_SSH_TARGET" "pm2 restart ecosystem.config.cjs >/dev/null 2>&1 || pm2 start ecosystem.config.cjs"
+  echo "OK: Database laptop berhasil disinkronkan ke VPS db_siakad!"
+}
+
 case "${1:-status}" in
   prepare)
     prepare_env
@@ -265,6 +319,24 @@ case "${1:-status}" in
   dump-darurat)
     dump_darurat
     ;;
+  push-vps)
+    push_db_to_vps
+    ;;
+  kembali-ke-vps)
+    if ! ssh -o BatchMode=yes -o ConnectTimeout=6 "$VPS_SSH_TARGET" "test -r '$VPS_ENV_PATH'" 2>/dev/null; then
+      echo "ERROR: VPS belum menyala. Klik Start di IDCloudHost dulu dan tunggu sampai RUNNING, lalu jalankan lagi perintah ini." >&2
+      exit 1
+    fi
+    stop_proc "backend"
+    push_db_to_vps
+    stop_proc "frontend"
+    stop_proc "cloudflared"
+    local_tid="$(get_standby_tunnel_uuid)"
+    if [[ -n "$local_tid" && -f "$CF_DIR/cert.pem" ]]; then
+      restore_dns "$local_tid" || echo "WARN: Gagal memulihkan DNS otomatis; jalankan 'bash failover_laptop.sh restore-dns'."
+    fi
+    echo "OK: Data laptop sudah dikirim ke VPS, server laptop dimatikan, dan DNS dikembalikan ke VPS."
+    ;;
   start)
     start_failover "${2:-}"
     ;;
@@ -279,7 +351,7 @@ case "${1:-status}" in
     echo "OK: Proses failover laptop dihentikan."
     ;;
   *)
-    echo "Usage: $0 {prepare|status|dns-status|restore-dns|logs|dump-darurat|start [--switch-dns]|stop}" >&2
+    echo "Usage: $0 {prepare|status|dns-status|restore-dns|logs|dump-darurat|push-vps|kembali-ke-vps|start [--switch-dns]|stop}" >&2
     exit 2
     ;;
 esac
