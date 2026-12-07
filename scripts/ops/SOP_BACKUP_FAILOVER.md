@@ -1,116 +1,106 @@
-# SOP Backup Otomatis Laptop, Google Drive & Failover SIAKAD
+# Panduan Praktis Backup & Server Darurat (Dari Buka Sampai Tutup Laptop)
 
-Panduan ini merangkum cara kerja backup otomatis ke laptop, tarik backup manual dari VPS atau Google Drive, hingga langkah darurat menyalakan SIAKAD langsung dari laptop saat VPS (`210.79.190.11`) bermasalah.
-
----
-
-## 1. Ringkasan Sistem yang Berjalan Otomatis
-
-| Komponen | Lokasi / Nama | Fungsi |
-| :--- | :--- | :--- |
-| Timer Laptop | `~/.config/systemd/user/siakad-pull-backup.timer` | Jalan otomatis ~45 detik setelah laptop menyala, lalu tiap **5 menit**. |
-| Script Pull Pintar | `scripts/ops/pull_backup_if_quran_active.sh` | Mengecek perubahan nilai pada 14 tabel Tahfiz, Tasmi, Tahsin (V1 & V2), serta setoran harian. Jika ada perubahan, menarik `mysqldump` terkompresi (`--single-transaction --quick --no-tablespaces`), menyimpan maksimal **20 file terbaru**, dan me-restore DB lokal. Jika tidak ada perubahan, di-skip (**0 dump**). |
-| Restore DB Lokal | `scripts/ops/restore_local_mariadb.sh` | Menormalkan collation MySQL 8 -> MariaDB 11.4 lalu me-restore snapshot ke container Docker `siakad_mysql` (database `siakad`, port `3307`). |
-| Rotasi File | `scripts/ops/backup_common.sh` | Menyimpan maksimal **20 file terbaru** pada folder snapshot laptop & unduhan GDrive (`KEEP_SNAPSHOTS=20`, `KEEP_GDRIVE_FILES=20`). |
-| Penarik Google Drive | `scripts/ops/pull_gdrive_backup.sh` | Mengunduh & mendekripsi file `.sql.gz.enc` dari Google Drive (backup otomatis VPS tiap 3 jam, maksimal 10 file di Google Drive). |
-| Failover Laptop | `scripts/ops/failover_laptop.sh` | Menyalakan backend (`:8080`), frontend (`:3000`), dan Cloudflare Tunnel (`siakad-laptop-standby`) memakai domain produksi (`web.islamimamnawawi.sch.id` & `api.islamimamnawawi.sch.id`). |
-| Folder Penyimpanan | `~/siakad-backups/` | `snapshots/` (20 snapshot `.sql.gz` terbaru), `gdrive/` (unduhan GDrive), `logs/pull-backup.log`, `state/`, `archive/`, `failover.env`. |
+Pilih bagian sesuai kondisi Anda:
+* **Kondisi A:** Hari-hari biasa saat website sekolah normal -> **ikuti Bagian 1 saja**.
+* **Kondisi B:** Keadaan darurat saat VPS mati / website tidak bisa diakses guru -> **ikuti Bagian 2, lalu Bagian 3 saat sudah selesai**.
 
 ---
 
-## 2. SOP Harian: Cek Kondisi Backup di Laptop
+## Bagian 1: Hari-Hari Biasa (Website Sekolah Normal)
 
-```bash
-# 1. Cek jadwal timer 5 menit
-systemctl --user list-timers siakad-pull-backup.timer
+### 1. Saat menyalakan laptop
+1. Nyalakan laptop seperti biasa dan sambungkan ke WiFi / hotspot.
+2. **Tidak perlu membuka aplikasi apa pun.** Backup berjalan otomatis diam-diam tiap **5 menit** hanya ketika ada guru yang menginput/mengubah nilai Tahfiz, Tasmi, atau Tahsin.
 
-# 2. Lihat log proses tarik / skip terakhir
-tail -n 20 ~/siakad-backups/logs/pull-backup.log
-
-# 3. Cek snapshot terbaru, isi database MariaDB lokal, & status service failover
-~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/failover_laptop.sh status
-```
-
-**Arti status di `pull-backup.log`:**
-* `[SKIP]`: tidak ada input nilai baru pada Tahfiz / Tasmi / Tahsin — aman, hemat kuota.
-* `[PULL]` -> `[OK]` -> `[RESTORE] OK`: ada nilai baru masuk di VPS, snapshot berhasil ditarik dan langsung dimasukkan ke database `siakad` di Docker laptop.
-* `[OFFLINE]`: laptop tidak terkoneksi internet atau VPS sedang tidak bisa dijangkau.
-
----
-
-## 3. SOP Tarik Backup Manual dari VPS
-
-```bash
-# Tarik hanya jika ada perubahan nilai Tahfiz/Tasmi/Tahsin sejak sync terakhir
-~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/pull_backup_if_quran_active.sh
-
-# Tarik PAKSA sekarang (berguna sehabis input Diniyah/Presensi/Konfigurasi) & langsung restore ke MariaDB laptop
-~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/pull_backup_if_quran_active.sh --force
-```
-
----
-
-## 4. SOP Tarik Backup dari Google Drive (Jika VPS Mati Total)
-
-```bash
-# 1. Lihat daftar backup terenkripsi yang tersimpan di Google Drive
-~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/pull_gdrive_backup.sh list
-
-# 2a. Unduh & dekripsi saja menjadi ~/siakad-backups/gdrive/gdrive_latest.sql.gz
-~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/pull_gdrive_backup.sh pull
-
-# 2b. Unduh, dekripsi, dan LANGSUNG restore ke database lokal laptop (siakad)
-~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/pull_gdrive_backup.sh restore
-```
-
-> **Tips:** Bandingkan jam file terbaru di Google Drive (`pull_gdrive_backup.sh list`) dengan jam `Last restored` di laptop (`failover_laptop.sh status`). Gunakan yang paling baru sebelum menyalakan failover.
-
----
-
-## 5. SOP Darurat Saat VPS Mati: Menyalakan SIAKAD dari Laptop (`Failover`)
-
-### A. Mengaktifkan Server Cadangan di Laptop
-1. Pastikan data di MariaDB laptop sudah paling mutakhir (`failover_laptop.sh status`, atau jalankan `pull_gdrive_backup.sh restore` bila Google Drive lebih baru).
-2. Jika baru saja menarik pembaruan kode aplikasi (`git pull`), perbarui build lokal dulu:
+### 2. Jika ingin mengecek apakah backup berjalan
+1. Buka **Terminal** (tekan `Ctrl + Alt + T`).
+2. Copy-paste perintah ini lalu tekan `Enter`:
    ```bash
-   ~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/failover_laptop.sh prepare
+   ~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/failover_laptop.sh status
    ```
-3. Nyalakan SIAKAD lokal dan arahkan DNS domain utama (`web.islamimamnawawi.sch.id` & `api.islamimamnawawi.sch.id`) ke Cloudflare Tunnel laptop (`siakad-laptop-standby`):
+3. Pastikan tertulis:
+   * `Latest snapshot`: ada file tanggal hari ini.
+   * `siakad_mysql    : running` dan `tables=56`.
+4. Jika ingin lihat riwayat kapan saja laptop menarik atau melewati backup, ketik:
    ```bash
-   ~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/failover_laptop.sh start --switch-dns
+   tail -n 10 ~/siakad-backups/logs/pull-backup.log
    ```
-   > Karena domain di browser guru tetap sama (`web.islamimamnawawi.sch.id`), data `localStorage` dan antrean kirim ulang di HP guru **tidak hilang**.
+   *(Tulisan `[SKIP]` artinya tidak ada input baru Tahfiz/Tahsin -> kuota aman. Tulisan `[PULL]` dan `[RESTORE] OK` artinya data baru berhasil ditarik.)*
 
-### B. Mengembalikan ke VPS Setelah VPS Pulih
-1. **PENTING:** Jika selama mode darurat ada guru yang sempat menginput nilai masuk ke server laptop, **export/dump database `siakad` dari laptop ke VPS dulu** sebelum memindahkan trafik balik ke VPS:
+### 3. Sebelum menutup / mematikan laptop
+1. **Jika hari itu hanya ada input Tahfiz / Tasmi / Tahsin:** langsung tutup semua jendela seperti biasa lalu matikan laptop (**Shut Down**). Tidak ada yang perlu dimatikan manual.
+2. **Jika baru saja ada input Diniyah, Keseharian, atau ubah konfigurasi** dan Anda ingin datanya langsung ikut tersimpan ke laptop sebelum laptop dimatikan, buka Terminal (`Ctrl + Alt + T`) lalu jalankan:
    ```bash
-   # Contoh membuat dump dari database laptop sebelum balik ke VPS:
-   docker exec siakad_mysql mariadb-dump -uroot -ppassword --single-transaction --quick siakad | gzip -9 > ~/siakad-backups/archive/failover_return_$(date +%Y%m%d_%H%M%S).sql.gz
+   ~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/pull_backup_if_quran_active.sh --force
    ```
-2. Hentikan proses backend, frontend, dan tunnel failover di laptop:
-   ```bash
-   ~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/failover_laptop.sh stop
-   ```
-3. Buka dashboard DNS Cloudflare, lalu kembalikan record `web.islamimamnawawi.sch.id` dan `api.islamimamnawawi.sch.id` ke record `A` -> IP VPS **`210.79.190.11`**.
+   Tunggu sampai muncul tulisan `[RESTORE] OK: Restore selesai ke siakad_mysql:siakad`, lalu baru tutup Terminal dan matikan laptop.
 
 ---
 
-## 6. SOP Jeda / Aktifkan Ulang Timer Otomatis
+## Bagian 2: Keadaan Darurat (Saat VPS Mati Total & Web Error)
 
+Ikuti langkah ini berurutan dari atas ke bawah:
+
+### Langkah 1 — Buka Terminal
+Tekan `Ctrl + Alt + T` di keyboard.
+
+### Langkah 2 — Cek data terbaru ada di Laptop atau di Google Drive
+1. Cek tanggal/jam backup terakhir di laptop:
+   ```bash
+   ~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/failover_laptop.sh status
+   ```
+   *(Lihat angka jam di nama file `Latest snapshot`, formatnya `siakad_TANGGAL_JAM.sql.gz`.)*
+2. Cek tanggal/jam backup terakhir di Google Drive:
+   ```bash
+   ~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/pull_gdrive_backup.sh list
+   ```
+3. **Jika jam di Google Drive lebih baru** daripada di laptop, tarik dan masukkan data Google Drive ke laptop dengan perintah ini:
+   ```bash
+   ~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/pull_gdrive_backup.sh restore
+   ```
+   *(Jika laptop lebih baru, lewati langkah 3 ini.)*
+
+### Langkah 3 — Nyalakan aplikasi SIAKAD dari laptop
+Jalankan perintah ini di Terminal:
 ```bash
-# Hentikan sementara (misal saat kuota internet sangat terbatas)
-systemctl --user stop siakad-pull-backup.timer
-
-# Aktifkan kembali
-systemctl --user start siakad-pull-backup.timer
+~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/failover_laptop.sh start --switch-dns
 ```
+Tunggu beberapa detik sampai muncul tulisan **`OK: Mode failover laptop AKTIF!`**.
+
+* Sekarang guru dan admin bisa membuka `https://web.islamimamnawawi.sch.id` seperti biasa (termasuk data `localStorage` di HP guru tetap utuh).
+* **PENTING:** Selama mode darurat dipakai guru, **jangan matikan laptop dan jangan putuskan internet** (jendela Terminal boleh di-minimize, jangan dicabut WiFi/hotspot).
 
 ---
 
-## 7. SOP Penyelamatan Data `localStorage` di HP Guru
+## Bagian 3: Menutup Mode Darurat & Mematikan Laptop Setelah Selesai
 
-1. Pesankan ke guru saat server error/mati: **JANGAN klik Logout** dan **JANGAN Clear Data/Cache browser**.
-2. Guru dapat langsung mengunduh arsip lokal perangkat melalui:
-   * Tombol **ikon Unduh** di samping badge sinkronisasi pada halaman input, atau
-   * Menu **Profil Saya -> Brankas Data HP (Darurat) -> Unduh Cadangan Nilai HP (`.json`)**.
-3. Jika server cadangan baru menyala dari backup yang tertinggal beberapa menit dari input terakhir guru, guru bisa memulihkan atau mendorong ulang nilai yang tersimpan di cache HP lewat **Profil Saya -> Brankas Data HP (Darurat) -> Dorong Ulang Cache HP ke Server**.
+Jika VPS utama (`210.79.190.11`) sudah hidup normal kembali, atau Anda sudah selesai memakai mode darurat:
+
+### Langkah 1 — Amankan data inputan selama mode darurat (jika tadi ada guru yang input saat VPS mati)
+Jalankan perintah ini sebelum mematikan server laptop, agar ada file cadangan terbaru dari laptop untuk dipindahkan ke VPS:
+```bash
+docker exec siakad_mysql mariadb-dump -uroot -ppassword --single-transaction --quick siakad | gzip -9 > ~/siakad-backups/archive/data_selama_darurat_$(date +%Y%m%d_%H%M%S).sql.gz
+```
+*(Pulihkan file `.sql.gz` tersebut ke database VPS jika tadi ada guru yang sempat menyimpan nilai saat VPS masih mati.)*
+
+### Langkah 2 — Matikan aplikasi SIAKAD cadangan di laptop
+Jalankan perintah ini di Terminal:
+```bash
+~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops/failover_laptop.sh stop
+```
+Pastikan muncul tulisan **`OK: Proses failover laptop dihentikan.`**
+
+### Langkah 3 — Kembalikan DNS Cloudflare ke VPS utama
+1. Buka dashboard **Cloudflare** di browser -> pilih domain `islamimamnawawi.sch.id` -> buka menu **DNS**.
+2. Ubah record `web` dan `api` (hapus CNAME tunnel sementara atau ubah kembali menjadi record **`A`**) mengarah ke IP VPS: **`210.79.190.11`**.
+
+### Langkah 4 — Selesai
+Tutup browser, tutup Terminal (`exit`), lalu matikan laptop seperti biasa.
+
+---
+
+## Catatan Tambahan untuk Guru (Jika Web Mendadak Mati Saat Input Nilai)
+
+1. **Jangan klik Logout** dan **jangan hapus cache browser**.
+2. Di HP/laptop guru, klik tombol **ikon Unduh** kecil di sebelah tulisan `Offline` / `Antrean` pada bagian atas halaman, **atau** buka menu **Profil Saya -> Brankas Data HP (Darurat) -> Unduh Cadangan Nilai HP (`.json`)**.
+3. Simpan file `.json` tersebut. Saat server sudah normal kembali, jika ada nilai di HP yang belum masuk ke server, guru bisa memulihkannya lewat tombol **Dorong Ulang Cache HP ke Server** di menu **Profil Saya**.
