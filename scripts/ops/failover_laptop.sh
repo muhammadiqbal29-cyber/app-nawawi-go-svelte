@@ -269,23 +269,28 @@ EOF
   {
     printf "SET FOREIGN_KEY_CHECKS=0;\n"
     docker exec siakad_mysql mariadb-dump -uroot -ppassword --single-transaction --quick siakad \
-      | sed -E '/^\/\*M!/d; s/utf8mb4_uca1400_ai_ci/utf8mb4_unicode_ci/g'
+      | sed -E \
+        -e '/^\/\*M!/d' \
+        -e 's/utf8mb4_uca1400_ai_ci/utf8mb4_unicode_ci/g' \
+        -e 's/longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin([^,\n]*) CHECK \(json_valid\([^)]+\)\)/json\1/g'
     printf "\nSET FOREIGN_KEY_CHECKS=1;\n"
   } | gzip -9 > "${laptop_dump}.tmp"
   gzip -t "${laptop_dump}.tmp"
   mv "${laptop_dump}.tmp" "$laptop_dump"
 
   echo "[3/4] Mengunggah & memulihkan database laptop ke VPS db_siakad..."
+  local remote_tmp="/tmp/siakad_laptop_push_${ts}.sql.gz"
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$VPS_SSH_TARGET" "pm2 stop siakad-backend >/dev/null 2>&1 || true"
-  if ! gzip -dc "$laptop_dump" | ssh -o BatchMode=yes -o ConnectTimeout=15 -T "$VPS_SSH_TARGET" "bash -s" <<EOF
-set -euo pipefail
-set -a
-source "$VPS_ENV_PATH"
-set +a
-MYSQL_PWD="\$DB_PASS" mysql --default-character-set=utf8mb4 -h "\$DB_HOST" -P "\${DB_PORT:-3306}" -u "\$DB_USER" "\$DB_NAME"
-EOF
-  then
-    ssh -o BatchMode=yes -o ConnectTimeout=10 "$VPS_SSH_TARGET" "pm2 start siakad-backend >/dev/null 2>&1 || true"
+  if ! scp -q -o BatchMode=yes -o ConnectTimeout=15 "$laptop_dump" "${VPS_SSH_TARGET}:${remote_tmp}" \
+    || ! ssh -o BatchMode=yes -o ConnectTimeout=30 -T "$VPS_SSH_TARGET" "
+      set -euo pipefail
+      trap 'rm -f \"$remote_tmp\"' EXIT
+      set -a
+      source '$VPS_ENV_PATH'
+      set +a
+      gzip -dc '$remote_tmp' | MYSQL_PWD=\"\$DB_PASS\" mysql --default-character-set=utf8mb4 -h \"\$DB_HOST\" -P \"\${DB_PORT:-3306}\" -u \"\$DB_USER\" \"\$DB_NAME\"
+    "; then
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "$VPS_SSH_TARGET" "rm -f '$remote_tmp' && (pm2 start siakad-backend >/dev/null 2>&1 || true)"
     echo "ERROR: Gagal memulihkan data ke VPS. Cadangan aman ada di $vps_bak dan $laptop_dump" >&2
     return 1
   fi
