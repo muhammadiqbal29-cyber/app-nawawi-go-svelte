@@ -1,10 +1,11 @@
 import base64
-import io
 import json
 import pathlib
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import cloudflare_dns as cdns
 
 
