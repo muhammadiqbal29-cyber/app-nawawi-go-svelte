@@ -1,6 +1,11 @@
 <script>
   import { goto } from '$app/navigation';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import { guruState } from '$lib/guruState.svelte.js';
+  import {
+    hasPaketAlquranFeature,
+    resolveDefaultInputNilaiTarget
+  } from '$lib/inputNilaiRouteUtils.js';
 
   let {
     isOpen = true,
@@ -11,21 +16,21 @@
     onClose = () => {}
   } = $props();
 
-  let hasPaketAlquran = $derived(
-    fiturGuru.includes('paket_alquran') ||
-      fiturGuru.includes('input_tahfiz') ||
-      fiturGuru.includes('input_tahfiz_v2') ||
-      fiturGuru.includes('input_tasmi') ||
-      fiturGuru.includes('input_tasmi_v2') ||
-      fiturGuru.includes('input_tahsin') ||
-      fiturGuru.includes('input_tahsin_v2')
-  );
+  let hasPaketAlquran = $derived(hasPaketAlquranFeature(fiturGuru));
   let hasRapor = $derived(fiturGuru.includes('cetak_rapor'));
   let hasDiniyah = $derived(fiturGuru.includes('input_diniyah'));
   let hasKonfigurasiMateri = $derived(fiturGuru.includes('konfigurasi_materi'));
   let hasKeseharian = $derived(fiturGuru.includes('rapor_keseharian'));
   let hasLogAktivitas = $derived(fiturGuru.includes('log_aktivitas'));
   let hasPresensiManager = $derived(fiturGuru.includes('presensi_manager'));
+  let inputNilaiHref = $derived.by(() => {
+    const resolved = resolveDefaultInputNilaiTarget(
+      guruState.aksesMap,
+      guruState.sekolahList,
+      guruState.activeSekolahId
+    );
+    return resolved && resolved.href !== '/guru' ? resolved.href : '/guru/input-nilai';
+  });
 
   function navigate(path) {
     goto(path);
@@ -99,7 +104,7 @@
           <button
             type="button"
             class="nav-link"
-            onclick={() => navigate('/guru/input-nilai')}
+            onclick={() => navigate(inputNilaiHref)}
             title={!isOpen ? 'Input Nilai' : undefined}
             aria-current={currentPath.startsWith('/guru/input-nilai') ? 'page' : undefined}
           >

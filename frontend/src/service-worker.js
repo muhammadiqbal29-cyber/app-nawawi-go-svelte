@@ -73,9 +73,8 @@ self.addEventListener('fetch', (event) => {
 		}
 
 		// NETWORK-FIRST untuk halaman HTML dan aset yang belum di-cache
-		try {
-			const response = await fetch(event.request);
-
+		const cachedResponse = await cache.match(event.request);
+		const networkPromise = fetch(event.request).then((response) => {
 			if (!(response instanceof Response)) {
 				throw new Error('invalid response from fetch');
 			}
@@ -83,17 +82,35 @@ self.addEventListener('fetch', (event) => {
 			if (response.status === 200) {
 				// Cache on-demand: halaman yang dibuka akan ter-cache
 				// untuk akses offline berikutnya
-				cache.put(event.request, response.clone());
+				cache.put(event.request, response.clone()).catch(() => {});
 			}
 
 			return response;
+		});
+		if (cachedResponse) {
+			networkPromise.catch(() => {});
+		}
+
+		let timeoutId = null;
+		try {
+			const response = cachedResponse
+				? await Promise.race([
+						networkPromise,
+						new Promise((_, reject) => {
+							timeoutId = setTimeout(() => reject(new Error('SW network timeout')), 5000);
+						})
+					])
+				: await networkPromise;
+
+			return response;
 		} catch (err) {
-			const cachedResponse = await cache.match(event.request);
 			if (cachedResponse) {
 				return cachedResponse;
 			}
 
 			throw err;
+		} finally {
+			if (timeoutId) clearTimeout(timeoutId);
 		}
 	}
 

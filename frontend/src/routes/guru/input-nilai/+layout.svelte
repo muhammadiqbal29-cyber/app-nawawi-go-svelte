@@ -1,6 +1,7 @@
 <script>
   import { page } from '$app/stores';
   import { guruState } from '$lib/guruState.svelte.js';
+  import { getAksesForSekolah, getInputNilaiTabs } from '$lib/inputNilaiRouteUtils.js';
   import Icon from '$lib/components/ui/Icon.svelte';
 
   let { children } = $props();
@@ -9,59 +10,11 @@
 
   // Check access for tabs based on `fiturGuru`
   let fiturGuru = $derived(
-    guruState.activeSekolahId ? guruState.aksesMap[guruState.activeSekolahId] || [] : []
+    getAksesForSekolah(guruState.aksesMap, guruState.activeSekolahId) || []
   );
-
-  let hasPaketAlquran = $derived(
-    fiturGuru.includes('paket_alquran') ||
-      fiturGuru.includes('input_tahfiz') ||
-      fiturGuru.includes('input_tahfiz_v2') ||
-      fiturGuru.includes('input_tasmi') ||
-      fiturGuru.includes('input_tasmi_v2') ||
-      fiturGuru.includes('input_tahsin') ||
-      fiturGuru.includes('input_tahsin_v2')
-  );
-  let isV2 = $derived.by(() => {
-    if (
-      fiturGuru.includes('input_tahfiz_v2') ||
-      fiturGuru.includes('input_tasmi_v2') ||
-      fiturGuru.includes('input_tahsin_v2')
-    ) {
-      return true;
-    }
-    const sekolah = guruState.sekolahList.find(s => s.id == guruState.activeSekolahId);
-    if (!sekolah || !sekolah.fitur) return false;
-    try {
-      const sf = JSON.parse(sekolah.fitur);
-      return sf.includes('input_tahfiz_v2') || sf.includes('input_tasmi_v2') || sf.includes('input_tahsin_v2');
-    } catch {
-      return false;
-    }
-  });
-  let hasDiniyah = $derived(fiturGuru.includes('input_diniyah'));
-  let hasKeseharian = $derived(fiturGuru.includes('rapor_keseharian')); // Note: uses rapor_keseharian feature flag
 
   let tabs = $derived(
-    [
-      hasPaketAlquran && {
-        id: 'alquran',
-        label: "Al-Qur'an",
-        href: isV2 ? '/guru/input-nilai/tahfiz-v2' : '/guru/input-nilai/tahfiz',
-        icon: 'bookOpen'
-      },
-      hasDiniyah && {
-        id: 'diniyah',
-        label: 'Diniyah',
-        href: '/guru/input-nilai/diniyah',
-        icon: 'book'
-      },
-      hasKeseharian && {
-        id: 'keseharian',
-        label: 'Keseharian',
-        href: '/guru/input-nilai/keseharian',
-        icon: 'smile'
-      }
-    ].filter(Boolean)
+    getInputNilaiTabs(fiturGuru, guruState.sekolahList, guruState.activeSekolahId)
   );
 
   function isTabActive(tabId) {

@@ -2,6 +2,10 @@
   import Icon from '$lib/components/ui/Icon.svelte';
   import PresensiWidget from '$lib/components/guru/PresensiWidget.svelte';
   import { guruState } from '$lib/guruState.svelte.js';
+  import {
+    hasInputNilaiAccess,
+    resolveDefaultInputNilaiTarget
+  } from '$lib/inputNilaiRouteUtils.js';
 
   let selectedSekolah = $derived(
     guruState.sekolahList.find((s) => s.id == guruState.activeSekolahId) || guruState.sekolahList[0] || null
@@ -11,26 +15,26 @@
     selectedSekolah ? (guruState.aksesMap?.[selectedSekolah.id] || []) : []
   );
 
+  let inputNilaiHref = $derived.by(() => {
+    const resolved = resolveDefaultInputNilaiTarget(
+      guruState.aksesMap,
+      guruState.sekolahList,
+      selectedSekolah?.id
+    );
+    return resolved && resolved.href !== '/guru' ? resolved.href : '/guru/input-nilai';
+  });
+
   let quickMenu = $derived.by(() => {
     if (!selectedSekolah) return [];
     const items = [
       { label: 'Riwayat & Izin', href: '/guru/presensi', icon: 'clock', color: '#0284c7', bg: '#e0f2fe', show: true },
       {
         label: 'Input Nilai',
-        href: '/guru/input-nilai',
+        href: inputNilaiHref,
         icon: 'edit',
         color: '#059669',
         bg: '#d1fae5',
-        show:
-          fiturGuru.includes('paket_alquran') ||
-          fiturGuru.includes('input_tahfiz') ||
-          fiturGuru.includes('input_tahfiz_v2') ||
-          fiturGuru.includes('input_tasmi') ||
-          fiturGuru.includes('input_tasmi_v2') ||
-          fiturGuru.includes('input_tahsin') ||
-          fiturGuru.includes('input_tahsin_v2') ||
-          fiturGuru.includes('input_diniyah') ||
-          fiturGuru.includes('rapor_keseharian')
+        show: hasInputNilaiAccess(fiturGuru)
       },
       { label: 'Rapor Siswa', href: '/guru/rapor', icon: 'fileText', color: '#4f46e5', bg: '#e0e7ff', show: fiturGuru.includes('cetak_rapor') },
       { label: 'Kelola Absensi', href: '/guru/kelola-presensi', icon: 'calendar', color: '#d97706', bg: '#fef3c7', show: fiturGuru.includes('presensi_manager') },
