@@ -2,6 +2,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/backup_common.sh"
+
 BACKUP_ROOT="${BACKUP_ROOT:-$HOME/siakad-backups}"
 SNAPSHOT_DIR="$BACKUP_ROOT/snapshots"
 STATE_DIR="$BACKUP_ROOT/state"
@@ -10,7 +12,7 @@ LOCK_FILE="${HOME}/.cache/siakad-pull-backup.lock"
 
 VPS_SSH_TARGET="${VPS_SSH_TARGET:-iqbalmahad4039@210.79.190.11}"
 VPS_ENV_PATH="${VPS_ENV_PATH:-/var/www/siakad-nawawi-be-fe-terbaru/.env}"
-KEEP_SNAPSHOTS="${KEEP_SNAPSHOTS:-30}"
+KEEP_SNAPSHOTS="${KEEP_SNAPSHOTS:-20}"
 
 FORCE=0
 if [[ "${1:-}" == "--force" ]]; then
@@ -160,13 +162,10 @@ printf "%s\n" "$REMOTE_WM" > "$WATERMARK_FILE"
 BYTES="$(wc -c < "$OUT_FILE")"
 log "[OK] Snapshot tersimpan: $OUT_FILE ($BYTES bytes, watermark=$REMOTE_WM)"
 
-# Rotasi snapshot agar penyimpanan laptop tetap hemat
-mapfile -t ALL_SNAPS < <(ls -1t "$SNAPSHOT_DIR"/siakad_*.sql.gz 2>/dev/null || true)
-if [[ "${#ALL_SNAPS[@]}" -gt "$KEEP_SNAPSHOTS" ]]; then
-  for old_file in "${ALL_SNAPS[@]:$KEEP_SNAPSHOTS}"; do
-    rm -f "$old_file"
-  done
-  log "[ROTATE] Menghapus $((${#ALL_SNAPS[@]} - KEEP_SNAPSHOTS)) snapshot lama (simpan $KEEP_SNAPSHOTS terbaru)."
+# Rotasi snapshot agar penyimpanan laptop tetap hemat (maksimal 20 file terbaru)
+REMOVED_COUNT="$(rotate_keep_latest "$SNAPSHOT_DIR" "siakad_*.sql.gz" "$KEEP_SNAPSHOTS")"
+if [[ "$REMOVED_COUNT" -gt 0 ]]; then
+  log "[ROTATE] Menghapus $REMOVED_COUNT snapshot lama (simpan $KEEP_SNAPSHOTS terbaru)."
 fi
 
 try_restore_latest "$OUT_FILE"
