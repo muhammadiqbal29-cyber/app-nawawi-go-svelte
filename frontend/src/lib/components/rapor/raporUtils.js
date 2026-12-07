@@ -478,8 +478,11 @@ export function roundScore2(val) {
  */
 export function isCompleteScoredDetail(detail, version = 'v1') {
   if (!detail) return false;
-  if (detail.status === 'draft') return false;
-  if (detail.status === 'selesai') return true;
+  if (detail.status_setor === 'draft' || detail.status === 'draft') return false;
+  if (detail.status_setor === 'selesai' || detail.status === 'selesai') return true;
+  if (Array.isArray(detail.skors) && detail.skors.length > 0) {
+    return detail.skors.every((s) => s && s.skor !== null && s.skor !== undefined && s.skor !== '');
+  }
   if (version === 'v2') {
     const hasFields =
       detail.skor_kelancaran != null ||
@@ -501,15 +504,33 @@ export function isCompleteScoredDetail(detail, version = 'v1') {
     detail.skor_tajwid != null ||
     detail.skor_makharijul_huruf != null;
   if (hasV1Fields) {
+    if (detail.skor_hafalan != null || detail.skor_mad != null) {
+      return (
+        detail.skor_hafalan != null &&
+        detail.skor_kelancaran != null &&
+        detail.skor_mad != null &&
+        detail.skor_tajwid != null &&
+        detail.skor_makharijul_huruf != null
+      );
+    }
     return (
-      detail.skor_hafalan != null &&
       detail.skor_kelancaran != null &&
-      detail.skor_mad != null &&
       detail.skor_tajwid != null &&
       detail.skor_makharijul_huruf != null
     );
   }
   return detail.total_poin != null;
+}
+
+function resolveDetailTotalMaksPoin(detail) {
+  if (Number(detail?.total_maks_poin) > 0) return Number(detail.total_maks_poin);
+  if (Array.isArray(detail?.skors) && detail.skors.length > 0) {
+    const sum = detail.skors.reduce((acc, s) => acc + (Number(s?.skor_maks) || 0), 0);
+    if (sum > 0) return sum;
+  }
+  if (detail?.skor_hafalan != null || detail?.skor_mad != null) return 25;
+  if (detail?.skor_kelancaran != null || detail?.skor_tajwid != null || detail?.skor_makharijul_huruf != null) return 300;
+  return 0;
 }
 
 /**
@@ -534,7 +555,7 @@ export function computeTahfizTotalPoin(nilaiHeader, details = [], version = 'v1'
 }
 
 /**
- * Hitung skor rata-rata rapor Tahfiz/Tasmi/Kelulusan dengan mempertahankan 2 desimal.
+ * Hitung skor rata-rata rapor Tahfiz/Tasmi/Kelulusan (skala 0-100) dengan mempertahankan 2 desimal.
  *
  * @param {any} nilaiHeader
  * @param {Array<any>} [details=[]]
@@ -549,12 +570,36 @@ export function computeTahfizAverageScore(
   if (nilaiHeader?.nilai_akhir != null) {
     return roundScore2(nilaiHeader.nilai_akhir);
   }
-  const count = Array.isArray(details) ? details.length : 0;
-  if (count === 0) {
+  const list = Array.isArray(details) ? details : [];
+  if (list.length === 0) {
     return nullWhenEmpty ? null : 0;
   }
-  const denom = divisor && divisor > 0 ? divisor : count;
-  const totalPoin = computeTahfizTotalPoin(nilaiHeader, details, version);
+
+  const completed = list.filter((d) => isCompleteScoredDetail(d, version));
+  if (completed.length === 0) {
+    return nullWhenEmpty ? null : 0;
+  }
+
+  const sumByBucket = new Map();
+  let hasBucketData = false;
+  for (const d of completed) {
+    const rowMaks = resolveDetailTotalMaksPoin(d);
+    if (rowMaks > 0) {
+      hasBucketData = true;
+      sumByBucket.set(rowMaks, (sumByBucket.get(rowMaks) || 0) + (Number(d?.total_poin) || 0));
+    }
+  }
+
+  const denom = divisor && divisor > 0 ? divisor : completed.length;
+  if (hasBucketData) {
+    let sumNorm = 0;
+    for (const [bMaks, bPoin] of sumByBucket.entries()) {
+      sumNorm += (bPoin * 100) / bMaks;
+    }
+    return roundScore2(sumNorm / Math.max(1, denom));
+  }
+
+  const totalPoin = computeTahfizTotalPoin(nilaiHeader, list, version);
   const raw = version === 'v2' ? totalPoin / 3 / denom : (totalPoin * 4) / denom;
   return roundScore2(raw);
 }
@@ -569,9 +614,12 @@ export function computeTahfizAverageScore(
 export function hasScoredDetailRows(nilaiHeader, details = []) {
   if (Number(nilaiHeader?.jumlah_materi || 0) > 0) return true;
   if (nilaiHeader?.nilai_akhir != null && Number(nilaiHeader.nilai_akhir) > 0) return true;
-  return (
-    Array.isArray(details) &&
-    details.some((d) => d?.total_poin !== null && d?.total_poin !== undefined)
+  if (!Array.isArray(details)) return false;
+  return details.some(
+    (d) =>
+      d?.status_setor === 'selesai' ||
+      (d?.total_poin !== null && d?.total_poin !== undefined && Number(d.total_poin) > 0) ||
+      (Array.isArray(d?.skors) && d.skors.some((s) => s?.skor !== null && s?.skor !== undefined))
   );
 }
 
@@ -616,8 +664,185 @@ export function isScoredTasmiHistoryItem(item) {
   if (Number(item.jumlah_materi || 0) > 0 || Number(item.nilai_akhir || 0) > 0) return true;
   return (
     Array.isArray(item.details) &&
-    item.details.some((d) => d?.total_poin !== null && d?.total_poin !== undefined)
+    item.details.some(
+      (d) =>
+        d?.status_setor === 'selesai' ||
+        (d?.total_poin !== null && d?.total_poin !== undefined && Number(d.total_poin) > 0) ||
+        (Array.isArray(d?.skors) && d.skors.some((s) => s?.skor !== null && s?.skor !== undefined))
+    )
   );
+}
+
+const LEGACY_V1_RAPOR_COLS = [
+  { kode: 'hafalan', nama: 'Hafalan', skorMaks: 5 },
+  { kode: 'kelancaran', nama: 'Kelancaran', skorMaks: 5 },
+  { kode: 'mad', nama: 'Mad', skorMaks: 5 },
+  { kode: 'tajwid', nama: 'Tajwid', skorMaks: 5 },
+  { kode: 'makharijul_huruf', nama: 'Makharij', skorMaks: 5 }
+];
+
+const LEGACY_V2_RAPOR_COLS = [
+  { kode: 'kelancaran', nama: 'Kelancaran', skorMaks: 100 },
+  { kode: 'tajwid', nama: 'Tajwid', skorMaks: 100 },
+  { kode: 'makharijul_huruf', nama: 'Makharij', skorMaks: 100 }
+];
+
+/**
+ * Susun struktur tabel rapor dinamis dari snapshot detail siswa dan indikator aktif sekolah.
+ * Menjamin nilai lama tetap utuh ketika indikator atau bobot diubah pada tengah/akhir semester.
+ */
+export function buildDynamicRaporTable(
+  details = [],
+  activeIndikators = [],
+  nilaiHeader = null,
+  { divisor = null, showDashForMissing = false } = {}
+) {
+  const list = Array.isArray(details) ? details : [];
+  const activeCols = Array.isArray(activeIndikators)
+    ? activeIndikators
+        .filter((ind) => ind && ind.aktif !== false && ind.kode)
+        .slice()
+        .sort((a, b) => (Number(a.urutan) || 0) - (Number(b.urutan) || 0))
+        .map((ind) => ({
+          kode: ind.kode,
+          nama: ind.nama || ind.kode,
+          skorMin: Number(ind.skor_min ?? 0),
+          skorMaks: Number(ind.skor_maks ?? 100)
+        }))
+    : [];
+
+  const colMap = new Map();
+  const scoredDetails = list.filter(
+    (d) =>
+      d &&
+      Array.isArray(d.skors) &&
+      d.skors.some((s) => s && s.skor !== null && s.skor !== undefined && s.skor !== '')
+  );
+
+  if (scoredDetails.length > 0) {
+    const presentSet = new Map();
+    for (const d of scoredDetails) {
+      const sortedSkors = d.skors
+        .slice()
+        .sort((a, b) => (Number(a.urutan) || 0) - (Number(b.urutan) || 0));
+      for (const sk of sortedSkors) {
+        if (!sk?.kode_indikator) continue;
+        if (!presentSet.has(sk.kode_indikator)) {
+          presentSet.set(sk.kode_indikator, {
+            kode: sk.kode_indikator,
+            nama: sk.nama_indikator || sk.kode_indikator,
+            skorMin: Number(sk.skor_min ?? 0),
+            skorMaks: Number(sk.skor_maks ?? 100)
+          });
+        }
+      }
+    }
+    // Urutkan mengikuti susunan aktif sekolah dulu, lalu sisipkan indikator historis yang sudah dihapus
+    for (const ac of activeCols) {
+      if (presentSet.has(ac.kode)) {
+        colMap.set(ac.kode, ac);
+      }
+    }
+    for (const [kode, snapCol] of presentSet.entries()) {
+      if (!colMap.has(kode)) {
+        colMap.set(kode, snapCol);
+      }
+    }
+  } else if (activeCols.length > 0) {
+    for (const ac of activeCols) {
+      colMap.set(ac.kode, ac);
+    }
+  } else {
+    const hasLegacyV1 = list.some((d) => d?.skor_hafalan != null || d?.skor_mad != null);
+    const fallbackCols = hasLegacyV1 ? LEGACY_V1_RAPOR_COLS : LEGACY_V2_RAPOR_COLS;
+    for (const fc of fallbackCols) {
+      colMap.set(fc.kode, fc);
+    }
+  }
+
+  const columns = Array.from(colMap.values());
+  const defaultBucketMax = columns.reduce((sum, c) => sum + (Number(c.skorMaks) || 0), 0);
+  const bucketSet = new Set();
+
+  const rows = list.map((d) => {
+    const skorMap = new Map();
+    if (Array.isArray(d?.skors)) {
+      for (const sk of d.skors) {
+        if (sk?.kode_indikator) {
+          skorMap.set(sk.kode_indikator, sk);
+        }
+      }
+    }
+    const legacyLookup = {
+      hafalan: d?.skor_hafalan,
+      kelancaran: d?.skor_kelancaran,
+      mad: d?.skor_mad,
+      tajwid: d?.skor_tajwid,
+      makharijul_huruf: d?.skor_makharijul_huruf
+    };
+
+    const rowComplete = isCompleteScoredDetail(d);
+    const rowMaks = resolveDetailTotalMaksPoin(d) || defaultBucketMax;
+    if (rowComplete && rowMaks > 0) {
+      bucketSet.add(rowMaks);
+    }
+
+    const cells = columns.map((col) => {
+      const sk = skorMap.get(col.kode);
+      if (sk) {
+        const val = sk.skor;
+        return {
+          kode: col.kode,
+          displayVal: val !== null && val !== undefined ? val : showDashForMissing ? '-' : 0,
+          skorMaks: Number(sk.skor_maks ?? col.skorMaks)
+        };
+      }
+      if (skorMap.size > 0) {
+        return { kode: col.kode, displayVal: '—', skorMaks: col.skorMaks };
+      }
+      const leg = legacyLookup[col.kode];
+      return {
+        kode: col.kode,
+        displayVal: leg !== null && leg !== undefined ? leg : showDashForMissing ? '-' : 0,
+        skorMaks: col.skorMaks
+      };
+    });
+
+    const rowTotal =
+      d?.status_setor === 'draft' || (showDashForMissing && !rowComplete)
+        ? '-'
+        : d?.total_poin ?? 0;
+
+    return {
+      namaMateri: d?.nama_materi || '-',
+      cells,
+      totalPoin: rowTotal,
+      totalMaksPoin: rowMaks,
+      nilaiPersen: d?.nilai_persen != null ? roundScore2(d.nilai_persen) : null
+    };
+  });
+
+  const totalPoin = computeTahfizTotalPoin(nilaiHeader, list);
+  const completedRows = list.filter((d) => isCompleteScoredDetail(d));
+  const maxPoin =
+    list.length > 0
+      ? list.reduce((sum, d) => sum + (resolveDetailTotalMaksPoin(d) || defaultBucketMax), 0)
+      : 0;
+  const hasScoredData = hasScoredDetailRows(nilaiHeader, list);
+  const averageScore = computeTahfizAverageScore(nilaiHeader, list, {
+    divisor: divisor || (completedRows.length > 0 ? null : list.length),
+    nullWhenEmpty: false
+  });
+
+  return {
+    columns,
+    rows,
+    totalPoin,
+    maxPoin,
+    hasMixedBuckets: bucketSet.size > 1,
+    hasScoredData,
+    averageScore
+  };
 }
 
 /**

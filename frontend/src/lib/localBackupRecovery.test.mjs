@@ -236,3 +236,30 @@ test('buildQueueRequestsFromOfflineCache merekonstruksi payload valid untuk Tahf
   assert.equal(diniyahReq.payload.update_uh, true);
   assert.equal(diniyahReq.payload.update_remidi, false);
 });
+
+test('inspectLocalBackup dan buildQueueRequestsFromOfflineCache mendukung format terpadu skorsByKode', () => {
+  const store = createMemoryStorage({
+    siakad_offline_tahfiz_detail_55_semester_4_7: JSON.stringify({
+      selectedJuz: [30],
+      indikators: [
+        { id: 10, kode: 'kelancaran', nama: 'Kelancaran', skor_min: 0, skor_maks: 40 },
+        { id: 11, kode: 'tajwid', nama: 'Tajwid', skor_min: 0, skor_maks: 60 }
+      ],
+      allRows: [
+        { namaMateri: 'An-Naba', juz: 30, urutan: 1, skorsByKode: { kelancaran: 35, tajwid: 55 } }
+      ],
+      sambungAyatList: [{ juz: 30, nilai: 90, predikat: '', keterangan: '' }]
+    })
+  });
+
+  const stats = inspectLocalBackup(store);
+  assert.equal(stats.filledEntriesCount, 1);
+  assert.deepEqual(stats.modules, [{ moduleName: 'Tahfiz', sheets: 1, filledRows: 1 }]);
+
+  const reqs = buildQueueRequestsFromOfflineCache(store, { apiUrl: 'http://localhost:8080' });
+  const detailReq = reqs.find((r) => r.url.endsWith('/siswa/55/nilai-tahfiz/detail'));
+  assert.ok(detailReq);
+  assert.equal(detailReq.payload.skors.length, 2);
+  assert.equal(detailReq.payload.skors[0].skor, 35);
+  assert.equal(reqs.some((r) => r.url.endsWith('/siswa/55/nilai-tahfiz/sambung-ayat')), true);
+});

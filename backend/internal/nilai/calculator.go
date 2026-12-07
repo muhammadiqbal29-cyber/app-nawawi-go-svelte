@@ -2,7 +2,6 @@ package nilai
 
 import (
 	"errors"
-	"math"
 	"strings"
 
 	"siakad-nawawi-be/internal/database"
@@ -126,32 +125,16 @@ func calculateTahfizDetail(d *models.NilaiTahfizDetail) error {
 }
 
 func calculateNilaiTahfizHeader(header *models.NilaiTahfiz, details []models.NilaiTahfizDetail, kriteria []models.KriteriaPenilaianItem) {
-	totalPoin := 0
-	jumlahMateri := 0
-	for _, detail := range details {
-		if !isTahfizDetailComplete(detail) {
-			continue
-		}
-		totalPoin += detail.TotalPoin
-		jumlahMateri++
+	inputs := make([]detailHeaderInput, 0, len(details))
+	for _, d := range details {
+		inputs = append(inputs, detailTahfizToHeaderInput(d))
 	}
-
-	header.TotalPoin = totalPoin
-	header.JumlahMateri = jumlahMateri
-	if jumlahMateri == 0 {
-		header.NilaiAkhir = 0
-		header.Predikat = ""
-		return
-	}
-
-	pembagi := jumlahMateri
-	if header.PembaginYangDigunakan > 0 {
-		pembagi = header.PembaginYangDigunakan
-	}
-
-	nilai := (float64(totalPoin) * 4) / float64(pembagi)
-	header.NilaiAkhir = math.Round(nilai*100) / 100
-	header.Predikat = models.GetPredikatNilaiFloat(header.NilaiAkhir, kriteria)
+	jml, tot, maks, akhir, pred := calculateUnifiedHeaderFromDetails(inputs, header.PembaginYangDigunakan, false, len(details), kriteria)
+	header.JumlahMateri = jml
+	header.TotalPoin = tot
+	header.TotalMaksPoin = maks
+	header.NilaiAkhir = akhir
+	header.Predikat = pred
 }
 
 func validateSkorTasmiDetail(d models.NilaiTasmiDetail) error {
@@ -225,34 +208,18 @@ func calculateTasmiDetail(d *models.NilaiTasmiDetail) error {
 }
 
 func calculateNilaiTasmiHeader(header *models.NilaiTasmi, details []models.NilaiTasmiDetail, kriteria []models.KriteriaPenilaianItem) {
-	totalPoin := 0
-	jumlahMateri := 0
-	for _, detail := range details {
-		if !isTasmiDetailComplete(detail) {
-			continue
-		}
-		totalPoin += detail.TotalPoin
-		jumlahMateri++
+	inputs := make([]detailHeaderInput, 0, len(details))
+	for _, d := range details {
+		inputs = append(inputs, detailTasmiToHeaderInput(d))
 	}
-
-	header.TotalPoin = totalPoin
-	header.JumlahMateri = jumlahMateri
-	if jumlahMateri == 0 {
-		header.NilaiAkhir = 0
-		header.Predikat = ""
-		return
-	}
-
-	pembagi := len(details)
-	if header.PembaginYangDigunakan > 0 {
-		pembagi = header.PembaginYangDigunakan
-	}
-
-	nilai := (float64(totalPoin) * 4) / float64(pembagi)
-	header.NilaiAkhir = math.Round(nilai*100) / 100
-	header.Predikat = models.GetPredikatNilaiFloat(header.NilaiAkhir, kriteria)
+	jml, tot, maks, akhir, pred := calculateUnifiedHeaderFromDetails(inputs, header.PembaginYangDigunakan, true, len(details), kriteria)
+	header.JumlahMateri = jml
+	header.TotalPoin = tot
+	header.TotalMaksPoin = maks
+	header.NilaiAkhir = akhir
+	header.Predikat = pred
 }
 
-func GetKriteriaPenilaian(sekolahID int, jenisPenilaian string) []models.KriteriaPenilaianItem {
-	return GetKriteriaPenilaianFromDB(database.DB, sekolahID, jenisPenilaian)
+func GetKriteriaPenilaian(sekolahID int, jenisPenilaian string, taIDs ...int) []models.KriteriaPenilaianItem {
+	return GetKriteriaPenilaianFromDB(database.DB, sekolahID, jenisPenilaian, taIDs...)
 }

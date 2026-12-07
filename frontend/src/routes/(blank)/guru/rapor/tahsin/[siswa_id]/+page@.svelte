@@ -4,15 +4,10 @@
   import { page } from '$app/stores';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { guruState } from '$lib/guruState.svelte.js';
   import RaporSignatures from '$lib/components/rapor/RaporSignatures.svelte';
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
-  import {
-    fetchTahsinWithVersionFallback,
-    hasTahsinSingleData,
-    resolveTahsinV2Preference
-  } from '$lib/components/rapor/raporBrowserUtils.js';
+  import { fetchTahsinWithVersionFallback } from '$lib/components/rapor/raporBrowserUtils.js';
   import {
     extractSekolahKopConfig,
     fetchPeriodLabels,
@@ -128,14 +123,10 @@
       if (paramTaId) params.append('tahun_ajaran_id', paramTaId);
       if (paramSemId) params.append('semester_id', paramSemId);
 
-      const preferV2 = resolveTahsinV2Preference({ sekolahId, state: guruState });
       const result = await fetchTahsinWithVersionFallback({
         apiUrl,
         pathV1: `/api/guru/siswa/${siswaId}/nilai-tahsin`,
-        pathV2: `/api/guru/siswa/${siswaId}/nilai-tahsin-v2`,
-        queryString: params.toString(),
-        preferV2,
-        hasDataFn: hasTahsinSingleData
+        queryString: params.toString()
       });
 
       if (!result.ok) {

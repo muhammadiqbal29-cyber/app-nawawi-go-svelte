@@ -59,39 +59,14 @@ func TestGetNilaiTahfizMasalHandlers_BatchAndReadOnly(t *testing.T) {
 		StatusSetor:         "selesai",
 	})
 
-	// V2 header dengan pembagin_yang_digunakan basi (=3) + SambungAyat
-	v2Header := models.NilaiTahfizV2{
-		SiswaID:               1,
-		SekolahID:             1,
-		TahunAjaranID:         1,
-		SemesterID:            1,
-		JenisPenilaian:        JenisPenilaianSemester,
-		MataPelajaran:         "Tahfiz",
-		JuzYangDiujikan:       "30",
-		PembaginYangDigunakan: 3,
-	}
-	database.DB.Create(&v2Header)
-	s80 := 80
-	s90 := 90
-	database.DB.Create(&models.NilaiTahfizDetailV2{
-		NilaiTahfizV2ID:     v2Header.ID,
-		NamaMateri:          "An-Naba",
-		Juz:                 30,
-		Urutan:              1,
-		SkorKelancaran:      &s80,
-		SkorTajwid:          &s90,
-		SkorMakharijulHuruf: &s80,
-		TotalPoin:           250,
-		StatusSetor:         "selesai",
-	})
 	s88 := 88
-	database.DB.Create(&models.NilaiTahfizSambungAyatV2{
-		NilaiTahfizV2ID: v2Header.ID,
-		Juz:             30,
-		Nilai:           &s88,
+	database.DB.Create(&models.NilaiTahfizSambungAyat{
+		NilaiTahfizID: v1Header.ID,
+		Juz:           30,
+		Nilai:         &s88,
 	})
 
-	t.Run("V1 batch computes in-memory without writing to DB", func(t *testing.T) {
+	t.Run("unified batch computes in-memory without writing to DB", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/api/guru/kelas/1/tahfiz-masal?rombel=A", nil)
 		req = mux.SetURLVars(req, map[string]string{"kelas_id": "1"})
 		rr := httptest.NewRecorder()
@@ -131,7 +106,7 @@ func TestGetNilaiTahfizMasalHandlers_BatchAndReadOnly(t *testing.T) {
 		}
 	})
 
-	t.Run("V2 batch loads details & sambung_ayat without writing to DB", func(t *testing.T) {
+	t.Run("V2 alias batch loads details & sambung_ayat without writing to DB", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/api/guru/kelas/1/tahfiz-v2-masal?rombel=A", nil)
 		req = mux.SetURLVars(req, map[string]string{"kelas_id": "1"})
 		rr := httptest.NewRecorder()
@@ -153,10 +128,10 @@ func TestGetNilaiTahfizMasalHandlers_BatchAndReadOnly(t *testing.T) {
 			t.Fatalf("expected 1 sambung_ayat item for student 1, got %v", res[0]["sambung_ayat"])
 		}
 
-		var dbHeader models.NilaiTahfizV2
-		database.DB.First(&dbHeader, v2Header.ID)
+		var dbHeader models.NilaiTahfiz
+		database.DB.First(&dbHeader, v1Header.ID)
 		if dbHeader.PembaginYangDigunakan != 3 {
-			t.Fatalf("expected V2 DB row untouched (3), got %d", dbHeader.PembaginYangDigunakan)
+			t.Fatalf("expected DB row untouched (3), got %d", dbHeader.PembaginYangDigunakan)
 		}
 	})
 

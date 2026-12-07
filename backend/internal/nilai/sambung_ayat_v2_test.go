@@ -90,7 +90,7 @@ func TestSaveSambungAyatTahfizV2Handler_NumericScale(t *testing.T) {
 		}
 
 		var resp struct {
-			SambungAyat []models.NilaiTahfizSambungAyatV2 `json:"sambung_ayat"`
+			SambungAyat []models.NilaiTahfizSambungAyat `json:"sambung_ayat"`
 		}
 		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("failed decoding response: %v", err)
@@ -99,7 +99,7 @@ func TestSaveSambungAyatTahfizV2Handler_NumericScale(t *testing.T) {
 			t.Fatalf("expected 3 saved items (28, 29, 26), got %d: %+v", len(resp.SambungAyat), resp.SambungAyat)
 		}
 
-		byJuz := make(map[int]models.NilaiTahfizSambungAyatV2)
+		byJuz := make(map[int]models.NilaiTahfizSambungAyat)
 		for _, item := range resp.SambungAyat {
 			byJuz[item.Juz] = item
 		}
@@ -113,7 +113,7 @@ func TestSaveSambungAyatTahfizV2Handler_NumericScale(t *testing.T) {
 			t.Fatalf("expected legacy Juz 26 predikat B preserved, got %+v", byJuz[26])
 		}
 
-		var header models.NilaiTahfizV2
+		var header models.NilaiTahfiz
 		if err := database.DB.Where("siswa_id = ? AND jenis_penilaian = ?", siswaID, "semester").First(&header).Error; err != nil {
 			t.Fatalf("header query failed: %v", err)
 		}
@@ -122,16 +122,16 @@ func TestSaveSambungAyatTahfizV2Handler_NumericScale(t *testing.T) {
 		}
 	})
 
-	t.Run("GetKelasBySekolahForGuruHandler counts numeric-only Sambung Ayat in Tahfiz V2", func(t *testing.T) {
+	t.Run("GetKelasBySekolahForGuruHandler counts numeric-only Sambung Ayat in Tahfiz", func(t *testing.T) {
 		setupTestDB()
 		sID, stuID, _ := seedNilaiData()
-		header := models.NilaiTahfizV2{
+		header := models.NilaiTahfiz{
 			SiswaID: stuID, SekolahID: sID, TahunAjaranID: 1, SemesterID: 1,
 			JenisPenilaian: "semester", MataPelajaran: "Tahfiz",
 		}
 		database.DB.Create(&header)
-		database.DB.Create(&models.NilaiTahfizSambungAyatV2{
-			NilaiTahfizV2ID: header.ID, Juz: 30, Nilai: intPtr(92), Predikat: "",
+		database.DB.Create(&models.NilaiTahfizSambungAyat{
+			NilaiTahfizID: header.ID, Juz: 30, Nilai: intPtr(92), Predikat: "",
 		})
 
 		req, _ := http.NewRequest("GET", "/api/guru/sekolah/1/kelas?mata_pelajaran=Tahfiz&versi=v2&jenis_penilaian=semester", nil)

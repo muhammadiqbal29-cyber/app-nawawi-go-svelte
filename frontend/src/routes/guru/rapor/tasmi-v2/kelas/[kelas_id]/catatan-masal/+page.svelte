@@ -1,14 +1,6 @@
 <script>
-  import AlquranCatatanMasalPage from '$lib/components/rapor/AlquranCatatanMasalPage.svelte';
+  import { page } from '$app/stores';
+  import RedirectRoute from '$lib/components/ui/RedirectRoute.svelte';
 </script>
 
-<AlquranCatatanMasalPage
-  headTitle="Catatan Ujian Tasmi'"
-  title="Catatan Ujian Tasmi'"
-  backPath="/guru/rapor/tasmi-v2"
-  masalEndpoint="tasmi-v2-masal"
-  mode="tasmi"
-  version="v2"
-  hasTahapSelector={true}
-  emptyEntityError="Gagal memuat data rapor tasmi v2"
-/>
+<RedirectRoute to={`/guru/rapor/tasmi/kelas/${$page.params.kelas_id}/catatan-masal${$page.url.search}`} />

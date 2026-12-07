@@ -9,6 +9,7 @@
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
   import RaporCatatanEditor from '$lib/components/rapor/RaporCatatanEditor.svelte';
+  import AlquranRaporTable from '$lib/components/rapor/AlquranRaporTable.svelte';
   import '$lib/components/rapor/raporMobilePreview.css';
   import {
     computeTahfizAverageScore,
@@ -48,6 +49,9 @@
   let editableCatatan = $state('');
   let savedCatatan = $state('');
   let details = $state([]);
+  let indikators = $state([]);
+  let sambungAyat = $state([]);
+  let aktifSambungAyat = $state(false);
   let kriteriaPenilaian = $state([]);
   let loading = $state(true);
   let error = $state('');
@@ -95,24 +99,6 @@
 
     await Promise.all([loadSekolah(), loadNilaiTahfiz(), loadKonfigurasiTahfiz(), loadCatatanRapor()]);
 
-    // If no data in v1, check if v2 has data and redirect
-    if (!nilaiHeader && details.length === 0) {
-      try {
-        const params = new URLSearchParams({ jenis_penilaian: 'semester', mata_pelajaran: 'Tahfiz' });
-        if (paramTaId) params.set('tahun_ajaran_id', paramTaId);
-        if (paramSemId) params.set('semester_id', paramSemId);
-        const v2Res = await fetch(`${apiUrl}/api/guru/siswa/${siswaId}/nilai-tahfiz-v2?${params.toString()}`, { credentials: 'include' });
-        if (v2Res.ok) {
-          const v2Body = await v2Res.json();
-          if (v2Body.nilai || (v2Body.details && v2Body.details.length > 0)) {
-            const newPath = $page.url.pathname.replace('/rapor/ujian-tahfiz/', '/rapor/ujian-tahfiz-v2/');
-            goto(`${newPath}?${$page.url.searchParams.toString()}`, { replaceState: true });
-            return;
-          }
-        }
-      } catch {}
-    }
-
     const resolvedCatatan = independentCatatan || nilaiHeader?.catatan || '';
     editableCatatan = resolvedCatatan;
     savedCatatan = resolvedCatatan;
@@ -137,12 +123,19 @@
 
   async function loadKonfigurasiTahfiz() {
     try {
-      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-tahfiz`, {
+      const taQuery = paramTaId ? `?tahun_ajaran_id=${paramTaId}` : '';
+      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-tahfiz${taQuery}`, {
         credentials: 'include'
       });
       if (res.ok) {
         const body = await res.json();
         kriteriaPenilaian = body.kriteria_penilaian || [];
+        if (Array.isArray(body.indikator_tahfiz) && indikators.length === 0) {
+          indikators = body.indikator_tahfiz;
+        }
+        if (body.aktif_sambung_ayat != null) {
+          aktifSambungAyat = Boolean(body.aktif_sambung_ayat);
+        }
       }
     } catch {
       // Use fallback if fails
@@ -186,6 +179,15 @@
         periodFallback = await fetchPeriodLabels(apiUrl, paramTaId, paramSemId);
       }
       const rawDetails = body.details || [];
+      if (Array.isArray(body.indikators) && body.indikators.length > 0) {
+        indikators = body.indikators;
+      }
+      if (Array.isArray(body.sambung_ayat)) {
+        sambungAyat = body.sambung_ayat;
+      }
+      if (body.aktif_sambung_ayat != null) {
+        aktifSambungAyat = Boolean(body.aktif_sambung_ayat);
+      }
       if (nilaiHeader?.juz_yang_diujikan) {
         customSubJudul = resolveTahfizSubJudul(nilaiHeader, customSubJudul);
       }
@@ -195,13 +197,9 @@
     }
   }
 
-  let totalPoin = $derived(details.reduce((sum, d) => sum + (d.total_poin || 0), 0));
-
-  let maxPoin = $derived(details.length * 25);
-
   let hasScoredData = $derived(hasScoredDetailRows(nilaiHeader, details));
   let averageScore = $derived(
-    computeTahfizAverageScore(nilaiHeader, details, { version: 'v1' })
+    computeTahfizAverageScore(nilaiHeader, details)
   );
 
   function getPredicate(score) {
@@ -334,53 +332,14 @@
         predicate={getPredicate(averageScore)}
       />
 
-      {#if details.length > 0}
-        <table id="tahfiz-table">
-          <thead>
-            <tr>
-              <th rowspan="2">No</th>
-              <th rowspan="2" class="text-left">Nama Surah</th>
-              <th colspan="5">Kategori Penilaian</th>
-              <th rowspan="2">Total Poin</th>
-            </tr>
-            <tr>
-              <th class="col-kategori">Hafalan</th>
-              <th class="col-kategori">Kelancaran</th>
-              <th class="col-kategori">Mad</th>
-              <th class="col-kategori">Tajwid</th>
-              <th class="col-kategori">Makharij</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each details as row, index (index)}
-              <tr>
-                <td>{index + 1}</td>
-                <td class="text-left">{row.nama_materi}</td>
-                <td>{row.skor_hafalan || 0}</td>
-                <td>{row.skor_kelancaran || 0}</td>
-                <td>{row.skor_mad || 0}</td>
-                <td>{row.skor_tajwid || 0}</td>
-                <td>{row.skor_makharijul_huruf || 0}</td>
-                <td>{row.total_poin || 0}</td>
-              </tr>
-            {/each}
-          </tbody>
-          <tbody>
-            <tr class="tfoot-row">
-              <td colspan="7" class="tfoot-label">Total Poin Diperoleh</td>
-              <td class="tfoot-value">{totalPoin} / {maxPoin}</td>
-            </tr>
-            <tr class="tfoot-row">
-              <td colspan="7" class="tfoot-label">Rata-rata Nilai (Skala 100)</td>
-              <td class="tfoot-value">{averageScore}</td>
-            </tr>
-          </tbody>
-        </table>
-      {:else}
-        <div class="empty-state-message">
-          <p>Belum ada data nilai tahfiz untuk siswa ini.</p>
-        </div>
-      {/if}
+      <AlquranRaporTable
+        {details}
+        {indikators}
+        {nilaiHeader}
+        {sambungAyat}
+        {aktifSambungAyat}
+        emptyMessage="Belum ada data nilai tahfiz untuk siswa ini."
+      />
 
       <!-- Wrapper Footer Rapor supaya tidak terpotong -->
       <div style="page-break-inside: avoid; break-inside: avoid;">

@@ -17,6 +17,9 @@ const PREF_KEYS = [
 ];
 
 const MODULE_DESCRIPTORS = [
+  { prefix: 'siakad_offline_tahfiz_detail_', name: 'Tahfiz' },
+  { prefix: 'siakad_offline_tasmi_detail_', name: "Tasmi'" },
+  { prefix: 'siakad_offline_tahsin_detail_', name: 'Tahsin' },
   { prefix: 'siakad_offline_nilai_tahfiz_v1_rows_', name: 'Tahfiz V1' },
   { prefix: 'siakad_offline_tahfiz_v2_detail_', name: 'Tahfiz V2' },
   { prefix: 'siakad_offline_tasmi_v1_detail_', name: 'Tasmi V1' },
@@ -55,7 +58,7 @@ function toOptNumber(val) {
 
 function countFilledRowsInSheet(parsed, key) {
   if (!parsed || typeof parsed !== 'object') return 0;
-  if (key.includes('tahsin_v1_detail_') || key.includes('tahsin_v2_detail_')) {
+  if (key.includes('tahsin_detail_') || key.includes('tahsin_v1_detail_') || key.includes('tahsin_v2_detail_')) {
     const scoreMap = parsed.scoreMap;
     if (!scoreMap || typeof scoreMap !== 'object') return 0;
     return Object.values(scoreMap).filter(isFilledValue).length;
@@ -71,7 +74,12 @@ function countFilledRowsInSheet(parsed, key) {
   }
   if (Array.isArray(parsed.allRows)) {
     const scoreFields = ['hafalan', 'kelancaran', 'mad', 'tajwid', 'makharijulHuruf'];
-    return parsed.allRows.filter((r) => scoreFields.some((f) => isFilledValue(r?.[f]))).length;
+    return parsed.allRows.filter((r) => {
+      if (r?.skorsByKode && typeof r.skorsByKode === 'object') {
+        if (Object.values(r.skorsByKode).some(isFilledValue)) return true;
+      }
+      return scoreFields.some((f) => isFilledValue(r?.[f]));
+    }).length;
   }
   return 0;
 }
@@ -293,6 +301,23 @@ function resolveSekolahIdForKelas(store, kelasId, fallbackSekolahId) {
 
 const QURAN_ROW_SPECS = [
   {
+    regex: /^siakad_offline_tahfiz_detail_(\d+)_([a-z0-9_]+?)_(\d*)_(\d*)$/,
+    juzPath: 'nilai-tahfiz/juz',
+    detailPath: 'nilai-tahfiz/detail',
+    sambungPath: 'nilai-tahfiz/sambung-ayat',
+    defaultMapel: 'Tahfiz',
+    hasTahap: false,
+    unified: true
+  },
+  {
+    regex: /^siakad_offline_tasmi_detail_(\d+)_([a-z0-9_]+?)_(\d*)_(\d*)_tahap(\d+)$/,
+    juzPath: 'nilai-tasmi/juz',
+    detailPath: 'nilai-tasmi/detail',
+    defaultMapel: 'Tasmi',
+    hasTahap: true,
+    unified: true
+  },
+  {
     regex: /^siakad_offline_nilai_tahfiz_v1_rows_(\d+)_([a-z0-9_]+?)_(\d*)_(\d*)$/,
     juzPath: 'nilai-tahfiz/juz',
     detailPath: 'nilai-tahfiz/detail',
@@ -405,6 +430,29 @@ function extractQuranRequests(cleanApi, key, data) {
 
     for (const [idx, row] of (data.allRows || []).entries()) {
       if (!row || !row.namaMateri) continue;
+      if (spec.unified || (row.skorsByKode && typeof row.skorsByKode === 'object')) {
+        const entries = Object.entries(row.skorsByKode || {}).filter(([, val]) => isFilledValue(val));
+        if (entries.length === 0) continue;
+        const activeCols = Array.isArray(data.indikators) ? data.indikators : [];
+        const idByKode = new Map(activeCols.map((ind) => [ind.kode, ind.id || ind.indikatorId || null]));
+        requests.push({
+          url: `${cleanApi}/api/guru/siswa/${siswaId}/${spec.detailPath}`,
+          payload: {
+            ...common,
+            nama_materi: row.namaMateri,
+            juz: Number(row.juz) || 0,
+            urutan: Number(row.urutan) || idx + 1,
+            skors: Object.entries(row.skorsByKode || {}).map(([kode, val]) => ({
+              indikator_id: idByKode.get(kode) || null,
+              kode_indikator: kode,
+              skor: toOptNumber(val)
+            }))
+          },
+          options: { method: 'POST' }
+        });
+        continue;
+      }
+
       const hasAny = spec.fields.some(([jsKey]) => isFilledValue(row[jsKey]));
       if (!hasAny) continue;
 
@@ -432,7 +480,7 @@ function extractQuranRequests(cleanApi, key, data) {
 }
 
 function extractTahsinRequests(cleanApi, key, data) {
-  const m = key.match(/^siakad_offline_tahsin_(v1|v2)_detail_(\d+)_([a-z0-9_]+?)_(\d*)_(\d*)$/);
+  const m = key.match(/^siakad_offline_tahsin_(?:(v1|v2)_)?detail_(\d+)_([a-z0-9_]+?)_(\d*)_(\d*)$/);
   if (!m || !data || typeof data !== 'object') return null;
 
   const isV2 = m[1] === 'v2';

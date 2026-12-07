@@ -107,3 +107,42 @@ test('generateSingleStudentCatatan rejects unscored students and computes per-ch
   assert.equal(kelulusanRes.ok, true);
   assert.equal(kelulusanRes.catatan, KELULUSAN_DEFAULT_CATATAN);
 });
+
+test('computeAlquranAspectAverages handles dynamic custom-weighted skors[] snapshots cleanly', () => {
+  // Custom SMA weights: Kelancaran max 40, Tajwid max 30, Adab Tilawah max 30 (overall & missing Makharij fallback)
+  const customDetails = [
+    {
+      nama_materi: 'An-Naba',
+      status_setor: 'selesai',
+      skors: [
+        { kode_indikator: 'kelancaran', nama_indikator: 'Kelancaran', skor_maks: 40, skor: 36 }, // 90%
+        { kode_indikator: 'tajwid', nama_indikator: 'Tajwid', skor_maks: 30, skor: 21 },         // 70%
+        { kode_indikator: 'adab_tilawah', nama_indikator: 'Adab', skor_maks: 30, skor: 21 }      // 70% (overall 78%)
+      ]
+    }
+  ];
+  const avg = computeAlquranAspectAverages(customDetails, 'v1');
+  assert.equal(avg.hasScored, true);
+  assert.equal(avg.isNormalized100, true);
+  assert.equal(avg.avgKelancaran, 90);
+  assert.equal(avg.avgTajwid, 70);
+  assert.equal(avg.avgMakharij, 78);
+
+  // SD snapshot 0-5 normalized -> Mumtaz on 0-100 criteria even if caller passes 'v1'
+  const sdDetails = [
+    {
+      nama_materi: 'Al-Fatihah',
+      status_setor: 'selesai',
+      skors: [
+        { kode_indikator: 'kelancaran', nama_indikator: 'Kelancaran', skor_maks: 5, skor: 5 },
+        { kode_indikator: 'tajwid', nama_indikator: 'Tajwid', skor_maks: 5, skor: 5 },
+        { kode_indikator: 'makharijul_huruf', nama_indikator: 'Makharijul Huruf', skor_maks: 5, skor: 5 }
+      ]
+    }
+  ];
+  const avgSd = computeAlquranAspectAverages(sdDetails, 'v1');
+  assert.equal(
+    matchBankCatatanRule(SAMPLE_BANK, avgSd, { version: 'v1', kriteriaPenilaian: SAMPLE_KRITERIA }),
+    'Catatan Mumtaz penuh'
+  );
+});

@@ -20,23 +20,39 @@ import (
 )
 
 type materiPayload struct {
-	NamaMateri string `json:"nama_materi" validate:"required"`
-	Juz        int    `json:"juz" validate:"gte=0,lte=30"`
-	Urutan     int    `json:"urutan"`
-	Aktif      *bool  `json:"aktif"`
+	TahunAjaranID int    `json:"tahun_ajaran_id"`
+	NamaMateri    string `json:"nama_materi" validate:"required"`
+	Juz           int    `json:"juz" validate:"gte=0,lte=30"`
+	Urutan        int    `json:"urutan"`
+	Aktif         *bool  `json:"aktif"`
 }
 
-// GetMateriTahfizHandler — admin: ambil semua materi (aktif & nonaktif) per sekolah
+func resolveTaID(r *http.Request, explicitID int) int {
+	if explicitID > 0 {
+		return explicitID
+	}
+	if r != nil {
+		if raw := strings.TrimSpace(r.URL.Query().Get("tahun_ajaran_id")); raw != "" {
+			if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+				return parsed
+			}
+		}
+	}
+	return database.ResolveTahunAjaranIDFromRequest(database.DB, 0)
+}
+
+// GetMateriTahfizHandler — admin: ambil semua materi (aktif & nonaktif) per sekolah & tahun ajaran
 func GetMateriTahfizHandler(w http.ResponseWriter, r *http.Request) {
 	sekolahID, err := sekolahIDFromRequest(r)
 	if err != nil {
 		response.Error(w, http.StatusBadRequest, "ID Sekolah tidak valid", err)
 		return
 	}
+	taID := resolveTaID(r, 0)
 
 	var materi []models.MateriTahfiz
 	if err := database.DB.
-		Where("sekolah_id = ?", sekolahID).
+		Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, taID).
 		Order("juz ASC, urutan ASC, id ASC").
 		Find(&materi).Error; err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal mengambil daftar materi", err)
@@ -46,15 +62,16 @@ func GetMateriTahfizHandler(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, http.StatusOK, materi)
 }
 
-// GetMateriTahfizAktifHandler — guru: ambil materi aktif saja per sekolah (mendukung filter ?juz=26,27 atau ?jenis_penilaian=kelulusan)
+// GetMateriTahfizAktifHandler — guru: ambil materi aktif saja per sekolah & tahun ajaran (mendukung filter ?juz=26,27 atau ?jenis_penilaian=kelulusan)
 func GetMateriTahfizAktifHandler(w http.ResponseWriter, r *http.Request) {
 	sekolahID, err := sekolahIDFromRequest(r)
 	if err != nil {
 		response.Error(w, http.StatusBadRequest, "ID Sekolah tidak valid", err)
 		return
 	}
+	taID := resolveTaID(r, 0)
 
-	query := database.DB.Where("sekolah_id = ? AND aktif = ?", sekolahID, true)
+	query := database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND aktif = ?", sekolahID, taID, true)
 
 	juzParam := strings.TrimSpace(r.URL.Query().Get("juz"))
 	jenisPenilaian := strings.TrimSpace(r.URL.Query().Get("jenis_penilaian"))
@@ -73,7 +90,7 @@ func GetMateriTahfizAktifHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if jenisPenilaian == "kelulusan" {
 		var konfig models.KonfigurasiNilaiTahfiz
-		if err := database.DB.Where("sekolah_id = ? AND jenis_penilaian = ? AND aktif = ?", sekolahID, "kelulusan", true).First(&konfig).Error; err == nil && konfig.JuzKelulusan != "" {
+		if err := database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ? AND aktif = ?", sekolahID, taID, "kelulusan", true).First(&konfig).Error; err == nil && konfig.JuzKelulusan != "" {
 			parts := strings.Split(konfig.JuzKelulusan, ",")
 			var validJuz []string
 			for _, p := range parts {
@@ -116,11 +133,13 @@ func CreateMateriTahfizHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Jika urutan tidak dikirim, taruh di akhir
+	taID := resolveTaID(r, payload.TahunAjaranID)
+
+	// Jika urutan tidak dikirim, taruh di akhir tahun ajaran terkait
 	if payload.Urutan == 0 {
 		var maxUrutan int
 		database.DB.Model(&models.MateriTahfiz{}).
-			Where("sekolah_id = ?", sekolahID).
+			Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, taID).
 			Select("COALESCE(MAX(urutan), 0)").
 			Scan(&maxUrutan)
 		payload.Urutan = maxUrutan + 1
@@ -132,11 +151,12 @@ func CreateMateriTahfizHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	materi := models.MateriTahfiz{
-		SekolahID:  sekolahID,
-		NamaMateri: payload.NamaMateri,
-		Juz:        payload.Juz,
-		Urutan:     payload.Urutan,
-		Aktif:      *payload.Aktif,
+		SekolahID:     sekolahID,
+		TahunAjaranID: taID,
+		NamaMateri:    payload.NamaMateri,
+		Juz:           payload.Juz,
+		Urutan:        payload.Urutan,
+		Aktif:         *payload.Aktif,
 	}
 
 	if err := database.DB.Create(&materi).Error; err != nil {
@@ -195,10 +215,13 @@ func UpdateMateriTahfizHandler(w http.ResponseWriter, r *http.Request) {
 	if payload.NamaMateri != "" {
 		if payload.NamaMateri != existing.NamaMateri {
 			var count int64
-			database.DB.Model(&models.NilaiTahfizDetail{}).
+			qLock := database.DB.Model(&models.NilaiTahfizDetail{}).
 				Joins("JOIN nilai_tahfizs ON nilai_tahfiz_details.nilai_tahfiz_id = nilai_tahfizs.id").
-				Where("nilai_tahfiz_details.nama_materi = ? AND nilai_tahfizs.sekolah_id = ?", existing.NamaMateri, existing.SekolahID).
-				Count(&count)
+				Where("nilai_tahfiz_details.nama_materi = ? AND nilai_tahfizs.sekolah_id = ?", existing.NamaMateri, existing.SekolahID)
+			if existing.TahunAjaranID > 0 {
+				qLock = qLock.Where("nilai_tahfizs.tahun_ajaran_id = ?", existing.TahunAjaranID)
+			}
+			qLock.Count(&count)
 			if count > 0 {
 				response.Error(w, http.StatusConflict, "Nama materi tidak dapat diubah karena sudah memiliki rekaman nilai. Silakan buat materi baru atau ubah status menjadi Nonaktif.", errors.New("materi name is locked"))
 				return
@@ -253,10 +276,13 @@ func DeleteMateriTahfizHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var count int64
-	database.DB.Model(&models.NilaiTahfizDetail{}).
+	qLock := database.DB.Model(&models.NilaiTahfizDetail{}).
 		Joins("JOIN nilai_tahfizs ON nilai_tahfiz_details.nilai_tahfiz_id = nilai_tahfizs.id").
-		Where("nilai_tahfiz_details.nama_materi = ? AND nilai_tahfizs.sekolah_id = ?", materi.NamaMateri, materi.SekolahID).
-		Count(&count)
+		Where("nilai_tahfiz_details.nama_materi = ? AND nilai_tahfizs.sekolah_id = ?", materi.NamaMateri, materi.SekolahID)
+	if materi.TahunAjaranID > 0 {
+		qLock = qLock.Where("nilai_tahfizs.tahun_ajaran_id = ?", materi.TahunAjaranID)
+	}
+	qLock.Count(&count)
 
 	if count > 0 {
 		response.Error(w, http.StatusConflict, "Materi tidak dapat dihapus karena sudah memiliki data nilai siswa. Silakan edit dan ubah statusnya menjadi Nonaktif.", errors.New("materi is in use"))

@@ -8,6 +8,7 @@
   import KriteriaPenilaianBox from '$lib/components/rapor/KriteriaPenilaianBox.svelte';
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
+  import AlquranRaporTable from '$lib/components/rapor/AlquranRaporTable.svelte';
   import {
     computeTahfizAverageScore,
     extractSekolahKopConfig,
@@ -35,6 +36,8 @@
   let loading = $state(true);
   let error = $state('');
   let raporList = $state([]);
+  let indikators = $state([]);
+  let aktifSambungAyat = $state(false);
   let kriteriaPenilaian = $state([]);
   let periodFallback = $state({ semesterLabel: '', tahunAjaranLabel: '' });
 
@@ -112,12 +115,19 @@
 
   async function loadKonfigurasiTahfiz() {
     try {
-      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-tahfiz`, {
+      const taQuery = paramTaId ? `?tahun_ajaran_id=${paramTaId}` : '';
+      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-tahfiz${taQuery}`, {
         credentials: 'include'
       });
       if (res.ok) {
         const body = await res.json();
         kriteriaPenilaian = body.kriteria_penilaian || [];
+        if (Array.isArray(body.indikator_tahfiz)) {
+          indikators = body.indikator_tahfiz;
+        }
+        if (body.aktif_sambung_ayat != null) {
+          aktifSambungAyat = Boolean(body.aktif_sambung_ayat);
+        }
       }
     } catch {
       // Use fallback if fails
@@ -167,7 +177,7 @@
 
     if (jenisPenilaian === 'kelulusan') {
       try {
-        const mUrl = `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz?jenis_penilaian=kelulusan`;
+        const mUrl = `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz?jenis_penilaian=kelulusan${paramTaId ? `&tahun_ajaran_id=${paramTaId}` : ''}`;
         const mRes = await fetch(mUrl, {
           credentials: 'include'
         });
@@ -181,12 +191,18 @@
                   nama_materi: m.nama_materi,
                   juz: m.juz,
                   urutan: m.urutan,
-                  skor_hafalan: 0,
-                  skor_kelancaran: 0,
-                  skor_mad: 0,
-                  skor_tajwid: 0,
-                  skor_makharijul_huruf: 0,
-                  total_poin: 0
+                  total_poin: 0,
+                  skors: indikators
+                    .filter((i) => i.aktif !== false)
+                    .map((i) => ({
+                      indikator_id: i.id,
+                      kode_indikator: i.kode,
+                      nama_indikator: i.nama,
+                      skor_min: i.skor_min ?? 0,
+                      skor_maks: i.skor_maks ?? 100,
+                      urutan: i.urutan ?? 0,
+                      skor: 0
+                    }))
                 }
               );
               return r;
@@ -218,11 +234,6 @@
     
     const mSize = localStorage.getItem('ttdMusyrifSize_global');
     if (mSize) ttdMusyrifSize = parseInt(mSize) || 100;
-
-    if (raporList.length > 0 && raporList[0].sekolah) {
-      const s = raporList[0].sekolah;
-      // Removed custom state mapping, we'll use raporData.sekolah directly in the template
-    }
   }
 
   function formatTanggal() {
@@ -431,10 +442,8 @@
     <!-- Render all students -->
     {#each raporList as raporData}
       {@const details = raporData.details || []}
-      {@const totalPoin = details.reduce((sum, d) => sum + (d.total_poin || 0), 0)}
-      {@const maxPoin = details.length * 25}
       {@const hasScoredData = hasScoredDetailRows(raporData.nilai, details)}
-      {@const averageScore = computeTahfizAverageScore(raporData.nilai, details, { version: 'v1' })}
+      {@const averageScore = computeTahfizAverageScore(raporData.nilai, details, { divisor: jenisPenilaian === 'kelulusan' ? details.length : null })}
 
       <!-- A4 Paper Container -->
       <div class="page" id="rapor-container-{raporData.siswa.id}">
@@ -462,53 +471,15 @@
             predicate={getPredicate(averageScore, hasScoredData)}
           />
 
-          {#if details.length > 0}
-            <table id="tahfiz-table">
-              <thead>
-                <tr>
-                  <th rowspan="2">No</th>
-                  <th rowspan="2" class="text-left">Nama Surah</th>
-                  <th colspan="5">Kategori Penilaian</th>
-                  <th rowspan="2">Total Poin</th>
-                </tr>
-                <tr>
-                  <th class="col-kategori">Hafalan</th>
-                  <th class="col-kategori">Kelancaran</th>
-                  <th class="col-kategori">Mad</th>
-                  <th class="col-kategori">Tajwid</th>
-                  <th class="col-kategori">Makharij</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each details as row, index (index)}
-                  <tr>
-                    <td>{index + 1}</td>
-                    <td class="text-left">{row.nama_materi}</td>
-                    <td>{row.skor_hafalan || 0}</td>
-                    <td>{row.skor_kelancaran || 0}</td>
-                    <td>{row.skor_mad || 0}</td>
-                    <td>{row.skor_tajwid || 0}</td>
-                    <td>{row.skor_makharijul_huruf || 0}</td>
-                    <td>{row.total_poin || 0}</td>
-                  </tr>
-                {/each}
-              </tbody>
-              <tbody>
-                <tr class="tfoot-row">
-                  <td colspan="7" class="tfoot-label">Total Poin Diperoleh</td>
-                  <td class="tfoot-value">{totalPoin} / {maxPoin}</td>
-                </tr>
-                <tr class="tfoot-row">
-                  <td colspan="7" class="tfoot-label">Rata-rata Nilai (Skala 100)</td>
-                  <td class="tfoot-value">{averageScore}</td>
-                </tr>
-              </tbody>
-            </table>
-          {:else}
-            <div class="empty-state-message">
-              <p>Belum ada data nilai tahfiz untuk siswa ini.</p>
-            </div>
-          {/if}
+          <AlquranRaporTable
+            {details}
+            {indikators}
+            nilaiHeader={raporData.nilai}
+            sambungAyat={raporData.sambung_ayat || []}
+            {aktifSambungAyat}
+            divisor={jenisPenilaian === 'kelulusan' ? details.length : null}
+            emptyMessage="Belum ada data nilai tahfiz untuk siswa ini."
+          />
 
           <!-- Wrapper Footer Rapor supaya tidak terpotong -->
           <div style="page-break-inside: avoid; break-inside: avoid;">
@@ -695,20 +666,6 @@
     margin: 100px auto;
   }
 
-  .empty-state-message {
-    text-align: center;
-    padding: 2rem;
-    border: 1px dashed #cbd5e1;
-    border-radius: 0.5rem;
-    color: #64748b;
-    font-size: 0.9rem;
-    margin-bottom: 1.5rem;
-  }
-
-  .empty-state-message p {
-    margin: 0;
-  }
-
   .page {
     width: var(--print-width);
     min-height: var(--print-height);
@@ -748,66 +705,6 @@
     font-size: 0.95rem;
     font-weight: 600;
     color: #404040;
-  }
-
-  #tahfiz-table {
-    width: 99.8%;
-    border-collapse: collapse;
-    font-size: 9.5pt;
-    margin-bottom: 1.5rem;
-    border-top: 1px solid #000;
-    border-left: 1px solid #000;
-    
-  }
-
-  #tahfiz-table th,
-  #tahfiz-table td {
-    border: none;
-    border-bottom: 1px solid #000;
-    border-right: 1px solid #000;
-    padding: 4px 6px;
-    text-align: center;
-    color: #000;
-  }
-
-  #tahfiz-table th {
-    background: #f9fafb;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    font-size: 8.5pt;
-  }
-
-  #tahfiz-table th.col-kategori {
-    width: 12%;
-    font-size: 7.5pt;
-  }
-
-  .tfoot-row td {
-    border: none;
-    border-bottom: 1px solid #000;
-    border-right: 1px solid #000;
-    padding: 5px 8px;
-    font-weight: 700;
-    background: #f9fafb;
-  }
-
-  .tfoot-label {
-    text-align: right;
-    font-size: 9pt;
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
-  }
-
-  .tfoot-value {
-    text-align: center;
-    font-size: 10pt;
-    font-weight: 800;
-    color: #111827;
-  }
-
-  .text-left {
-    text-align: left !important;
   }
 
   .report-footer {
@@ -855,12 +752,6 @@
     }
     .no-print {
       display: none !important;
-    }
-    thead {
-      display: table-header-group;
-    }
-    tr {
-      page-break-inside: avoid;
     }
   }
 

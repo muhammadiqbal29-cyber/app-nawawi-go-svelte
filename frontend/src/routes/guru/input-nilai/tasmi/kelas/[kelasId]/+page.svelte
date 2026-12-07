@@ -64,8 +64,7 @@
       const params = new SvelteURLSearchParams({
         mata_pelajaran: 'Ujian Tasmi',
         jenis_penilaian: jenisPenilaian,
-        rombel,
-        versi: 'v1'
+        rombel
       });
       if (tahunAjaranId) params.append('tahun_ajaran_id', tahunAjaranId);
       if (semesterId) params.append('semester_id', semesterId);
@@ -125,7 +124,8 @@
     <div class="student-list">
       {#each filteredSiswa as siswa (siswa.id)}
         {@const tasmiData = nilaiMap[`${siswa.id}_Ujian Tasmi`]}
-        {@const tahapList = Array.isArray(tasmiData?.tahap_v1) ? tasmiData.tahap_v1 : []}
+        {@const rawTahaps = Array.isArray(tasmiData?.tahap) && tasmiData.tahap.length > 0 ? tasmiData.tahap : (Array.isArray(tasmiData?.tahap_v1) ? tasmiData.tahap_v1 : tasmiData?.tahap_v2)}
+        {@const tahapList = Array.isArray(rawTahaps) ? rawTahaps : []}
         {@const sudahDinilai = tahapList.length > 0}
         {@const targetTahap = sudahDinilai ? Math.max(...tahapList) : 1}
         <div class="student-row">
@@ -378,42 +378,7 @@
     }
   }
 
-  /* --- Mobile Card Layout Injected --- */
   @media (max-width: 768px) {
-    .table-container {
-      background: transparent !important;
-      border: none !important;
-      box-shadow: none !important;
-      padding: 0 !important;
-    }
-    .data-table, .data-table tbody, .data-table tr, .data-table td {
-      display: block;
-      width: 100%;
-    }
-    .data-table thead {
-      display: none;
-    }
-    .data-table tr {
-      margin-bottom: 1.25rem;
-      border: 1px solid #cbd5e1;
-      border-radius: 12px;
-      background: #fff;
-      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
-      overflow: hidden;
-    }
-    .data-table td {
-      padding: 1rem;
-      border-bottom: 1px solid #f1f5f9;
-      text-align: left !important;
-    }
-    .data-table td:last-child {
-      border-bottom: none;
-      background-color: #f8fafc;
-    }
-    .siswa-nama {
-      font-size: 1.1rem;
-      color: #0f172a;
-    }
     .page-header-actions {
       flex-direction: column;
       align-items: stretch;

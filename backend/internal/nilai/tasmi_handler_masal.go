@@ -1,12 +1,9 @@
 package nilai
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 
-	"github.com/gorilla/mux"
 	"gorm.io/gorm"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/models"
@@ -14,132 +11,78 @@ import (
 )
 
 func GetNilaiTasmiMasalHandler(w http.ResponseWriter, r *http.Request) {
-	vars := mux.Vars(r)
-	kelasID, err := strconv.Atoi(vars["kelas_id"])
-	if err != nil {
-		response.Error(w, http.StatusBadRequest, "ID Kelas tidak valid", err)
+	ctx, ok := loadMasalContextWithDefaultMapel(w, r, "Ujian Tasmi")
+	if !ok {
 		return
 	}
-
-	rombel := r.URL.Query().Get("rombel")
-	taID, _ := strconv.Atoi(r.URL.Query().Get("tahun_ajaran_id"))
-	if taID == 0 {
-		var ta models.TahunAjaran
-		if err := database.DB.Where("status = ?", "Active").First(&ta).Error; err != nil {
-			response.Error(w, http.StatusBadRequest, "tahun ajaran aktif tidak tersedia", err)
-			return
-		}
-		taID = ta.ID
-	}
-
-	semID, _ := strconv.Atoi(r.URL.Query().Get("semester_id"))
-	if semID == 0 {
-		var sem models.Semester
-		if err := database.DB.Where("tahun_ajaran_id = ? AND status_aktif = ?", taID, true).First(&sem).Error; err != nil {
-			response.Error(w, http.StatusBadRequest, "semester aktif tidak tersedia", err)
-			return
-		}
-		semID = sem.ID
-	}
-
-	jenisPenilaian := r.URL.Query().Get("jenis_penilaian")
-	if jenisPenilaian == "" {
-		jenisPenilaian = JenisPenilaianSemester
-	}
-	jenisPenilaian = normalizeJenisPenilaian(jenisPenilaian)
-	if err := validateJenisPenilaian(jenisPenilaian); err != nil {
-		response.Error(w, http.StatusBadRequest, err.Error(), err)
-		return
-	}
-
-	mapel := strings.TrimSpace(r.URL.Query().Get("mata_pelajaran"))
-	if mapel == "" {
-		mapel = "Ujian Tasmi"
-	}
-	
 	tahap, _ := strconv.Atoi(r.URL.Query().Get("tahap"))
 	if tahap == 0 {
-		tahap = 1 // Default tahap 1
+		tahap = 1
 	}
 
-	var riwayatList []models.RiwayatKelas
-	query := database.DB.Where("kelas_id = ? AND tahun_ajaran_id = ?", kelasID, taID)
-	if rombel != "" && rombel != "__kosong__" {
-		query = query.Where("rombel = ?", rombel)
-	} else if rombel == "__kosong__" {
-		query = query.Where("(rombel = '' OR rombel IS NULL)")
-	}
-
-	if err := query.Find(&riwayatList).Error; err != nil {
-		response.Error(w, http.StatusInternalServerError, "Gagal mengambil daftar siswa", err)
+	results := make([]map[string]interface{}, 0, len(ctx.riwayatList))
+	if len(ctx.riwayatList) == 0 {
+		response.JSON(w, http.StatusOK, results)
 		return
 	}
 
-	var results []map[string]interface{}
+	var headers []models.NilaiTasmi
+	if err := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
+		return db.Order("urutan ASC, id ASC")
+	}).Preload("Details.Skors", func(db *gorm.DB) *gorm.DB {
+		return db.Order("urutan ASC, id ASC")
+	}).Where(
+		"siswa_id IN ? AND sekolah_id IN ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ? AND tahap = ?",
+		ctx.siswaIDs, ctx.sekolahIDs, ctx.taID, ctx.semID, ctx.jenisPenilaian, ctx.mapel, tahap,
+	).Order("id ASC").Find(&headers).Error; err != nil {
+		response.Error(w, http.StatusInternalServerError, "Gagal mengambil nilai tasmi masal", err)
+		return
+	}
 
-	for _, riwayat := range riwayatList {
-		var siswa models.Siswa
-		if err := database.DB.First(&siswa, riwayat.SiswaID).Error; err != nil {
+	syncTasmiListPredikats(database.DB, headers)
+	indikatorsBySchool, _ := loadSchoolAlquranMasalMetadata(ctx.sekolahIDs, ctx.taID)
+
+	headerByKey := make(map[tahfizMasalKey]models.NilaiTasmi, len(headers))
+	for _, h := range headers {
+		key := tahfizMasalKey{siswaID: h.SiswaID, sekolahID: h.SekolahID}
+		if _, exists := headerByKey[key]; !exists {
+			headerByKey[key] = h
+		}
+	}
+
+	for _, riwayat := range ctx.riwayatList {
+		siswa, found := ctx.siswaByID[riwayat.SiswaID]
+		if !found {
 			continue
 		}
+		inds := indikatorsBySchool[riwayat.SekolahID]
+		key := tahfizMasalKey{siswaID: siswa.ID, sekolahID: riwayat.SekolahID}
+		header, foundHeader := headerByKey[key]
 
-		var header models.NilaiTasmi
-		err := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
-			return db.Order("urutan ASC, id ASC")
-		}).Where(
-			"siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ? AND tahap = ?",
-			siswa.ID, riwayat.SekolahID, taID, semID, jenisPenilaian, mapel, tahap,
-		).First(&header).Error
-
-		var sekolah models.Sekolah
-		database.DB.First(&sekolah, riwayat.SekolahID)
-
-		var kelas models.Kelas
-		database.DB.First(&kelas, kelasID)
-
-		var semester models.Semester
-		database.DB.First(&semester, semID)
-		var tahunAjaran models.TahunAjaran
-		database.DB.First(&tahunAjaran, taID)
-
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				results = append(results, map[string]interface{}{
-					"nilai":           nil,
-					"details":         []models.NilaiTasmiDetail{},
-					"siswa":           siswa,
-					"riwayat":         riwayat,
-					"sekolah":         sekolah,
-					"kelas":           kelas,
-					"semester":        semester,
-					"tahun_ajaran":    tahunAjaran,
-					"sekolah_id":      riwayat.SekolahID,
-					"tahun_ajaran_id": taID,
-					"semester_id":     semID,
-					"jenis_penilaian": jenisPenilaian,
-					"mata_pelajaran":  mapel,
-					"tahap":           tahap,
-				})
+		var nilaiVal interface{}
+		var detailsVal interface{} = []models.NilaiTasmiDetail{}
+		if foundHeader {
+			nilaiVal = header
+			if header.Details != nil {
+				detailsVal = header.Details
 			}
-			continue
 		}
-
-		syncHeaderPredikat(database.DB, &models.NilaiTasmi{}, header.ID, header.SekolahID, header.JenisPenilaian, header.JumlahMateri, header.NilaiAkhir, &header.Predikat, nil)
 
 		results = append(results, map[string]interface{}{
-			"nilai":           header,
-			"details":         header.Details,
+			"nilai":           nilaiVal,
+			"details":         detailsVal,
+			"indikators":      inds,
 			"siswa":           siswa,
 			"riwayat":         riwayat,
-			"sekolah":         sekolah,
-			"kelas":           kelas,
-			"semester":        semester,
-			"tahun_ajaran":    tahunAjaran,
+			"sekolah":         ctx.sekolahByID[riwayat.SekolahID],
+			"kelas":           ctx.kelas,
+			"semester":        ctx.semester,
+			"tahun_ajaran":    ctx.tahunAjaran,
 			"sekolah_id":      riwayat.SekolahID,
-			"tahun_ajaran_id": taID,
-			"semester_id":     semID,
-			"jenis_penilaian": jenisPenilaian,
-			"mata_pelajaran":  mapel,
+			"tahun_ajaran_id": ctx.taID,
+			"semester_id":     ctx.semID,
+			"jenis_penilaian": ctx.jenisPenilaian,
+			"mata_pelajaran":  ctx.mapel,
 			"tahap":           tahap,
 		})
 	}

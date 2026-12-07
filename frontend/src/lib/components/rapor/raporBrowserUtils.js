@@ -140,55 +140,21 @@ async function fetchJsonCandidate(url) {
 export async function fetchTahsinWithVersionFallback({
   apiUrl,
   pathV1,
-  pathV2,
-  queryString = '',
-  preferV2 = null,
-  hasDataFn = hasTahsinSingleData
+  queryString = ''
 }) {
   const qs = queryString ? `?${queryString}` : '';
-  const candidates =
-    preferV2 === false
-      ? [
-          { version: 'v1', url: `${apiUrl}${pathV1}${qs}` },
-          { version: 'v2', url: `${apiUrl}${pathV2}${qs}` }
-        ]
-      : [
-          { version: 'v2', url: `${apiUrl}${pathV2}${qs}` },
-          { version: 'v1', url: `${apiUrl}${pathV1}${qs}` }
-        ];
-
-  const primary = await fetchJsonCandidate(candidates[0].url);
-  if (primary.ok && hasDataFn(primary.data)) {
-    return { ok: true, res: primary.res, data: primary.data, version: candidates[0].version };
-  }
-
-  const secondary = await fetchJsonCandidate(candidates[1].url);
-  if (secondary.ok && hasDataFn(secondary.data)) {
-    return { ok: true, res: secondary.res, data: secondary.data, version: candidates[1].version };
-  }
-
-  const fallback = primary.ok
-    ? { candidate: candidates[0], payload: primary }
-    : secondary.ok
-      ? { candidate: candidates[1], payload: secondary }
-      : null;
-
-  if (fallback) {
-    const sekolahObj = Array.isArray(fallback.payload.data)
-      ? fallback.payload.data.find((item) => item?.sekolah)?.sekolah
-      : fallback.payload.data?.sekolah;
-    const detectedV2 = resolveTahsinV2Preference({ sekolah: sekolahObj });
-    const resolvedVersion =
-      detectedV2 === true ? 'v2' : detectedV2 === false ? 'v1' : fallback.candidate.version;
+  const primary = await fetchJsonCandidate(`${apiUrl}${pathV1}${qs}`);
+  if (primary.ok) {
+    const firstItem = Array.isArray(primary.data) ? primary.data[0] : primary.data;
+    const skorMaks = Number(firstItem?.skor_maks ?? firstItem?.nilai?.skor_maks ?? 100);
     return {
       ok: true,
-      res: fallback.payload.res,
-      data: fallback.payload.data,
-      version: resolvedVersion
+      res: primary.res,
+      data: primary.data,
+      version: skorMaks <= 5 ? 'v1' : 'v2'
     };
   }
-
-  return { ok: false, res: secondary.res || primary.res, data: null, version: candidates[0].version };
+  return { ok: false, res: primary.res, data: null, version: null };
 }
 
 export async function fetchTahsinStatusMap(apiUrl, kelas, state) {
@@ -312,15 +278,13 @@ export async function fetchKeseharianStatusMap(apiUrl, kelas, state) {
   return map;
 }
 
-export function createTahfizStatusLoader({ version = 'v1', jenisPenilaian = 'semester' } = {}) {
-  const endpoint = version === 'v2' ? 'tahfiz-v2-masal' : 'tahfiz-masal';
-
+export function createTahfizStatusLoader({ jenisPenilaian = 'semester' } = {}) {
   return async function loadTahfizStatusMap(apiUrl, kelas, state) {
     const params = buildRaporQueryParams(kelas, state, {
       jenis_penilaian: jenisPenilaian,
       mata_pelajaran: 'Tahfiz'
     });
-    const res = await fetch(`${apiUrl}/api/guru/kelas/${kelas.id}/${endpoint}?${params.toString()}`, {
+    const res = await fetch(`${apiUrl}/api/guru/kelas/${kelas.id}/tahfiz-masal?${params.toString()}`, {
       credentials: 'include'
     });
     if (!res.ok) return {};
@@ -337,16 +301,9 @@ export function createTahfizStatusLoader({ version = 'v1', jenisPenilaian = 'sem
         details.length > 0 || Number(header.nilai_akhir) > 0 || Boolean(header.juz_yang_diujikan);
       if (!hasNilai) continue;
 
-      const totalPoin = details.reduce((sum, d) => sum + Number(d.total_poin || 0), 0);
       let avg = 0;
       if (header.nilai_akhir !== undefined && header.nilai_akhir !== null) {
         avg = Number(header.nilai_akhir);
-      } else if (details.length > 0) {
-        if (version === 'v2') {
-          avg = totalPoin / 3 / details.length;
-        } else {
-          avg = (totalPoin * 4) / details.length;
-        }
       }
 
       let primary = 'Sudah Ujian';
@@ -370,14 +327,12 @@ export function createTahfizStatusLoader({ version = 'v1', jenisPenilaian = 'sem
   };
 }
 
-export function createTasmiStatusLoader({ version = 'v1' } = {}) {
-  const endpoint = version === 'v2' ? 'rekap-tasmi-v2' : 'rekap-tasmi';
-
+export function createTasmiStatusLoader() {
   return async function loadTasmiStatusMap(apiUrl, kelas, state) {
     const params = buildRaporQueryParams(kelas, state, {
       kelas_id: String(kelas.id)
     });
-    const res = await fetch(`${apiUrl}/api/guru/kelas/${kelas.id}/${endpoint}?${params.toString()}`, {
+    const res = await fetch(`${apiUrl}/api/guru/kelas/${kelas.id}/rekap-tasmi?${params.toString()}`, {
       credentials: 'include'
     });
     if (!res.ok) return {};

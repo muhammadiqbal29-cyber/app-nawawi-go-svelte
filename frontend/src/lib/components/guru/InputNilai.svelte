@@ -37,7 +37,7 @@
   // OFFLINE-FIRST: Simpan ke localStorage saat ada data
   $effect(() => {
     if (typeof window !== 'undefined' && kelasList.length > 0 && sekolahId) {
-      const cacheKey = `siakad_offline_kelas_${sekolahId}_${guruState.activeTahunId}_${guruState.activeSemesterId}_${currentTab}_${isV2 ? 'v2' : 'v1'}`;
+      const cacheKey = `siakad_offline_kelas_${sekolahId}_${guruState.activeTahunId}_${guruState.activeSemesterId}_${currentTab}`;
       localStorage.setItem(cacheKey, JSON.stringify(kelasList));
     }
   });
@@ -46,12 +46,11 @@
 
   async function loadKelas(jenisPenilaian = selectedJenisPenilaian(), taId = guruState.activeTahunId, semId = guruState.activeSemesterId) {
     const reqToken = ++loadToken;
-    const versi = isV2 ? 'v2' : 'v1';
     kelasList = [];
 
     // 0. OFFLINE-FIRST UX (Stale-While-Revalidate)
     if (typeof window !== 'undefined' && sekolahId) {
-      const cacheKey = `siakad_offline_kelas_${sekolahId}_${taId}_${semId}_${currentTab}_${versi}`;
+      const cacheKey = `siakad_offline_kelas_${sekolahId}_${taId}_${semId}_${currentTab}`;
       const cached = localStorage.getItem(cacheKey);
       if (cached) {
         try {
@@ -71,7 +70,7 @@
     }
     error = '';
     try {
-      const params = new SvelteURLSearchParams({ jenis_penilaian: jenisPenilaian, versi });
+      const params = new SvelteURLSearchParams({ jenis_penilaian: jenisPenilaian });
       if (taId) params.append('tahun_ajaran_id', taId);
       if (semId) params.append('semester_id', semId);
       const mapelName = currentTab === 'tasmi' ? 'Ujian Tasmi' : (currentTab === 'tahsin' ? 'Tahsin' : 'Tahfiz');
@@ -102,7 +101,6 @@
   }
 
   async function hydrateJumlahSiswa(jenisPenilaian = selectedJenisPenilaian(), taId = guruState.activeTahunId, semId = guruState.activeSemesterId, reqToken = loadToken) {
-    const versi = isV2 ? 'v2' : 'v1';
     for (const kelas of kelasList) {
       if (reqToken !== loadToken) return;
       if (Number(kelas.jumlah_siswa || 0) > 0) continue;
@@ -112,8 +110,7 @@
         const params = new SvelteURLSearchParams({
           mata_pelajaran: checkMapel,
           jenis_penilaian: jenisPenilaian,
-          rombel: kelas.rombel || '__kosong__',
-          versi
+          rombel: kelas.rombel || '__kosong__'
         });
         if (taId) params.append('tahun_ajaran_id', taId);
         if (semId) params.append('semester_id', semId);
@@ -185,13 +182,11 @@
     });
     if (guruState.activeTahunId) params.append('tahun_ajaran_id', guruState.activeTahunId);
     if (guruState.activeSemesterId) params.append('semester_id', guruState.activeSemesterId);
-    let basePath = isV2 ? '/guru/input-nilai/tahfiz-v2' : '/guru/input-nilai/tahfiz';
+    let basePath = '/guru/input-nilai/tahfiz';
     if (currentTab === 'tasmi') {
-      basePath = isV2 ? '/guru/input-nilai/tasmi-v2' : '/guru/input-nilai/tasmi';
+      basePath = '/guru/input-nilai/tasmi';
     } else if (currentTab === 'tahsin') {
-      basePath = isV2 ? '/guru/input-nilai/tahsin-v2' : '/guru/input-nilai/tahsin';
-    } else if (currentTab === 'kelulusan') {
-      basePath = isV2 ? '/guru/input-nilai/tahfiz-v2' : '/guru/input-nilai/tahfiz';
+      basePath = '/guru/input-nilai/tahsin';
     }
     return `${basePath}/kelas/${kelas.id}?${params.toString()}`;
   }

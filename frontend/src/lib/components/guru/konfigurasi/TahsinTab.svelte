@@ -3,7 +3,7 @@
   import { toastStore } from '$lib/toast.svelte.js';
   import { modalStore } from '$lib/modal.svelte.js';
 
-  let { sekolahId } = $props();
+  let { sekolahId, tahunAjaranId = 0, tahsinSkorMin = 1, tahsinSkorMaks = 100, isAdmin = false } = $props();
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -78,23 +78,25 @@
 
   // Load Data
   $effect(() => {
+    const _taId = tahunAjaranId;
     if (sekolahId) {
       searchQuery = '';
       selectedJilid = 1;
       showModalIndikator = false;
       showModalJilid = false;
-      loadData();
+      loadData(_taId);
     }
   });
 
-  async function loadData() {
+  async function loadData(explicitTaId = tahunAjaranId) {
     if (!sekolahId) return;
     loading = true;
     error = '';
     try {
+      const taQuery = Number(explicitTaId) > 0 ? `?tahun_ajaran_id=${Number(explicitTaId)}` : '';
       const [resJilid, resIndikator] = await Promise.all([
-        fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahsin/jilid`, { credentials: 'include' }),
-        fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahsin/indikator`, { credentials: 'include' })
+        fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahsin/jilid${taQuery}`, { credentials: 'include' }),
+        fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahsin/indikator${taQuery}`, { credentials: 'include' })
       ]);
 
       if (!resJilid.ok) {
@@ -166,6 +168,7 @@
       const method = isEditingIndikator ? 'PUT' : 'POST';
 
       const payload = {
+        tahun_ajaran_id: Number(tahunAjaranId) || undefined,
         jilid: Number(formIndikator.jilid) || 1,
         kode: trimmedKode,
         indikator: trimmedIndikator,
@@ -265,6 +268,7 @@
     saving = true;
     try {
       const payload = {
+        tahun_ajaran_id: Number(tahunAjaranId) || undefined,
         nama_jilid: (formJilid.nama_jilid || '').trim(),
         fokus: (formJilid.fokus || '').trim(),
         kriteria_kelulusan: (formJilid.kriteria_kelulusan || '').trim()
@@ -307,7 +311,8 @@
 
     saving = true;
     try {
-      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahsin/reset-template`, {
+      const taQuery = Number(tahunAjaranId) > 0 ? `?tahun_ajaran_id=${Number(tahunAjaranId)}` : '';
+      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahsin/reset-template${taQuery}`, {
         method: 'POST',
         credentials: 'include'
       });
@@ -342,6 +347,18 @@
       <p class="config-subtitle">
         Kelola standar indikator penilaian, fokus pembelajaran, dan kriteria kelulusan per jilid (Iqro 1 s.d 6).
       </p>
+      <div class="scale-readonly-row">
+        <span class="scale-pill">
+          Skala Nilai Aktif: <strong>{tahsinSkorMin} – {tahsinSkorMaks}</strong>
+        </span>
+        {#if isAdmin}
+          <a href="/admin/konfigurasi-alquran?sekolah_id={sekolahId}{tahunAjaranId ? `&tahun_ajaran_id=${tahunAjaranId}` : ''}" class="scale-admin-link">
+            Ubah Skala di Admin →
+          </a>
+        {:else}
+          <span class="scale-muted">(Diatur oleh Admin)</span>
+        {/if}
+      </div>
     </div>
     <div class="config-actions">
       <button
@@ -361,6 +378,12 @@
 
   {#if error}
     <div class="alert-error">{error}</div>
+  {/if}
+
+  {#if !loading && !error && jilidList.length === 0 && indikatorList.length === 0}
+    <div class="alert-error" style="background: #fffbeb; border-color: #f59e0b; color: #92400e;">
+      Belum ada jilid dan indikator Tahsin pada tahun ajaran ini. Silakan minta Admin menyalin dari tahun sebelumnya di halaman Konfigurasi Al-Qur'an, atau klik <strong>Reset ke Template Standar</strong> untuk memakai template Iqro 1–6.
+    </div>
   {/if}
 
   <!-- JILID SELECTOR TABS -->
@@ -1314,5 +1337,37 @@
     border-radius: 8px;
     font-size: 0.85rem;
     font-weight: 600;
+  }
+
+  .scale-readonly-row {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+    margin-top: 0.45rem;
+  }
+  .scale-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.25rem 0.65rem;
+    border-radius: 999px;
+    background: #f0fdfa;
+    border: 1px solid #99f6e4;
+    color: #115e59;
+    font-size: 0.8rem;
+  }
+  .scale-admin-link {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: #0d9488;
+    text-decoration: none;
+  }
+  .scale-admin-link:hover {
+    text-decoration: underline;
+  }
+  .scale-muted {
+    font-size: 0.78rem;
+    color: #64748b;
   }
 </style>

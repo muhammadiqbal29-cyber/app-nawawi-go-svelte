@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gorilla/mux"
+	"gorm.io/gorm"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/middleware"
 	"siakad-nawawi-be/internal/models"
@@ -17,31 +18,20 @@ import (
 	"sort"
 )
 
-func hasScoredTahfizV1Details(details []models.NilaiTahfizDetail) bool {
-	for _, d := range details {
-		if d.SkorHafalan != nil || d.SkorKelancaran != nil || d.SkorMad != nil || d.SkorTajwid != nil || d.SkorMakharijulHuruf != nil {
-			return true
-		}
-	}
-	return false
-}
-
-func hasScoredTahfizV2Data(details []models.NilaiTahfizDetailV2, sambung []models.NilaiTahfizSambungAyatV2) bool {
+func hasScoredTahfizData(details []models.NilaiTahfizDetail, sambung []models.NilaiTahfizSambungAyat) bool {
 	for _, sa := range sambung {
 		if sa.Nilai != nil || strings.TrimSpace(sa.Predikat) != "" {
 			return true
 		}
 	}
 	for _, d := range details {
-		if d.SkorKelancaran != nil || d.SkorTajwid != nil || d.SkorMakharijulHuruf != nil {
-			return true
+		if len(d.Skors) > 0 {
+			for _, sk := range d.Skors {
+				if sk.Skor != nil {
+					return true
+				}
+			}
 		}
-	}
-	return false
-}
-
-func hasScoredTasmiV1Details(details []models.NilaiTasmiDetail) bool {
-	for _, d := range details {
 		if d.SkorHafalan != nil || d.SkorKelancaran != nil || d.SkorMad != nil || d.SkorTajwid != nil || d.SkorMakharijulHuruf != nil {
 			return true
 		}
@@ -49,9 +39,16 @@ func hasScoredTasmiV1Details(details []models.NilaiTasmiDetail) bool {
 	return false
 }
 
-func hasScoredTasmiV2Details(details []models.NilaiTasmiDetailV2) bool {
+func hasScoredTasmiData(details []models.NilaiTasmiDetail) bool {
 	for _, d := range details {
-		if d.SkorKelancaran != nil || d.SkorTajwid != nil || d.SkorMakharijulHuruf != nil {
+		if len(d.Skors) > 0 {
+			for _, sk := range d.Skors {
+				if sk.Skor != nil {
+					return true
+				}
+			}
+		}
+		if d.SkorHafalan != nil || d.SkorKelancaran != nil || d.SkorMad != nil || d.SkorTajwid != nil || d.SkorMakharijulHuruf != nil {
 			return true
 		}
 	}
@@ -143,89 +140,59 @@ func GetNilaiByKelasHandler(w http.ResponseWriter, r *http.Request) {
 		siswaIDs = append(siswaIDs, s.SiswaID)
 	}
 
-	// Buat map untuk lookup cepat
 	nilaiMap := make(map[string]interface{})
-	versi := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("versi")))
 
 	if len(siswaIDs) > 0 {
 		if mapel == "Ujian Tahfiz" || mapel == "Tahfiz" {
-			if versi != "v2" {
-				var tahfizList []models.NilaiTahfiz
-				if err := database.DB.Preload("Details").
-					Where("tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND siswa_id IN ?", taID, semID, jenisPenilaian, siswaIDs).
-					Find(&tahfizList).Error; err == nil {
-					for i := range tahfizList {
-						n := &tahfizList[i]
-						if !hasScoredTahfizV1Details(n.Details) {
-							continue
-						}
-						_ = syncSemesterTahfizHeaderIfStale(database.DB, n)
-						key := strconv.Itoa(n.SiswaID) + "_" + n.MataPelajaran
-						nilaiMap[key] = *n
-						nilaiMap[strconv.Itoa(n.SiswaID)+"_TahfizV1"] = *n
+			var tahfizList []models.NilaiTahfiz
+			if err := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
+				return db.Order("urutan ASC, id ASC")
+			}).Preload("Details.Skors", func(db *gorm.DB) *gorm.DB {
+				return db.Order("urutan ASC, id ASC")
+			}).Preload("SambungAyat", func(db *gorm.DB) *gorm.DB {
+				return db.Order("juz ASC, id ASC")
+			}).Where("tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND siswa_id IN ?", taID, semID, jenisPenilaian, siswaIDs).
+				Find(&tahfizList).Error; err == nil {
+				for i := range tahfizList {
+					n := &tahfizList[i]
+					if !hasScoredTahfizData(n.Details, n.SambungAyat) {
+						continue
 					}
-				}
-			}
-
-			if versi != "v1" {
-				var tahfizV2List []models.NilaiTahfizV2
-				if err := database.DB.Preload("Details").Preload("SambungAyat").
-					Where("tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND siswa_id IN ?", taID, semID, jenisPenilaian, siswaIDs).
-					Find(&tahfizV2List).Error; err == nil {
-					for i := range tahfizV2List {
-						n := &tahfizV2List[i]
-						if !hasScoredTahfizV2Data(n.Details, n.SambungAyat) {
-							continue
-						}
-						_ = syncSemesterTahfizV2HeaderIfStale(database.DB, n)
-						nilaiMap[strconv.Itoa(n.SiswaID)+"_TahfizV2"] = *n
-					}
+					_ = syncSemesterTahfizHeaderIfStale(database.DB, n)
+					key := strconv.Itoa(n.SiswaID) + "_" + n.MataPelajaran
+					nilaiMap[key] = *n
+					nilaiMap[strconv.Itoa(n.SiswaID)+"_TahfizV1"] = *n
+					nilaiMap[strconv.Itoa(n.SiswaID)+"_TahfizV2"] = *n
 				}
 			}
 		} else if mapel == "Ujian Tasmi" || mapel == "Tasmi" {
 			type TasmiStatus struct {
+				Tahap   []int `json:"tahap"`
 				TahapV1 []int `json:"tahap_v1"`
 				TahapV2 []int `json:"tahap_v2"`
 			}
 			statusMap := make(map[string]*TasmiStatus)
 
-			if versi != "v2" {
-				var tasmi1 []models.NilaiTasmi
-				database.DB.Preload("Details").
-					Where("tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND siswa_id IN ?", taID, semID, jenisPenilaian, siswaIDs).
-					Find(&tasmi1)
+			var tasmiList []models.NilaiTasmi
+			database.DB.Preload("Details.Skors").
+				Where("tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND siswa_id IN ?", taID, semID, jenisPenilaian, siswaIDs).
+				Find(&tasmiList)
 
-				for _, t := range tasmi1 {
-					if !hasScoredTasmiV1Details(t.Details) {
-						continue
-					}
-					key := strconv.Itoa(t.SiswaID) + "_" + mapel
-					if statusMap[key] == nil {
-						statusMap[key] = &TasmiStatus{TahapV1: []int{}, TahapV2: []int{}}
-					}
-					statusMap[key].TahapV1 = appendUniqueSortedInt(statusMap[key].TahapV1, t.Tahap)
+			for _, t := range tasmiList {
+				if !hasScoredTasmiData(t.Details) {
+					continue
 				}
-			}
-
-			if versi != "v1" {
-				var tasmi2 []models.NilaiTasmiV2
-				database.DB.Preload("Details").
-					Where("tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND siswa_id IN ?", taID, semID, jenisPenilaian, siswaIDs).
-					Find(&tasmi2)
-
-				for _, t := range tasmi2 {
-					if !hasScoredTasmiV2Details(t.Details) {
-						continue
-					}
-					key := strconv.Itoa(t.SiswaID) + "_" + mapel
-					if statusMap[key] == nil {
-						statusMap[key] = &TasmiStatus{TahapV1: []int{}, TahapV2: []int{}}
-					}
-					statusMap[key].TahapV2 = appendUniqueSortedInt(statusMap[key].TahapV2, t.Tahap)
+				key := strconv.Itoa(t.SiswaID) + "_" + mapel
+				if statusMap[key] == nil {
+					statusMap[key] = &TasmiStatus{Tahap: []int{}, TahapV1: []int{}, TahapV2: []int{}}
 				}
+				statusMap[key].Tahap = appendUniqueSortedInt(statusMap[key].Tahap, t.Tahap)
+				statusMap[key].TahapV1 = appendUniqueSortedInt(statusMap[key].TahapV1, t.Tahap)
+				statusMap[key].TahapV2 = appendUniqueSortedInt(statusMap[key].TahapV2, t.Tahap)
 			}
 
 			for k, v := range statusMap {
+				sort.Ints(v.Tahap)
 				sort.Ints(v.TahapV1)
 				sort.Ints(v.TahapV2)
 				nilaiMap[k] = v
@@ -337,7 +304,7 @@ func CreateNilaiHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	kriteria := GetKriteriaPenilaian(input.SekolahID, input.JenisPenilaian)
+	kriteria := GetKriteriaPenilaian(input.SekolahID, input.JenisPenilaian, input.TahunAjaranID)
 	if err := calculateNilaiTahfiz(&input, kriteria); err != nil {
 		response.Error(w, http.StatusBadRequest, err.Error(), err)
 		return
@@ -422,7 +389,7 @@ func UpdateNilaiHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	kriteria := GetKriteriaPenilaian(existing.SekolahID, existing.JenisPenilaian)
+	kriteria := GetKriteriaPenilaian(existing.SekolahID, existing.JenisPenilaian, existing.TahunAjaranID)
 	if err := calculateNilaiTahfiz(&existing, kriteria); err != nil {
 		response.Error(w, http.StatusBadRequest, err.Error(), err)
 		return
@@ -496,8 +463,8 @@ func GetKelasBySekolahForGuruHandler(w http.ResponseWriter, r *http.Request) {
 	if jenisPenilaian == JenisPenilaianKelulusan {
 		var konfig models.KonfigurasiNilaiTahfiz
 		err := database.DB.Where(
-			"sekolah_id = ? AND jenis_penilaian = ? AND aktif = ?",
-			sekolahID, JenisPenilaianKelulusan, true,
+			"sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ? AND aktif = ?",
+			sekolahID, taID, JenisPenilaianKelulusan, true,
 		).First(&konfig).Error
 		if err != nil {
 			response.JSON(w, http.StatusOK, []KelasGuruInfo{})
@@ -518,59 +485,29 @@ func GetKelasBySekolahForGuruHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mapel := strings.TrimSpace(r.URL.Query().Get("mata_pelajaran"))
-	versi := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("versi")))
 	isTasmi := strings.Contains(strings.ToLower(mapel), "tasmi")
 	isTahsin := strings.Contains(strings.ToLower(mapel), "tahsin")
-	includeV1 := versi != "v2"
-	includeV2 := versi != "v1"
 
 	dinilaiMap := make(map[string]int)
 
 	if isTahsin {
-		if includeV2 {
-			accumulateDinilaiStats(
-				"JOIN nilai_tahsin_v2 AS n ON n.siswa_id = rk.siswa_id AND n.sekolah_id = ? AND n.tahun_ajaran_id = ? AND n.semester_id = ? AND n.jenis_penilaian = ?",
-				"EXISTS (SELECT 1 FROM nilai_tahsin_detail_v2 d WHERE d.nilai_tahsin_v2_id = n.id AND d.nilai IS NOT NULL)",
-				sekolahID, taID, semID, jenisPenilaian, dinilaiMap,
-			)
-		}
-		if includeV1 {
-			accumulateDinilaiStats(
-				"JOIN nilai_tahsins AS n ON n.siswa_id = rk.siswa_id AND n.sekolah_id = ? AND n.tahun_ajaran_id = ? AND n.semester_id = ? AND n.jenis_penilaian = ?",
-				"EXISTS (SELECT 1 FROM nilai_tahsin_details d WHERE d.nilai_tahsin_id = n.id AND d.nilai IS NOT NULL)",
-				sekolahID, taID, semID, jenisPenilaian, dinilaiMap,
-			)
-		}
+		accumulateDinilaiStats(
+			"JOIN nilai_tahsins AS n ON n.siswa_id = rk.siswa_id AND n.sekolah_id = ? AND n.tahun_ajaran_id = ? AND n.semester_id = ? AND n.jenis_penilaian = ?",
+			"EXISTS (SELECT 1 FROM nilai_tahsin_details d WHERE d.nilai_tahsin_id = n.id AND d.nilai IS NOT NULL)",
+			sekolahID, taID, semID, jenisPenilaian, dinilaiMap,
+		)
 	} else if isTasmi {
-		if includeV2 {
-			accumulateDinilaiStats(
-				"JOIN nilai_tasmi_v2 AS n ON n.siswa_id = rk.siswa_id AND n.sekolah_id = ? AND n.tahun_ajaran_id = ? AND n.semester_id = ? AND n.jenis_penilaian = ?",
-				"EXISTS (SELECT 1 FROM nilai_tasmi_detail_v2 d WHERE d.nilai_tasmi_v2_id = n.id AND (d.skor_kelancaran IS NOT NULL OR d.skor_tajwid IS NOT NULL OR d.skor_makharijul_huruf IS NOT NULL))",
-				sekolahID, taID, semID, jenisPenilaian, dinilaiMap,
-			)
-		}
-		if includeV1 {
-			accumulateDinilaiStats(
-				"JOIN nilai_tasmis AS n ON n.siswa_id = rk.siswa_id AND n.sekolah_id = ? AND n.tahun_ajaran_id = ? AND n.semester_id = ? AND n.jenis_penilaian = ?",
-				"EXISTS (SELECT 1 FROM nilai_tasmi_details d WHERE d.nilai_tasmi_id = n.id AND (d.skor_hafalan IS NOT NULL OR d.skor_kelancaran IS NOT NULL OR d.skor_mad IS NOT NULL OR d.skor_tajwid IS NOT NULL OR d.skor_makharijul_huruf IS NOT NULL))",
-				sekolahID, taID, semID, jenisPenilaian, dinilaiMap,
-			)
-		}
+		accumulateDinilaiStats(
+			"JOIN nilai_tasmis AS n ON n.siswa_id = rk.siswa_id AND n.sekolah_id = ? AND n.tahun_ajaran_id = ? AND n.semester_id = ? AND n.jenis_penilaian = ?",
+			"EXISTS (SELECT 1 FROM nilai_tasmi_details d WHERE d.nilai_tasmi_id = n.id AND (EXISTS (SELECT 1 FROM nilai_tasmi_detail_skors sk WHERE sk.nilai_tasmi_detail_id = d.id AND sk.skor IS NOT NULL) OR d.skor_hafalan IS NOT NULL OR d.skor_kelancaran IS NOT NULL OR d.skor_mad IS NOT NULL OR d.skor_tajwid IS NOT NULL OR d.skor_makharijul_huruf IS NOT NULL))",
+			sekolahID, taID, semID, jenisPenilaian, dinilaiMap,
+		)
 	} else {
-		if includeV2 {
-			accumulateDinilaiStats(
-				"JOIN nilai_tahfiz_v2 AS n ON n.siswa_id = rk.siswa_id AND n.sekolah_id = ? AND n.tahun_ajaran_id = ? AND n.semester_id = ? AND n.jenis_penilaian = ?",
-				"(EXISTS (SELECT 1 FROM nilai_tahfiz_detail_v2 d WHERE d.nilai_tahfiz_v2_id = n.id AND (d.skor_kelancaran IS NOT NULL OR d.skor_tajwid IS NOT NULL OR d.skor_makharijul_huruf IS NOT NULL)) OR EXISTS (SELECT 1 FROM nilai_tahfiz_sambung_ayat_v2 sa WHERE sa.nilai_tahfiz_v2_id = n.id AND (sa.nilai IS NOT NULL OR TRIM(COALESCE(sa.predikat, '')) <> '')))",
-				sekolahID, taID, semID, jenisPenilaian, dinilaiMap,
-			)
-		}
-		if includeV1 {
-			accumulateDinilaiStats(
-				"JOIN nilai_tahfizs AS n ON n.siswa_id = rk.siswa_id AND n.sekolah_id = ? AND n.tahun_ajaran_id = ? AND n.semester_id = ? AND n.jenis_penilaian = ?",
-				"EXISTS (SELECT 1 FROM nilai_tahfiz_details d WHERE d.nilai_tahfiz_id = n.id AND (d.skor_hafalan IS NOT NULL OR d.skor_kelancaran IS NOT NULL OR d.skor_mad IS NOT NULL OR d.skor_tajwid IS NOT NULL OR d.skor_makharijul_huruf IS NOT NULL))",
-				sekolahID, taID, semID, jenisPenilaian, dinilaiMap,
-			)
-		}
+		accumulateDinilaiStats(
+			"JOIN nilai_tahfizs AS n ON n.siswa_id = rk.siswa_id AND n.sekolah_id = ? AND n.tahun_ajaran_id = ? AND n.semester_id = ? AND n.jenis_penilaian = ?",
+			"(EXISTS (SELECT 1 FROM nilai_tahfiz_details d WHERE d.nilai_tahfiz_id = n.id AND (EXISTS (SELECT 1 FROM nilai_tahfiz_detail_skors sk WHERE sk.nilai_tahfiz_detail_id = d.id AND sk.skor IS NOT NULL) OR d.skor_hafalan IS NOT NULL OR d.skor_kelancaran IS NOT NULL OR d.skor_mad IS NOT NULL OR d.skor_tajwid IS NOT NULL OR d.skor_makharijul_huruf IS NOT NULL)) OR EXISTS (SELECT 1 FROM nilai_tahfiz_sambung_ayats sa WHERE sa.nilai_tahfiz_id = n.id AND (sa.nilai IS NOT NULL OR TRIM(COALESCE(sa.predikat, '')) <> '')))",
+			sekolahID, taID, semID, jenisPenilaian, dinilaiMap,
+		)
 	}
 
 	for i := range kelasList {

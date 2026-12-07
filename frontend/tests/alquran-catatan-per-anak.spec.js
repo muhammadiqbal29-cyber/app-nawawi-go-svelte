@@ -85,7 +85,7 @@ async function installAlquranCatatanMocks(page) {
       });
     }
 
-    if (url.includes('/api/guru/kelas/10/tahfiz-v2-masal') || url.includes('/api/guru/kelas/10/tasmi-v2-masal')) {
+    if (url.includes('/api/guru/kelas/10/tahfiz-v2-masal') || url.includes('/api/guru/kelas/10/tasmi-v2-masal') || url.includes('/api/guru/kelas/10/tahfiz-masal') || url.includes('/api/guru/kelas/10/tasmi-masal')) {
       return json([
         {
           siswa: { id: 1, nama_lengkap: 'Ahmad Jayyid', nisn: '1001' },
@@ -117,12 +117,12 @@ async function installAlquranCatatanMocks(page) {
     if (url.includes('/api/guru/siswa/1/catatan-rapor')) {
       return json({ catatan: '' });
     }
-    if (url.includes('/api/guru/siswa/1/riwayat-tasmi-v2')) {
+    if (url.includes('/api/guru/siswa/1/riwayat-tasmi')) {
       return json({
         riwayat: [{ tahap: 1, juz_yang_diujikan: '30', nilai_akhir: 73, jumlah_materi: 1, catatan: '' }]
       });
     }
-    if (url.includes('/api/guru/siswa/1/nilai-tahfiz-v2') || url.includes('/api/guru/siswa/1/nilai-tasmi-v2')) {
+    if (url.includes('/api/guru/siswa/1/nilai-tahfiz') || url.includes('/api/guru/siswa/1/nilai-tasmi')) {
       return json({
         siswa: { id: 1, nama_lengkap: 'Ahmad Jayyid', nisn: '1001' },
         kelas: { id: 10, nama_kelas: 'VII A' },
@@ -170,7 +170,7 @@ test.describe('Generate catatan per anak Paket Al-Quran', () => {
     // Klik Simpan khusus baris Ahmad -> POST hanya mengirim 1 siswa (id 1)
     await rowAhmad.getByRole('button', { name: /^Simpan$/i }).click();
     await expect.poll(() => savedPayloads.length).toBe(1);
-    expect(savedPayloads[0].jenis_rapor).toBe('tahfiz_v2');
+    expect(savedPayloads[0].jenis_rapor).toBe('tahfiz');
     expect(savedPayloads[0].data).toEqual([
       { siswa_id: 1, catatan: 'Catatan khusus Jayyid untuk nilai 70-79.' }
     ]);
@@ -227,7 +227,7 @@ test.describe('Generate catatan per anak Paket Al-Quran', () => {
     await page.getByRole('button', { name: /Simpan Catatan/i }).click();
     await expect.poll(() => savedPayloads.length).toBe(1);
     expect(savedPayloads[0]).toMatchObject({
-      jenis_rapor: 'tahfiz_v2',
+      jenis_rapor: 'tahfiz',
       data: [{ siswa_id: 1, catatan: 'Catatan khusus Jayyid untuk nilai 70-79.' }]
     });
 

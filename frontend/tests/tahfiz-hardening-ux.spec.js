@@ -45,6 +45,17 @@ async function setupGuruMock(page, handlers = {}) {
       });
     }
     if (url.includes('/materi-tahfiz')) return json(JUZ_30_MATERI);
+    if (url.includes('/tahfiz/indikator')) {
+      return json({
+        indikator: [
+          { id: 1, kode: 'hafalan', nama: 'Hafalan', skor_min: 0, skor_maks: 5, urutan: 1, aktif: true },
+          { id: 2, kode: 'kelancaran', nama: 'Kelancaran', skor_min: 0, skor_maks: 5, urutan: 2, aktif: true },
+          { id: 3, kode: 'mad', nama: 'Mad', skor_min: 0, skor_maks: 5, urutan: 3, aktif: true },
+          { id: 4, kode: 'tajwid', nama: 'Tajwid', skor_min: 0, skor_maks: 5, urutan: 4, aktif: true },
+          { id: 5, kode: 'makharijul_huruf', nama: 'Makharijul Huruf', skor_min: 0, skor_maks: 5, urutan: 5, aktif: true }
+        ]
+      });
+    }
     if (handlers.onRequest) {
       const handled = await handlers.onRequest(req, route, json);
       if (handled) return;
@@ -120,11 +131,17 @@ test.describe('Hardening Hari-H: Draft Status, Flush Kembali, dan Badge Kelas', 
     await page.locator('.desktop-only .back-button').click();
 
     await expect(page).toHaveURL(/\/guru\/input-nilai\/tahfiz\/kelas\/1/, { timeout: 5000 });
-    expect(detailPosts.some((p) => p.nama_materi === "An-Nazi'at" && p.skor_hafalan === 4)).toBe(true);
+    expect(
+      detailPosts.some(
+        (p) =>
+          p.nama_materi === "An-Nazi'at" &&
+          (p.skor_hafalan === 4 || (Array.isArray(p.skors) && p.skors.some((s) => s.kode_indikator === 'hafalan' && s.skor === 4)))
+      )
+    ).toBe(true);
     expect(juzPosts.every((p) => (p.juz_yang_diujikan || '').trim() !== '')).toBe(true);
   });
 
-  test('daftar siswa kelas Tahfiz V1 & V2 membedakan Sudah Dinilai, Draft, dan Belum Dinilai', async ({
+  test('daftar siswa kelas Tahfiz terpadu membedakan Sudah Dinilai, Draft, dan Belum Dinilai', async ({
     page
   }) => {
     await setupGuruMock(page, {
@@ -164,25 +181,21 @@ test.describe('Hardening Hari-H: Draft Status, Flush Kembali, dan Badge Kelas', 
               siswa: { id: 103, nama_lengkap: 'Siswa Kosong V1', nisn: '103' },
               nilai: null,
               details: []
-            }
-          ]);
-        }
-        if (url.includes('/api/guru/kelas/1/tahfiz-v2-masal')) {
-          return json([
+            },
             {
-              siswa: { id: 201, nama_lengkap: 'Siswa Sambung V2', nisn: '201' },
+              siswa: { id: 201, nama_lengkap: 'Siswa Sambung', nisn: '201' },
               nilai: { jumlah_materi: 0 },
               details: [],
               sambung_ayat: [{ juz: 30, nilai: 88 }]
             },
             {
-              siswa: { id: 202, nama_lengkap: 'Siswa Draft V2', nisn: '202' },
+              siswa: { id: 202, nama_lengkap: 'Siswa Draft Dinamis', nisn: '202' },
               nilai: { jumlah_materi: 0 },
               details: [{ nama_materi: 'An-Naba', skor_kelancaran: 80, skor_tajwid: null, skor_makharijul_huruf: null }],
               sambung_ayat: []
             },
             {
-              siswa: { id: 203, nama_lengkap: 'Siswa Kosong V2', nisn: '203' },
+              siswa: { id: 203, nama_lengkap: 'Siswa Kosong Dinamis', nisn: '203' },
               nilai: null,
               details: [],
               sambung_ayat: []
@@ -202,13 +215,8 @@ test.describe('Hardening Hari-H: Draft Status, Flush Kembali, dan Badge Kelas', 
     await expect(page.locator('.student-row', { hasText: 'Siswa Draft V1' })).toContainText('Lanjutkan Nilai');
     await expect(page.locator('.student-row', { hasText: 'Siswa Kosong V1' })).toContainText('Belum Dinilai');
     await expect(page.locator('.student-row', { hasText: 'Siswa Kosong V1' })).toContainText('Input Nilai');
-
-    await page.goto(
-      '/guru/input-nilai/tahfiz-v2/kelas/1?kelas=Kelas%201&rombel=A&sekolah_id=1&jenis_penilaian=semester&tahun_ajaran_id=2&semester_id=3'
-    );
-    await expect(page.locator('.student-row', { hasText: 'Siswa Sambung V2' })).toContainText('Sudah Dinilai');
-    await expect(page.locator('.student-row', { hasText: 'Siswa Draft V2' })).toContainText('Draft (Belum Lengkap)');
-    await expect(page.locator('.student-row', { hasText: 'Siswa Draft V2' })).toContainText('Lanjutkan Nilai');
-    await expect(page.locator('.student-row', { hasText: 'Siswa Kosong V2' })).toContainText('Belum Dinilai');
+    await expect(page.locator('.student-row', { hasText: 'Siswa Sambung' })).toContainText('Sudah Dinilai');
+    await expect(page.locator('.student-row', { hasText: 'Siswa Draft Dinamis' })).toContainText('Draft (Belum Lengkap)');
+    await expect(page.locator('.student-row', { hasText: 'Siswa Kosong Dinamis' })).toContainText('Belum Dinilai');
   });
 });

@@ -1,4 +1,5 @@
 <script>
+  import { page } from '$app/stores';
   import { toastStore } from '$lib/toast.svelte.js';
   import { modalStore } from '$lib/modal.svelte.js';
   import { SvelteMap } from 'svelte/reactivity';
@@ -11,9 +12,13 @@
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
+  let urlSekolahId = $derived(Number($page.url.searchParams.get('sekolah_id') || 0));
+  let urlTaId = $derived(Number($page.url.searchParams.get('tahun_ajaran_id') || 0));
+  let activeKonfigTaId = $derived(urlTaId || Number(guruState.activeTahunId || 0));
+
   // --- Derived State: Sekolah Terpilih ---
   let selectedSekolah = $derived(
-    guruState.sekolahList.find((s) => s.id == guruState.activeSekolahId) || null
+    guruState.sekolahList.find((s) => s.id == (urlSekolahId || guruState.activeSekolahId)) || null
   );
 
   function detectJenjangKey(sekolah) {
@@ -126,6 +131,12 @@
   let originalPembagi = $state(1);
   let totalSiswaKelulusan = $state(0);
   let showConfirmChangeModal = $state(false);
+  let alquranYearConfigured = $state(true);
+  let indikatorTahfizList = $state([]);
+  let totalSkorMaksPerMateri = $state(0);
+  let aktifSambungAyat = $state(false);
+  let tahsinSkorMin = $state(1);
+  let tahsinSkorMaks = $state(100);
 
   let savedJuzKelulusanList = $derived(
     originalJuzKelulusan
@@ -279,7 +290,7 @@
       activeTab = validTabs[0];
     }
 
-    const loadKey = `${selectedSekolah.id}:${hasTahfiz ? 1 : 0}:${hasDiniyah ? 1 : 0}:${hasKeseharian ? 1 : 0}`;
+    const loadKey = `${selectedSekolah.id}:${activeKonfigTaId}:${hasTahfiz ? 1 : 0}:${hasDiniyah ? 1 : 0}:${hasKeseharian ? 1 : 0}`;
     if (loadKey === lastLoadedKey) return;
     lastLoadedKey = loadKey;
 
@@ -299,10 +310,12 @@
     iqobList = [];
     keseharianKriteriaPenilaian = [];
 
+    if (hasTahfiz || hasTahsin) {
+      loadKonfigurasiNilaiTahfiz();
+    }
     if (hasTahfiz) {
       loadMateri();
       loadKelasKelulusanOptions();
-      loadKonfigurasiNilaiTahfiz();
     }
     if (hasDiniyah) {
       loadDiniyah();
@@ -443,8 +456,9 @@
     loadingMateri = true;
     errorMateri = '';
     try {
+      const taQuery = activeKonfigTaId > 0 ? `?tahun_ajaran_id=${activeKonfigTaId}` : '';
       const res = await fetch(
-        `${apiUrl}/api/guru/sekolah/${selectedSekolah.id}/materi-tahfiz/all`,
+        `${apiUrl}/api/guru/sekolah/${selectedSekolah.id}/materi-tahfiz/all${taQuery}`,
         {
           credentials: 'include'
         }
@@ -464,14 +478,16 @@
     konfigurasiError = '';
     konfigurasiSuccess = '';
     try {
+      const taQuery = activeKonfigTaId > 0 ? `?tahun_ajaran_id=${activeKonfigTaId}` : '';
       const res = await fetch(
-        `${apiUrl}/api/guru/sekolah/${selectedSekolah.id}/konfigurasi-nilai-tahfiz`,
+        `${apiUrl}/api/guru/sekolah/${selectedSekolah.id}/konfigurasi-nilai-tahfiz${taQuery}`,
         {
           credentials: 'include'
         }
       );
       if (!res.ok) throw new Error('Gagal memuat pengaturan nilai kelulusan');
       const payload = await res.json();
+      alquranYearConfigured = Boolean(payload.is_configured ?? (Array.isArray(payload.indikator_tahfiz) && payload.indikator_tahfiz.length > 0));
       originalPembagi = payload.pembagi || 1;
       selectedTingkatKelulusan = payload.tingkat_level_kelulusan || [];
       originalTingkatKelulusan = [...selectedTingkatKelulusan];
@@ -488,6 +504,11 @@
       }
       originalJuzKelulusan = selectedJuzKelulusan.slice().sort((a, b) => a - b).join(',');
       totalSiswaKelulusan = payload.total_siswa_kelulusan || 0;
+      indikatorTahfizList = Array.isArray(payload.indikator_tahfiz) ? payload.indikator_tahfiz : [];
+      totalSkorMaksPerMateri = Number(payload.total_skor_maks_per_materi || 0);
+      aktifSambungAyat = Boolean(payload.aktif_sambung_ayat);
+      tahsinSkorMin = Number(payload.tahsin_skor_min || 1);
+      tahsinSkorMaks = Number(payload.tahsin_skor_maks || 100);
     } catch (err) {
       konfigurasiError = err.message;
     } finally {
@@ -498,7 +519,8 @@
   async function loadKelasKelulusanOptions() {
     if (!selectedSekolah) return;
     try {
-      const res = await fetch(`${apiUrl}/api/guru/sekolah/${selectedSekolah.id}/kelas`, {
+      const taQuery = activeKonfigTaId > 0 ? `?tahun_ajaran_id=${activeKonfigTaId}` : '';
+      const res = await fetch(`${apiUrl}/api/guru/sekolah/${selectedSekolah.id}/kelas${taQuery}`, {
         credentials: 'include'
       });
       if (!res.ok) throw new Error('Gagal memuat daftar kelas');
@@ -550,6 +572,7 @@
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            tahun_ajaran_id: activeKonfigTaId > 0 ? activeKonfigTaId : undefined,
             jenis_penilaian: 'kelulusan',
             pembagi: computedPembagi,
             juz_kelulusan: currentJuzStr,
@@ -597,6 +620,7 @@
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            tahun_ajaran_id: activeKonfigTaId > 0 ? activeKonfigTaId : undefined,
             jenis_penilaian: 'kelulusan',
             pembagi: originalPembagi || computedPembagi || 1,
             juz_kelulusan: savedJuzStr,
@@ -1685,6 +1709,47 @@
     {:else}
       {#if activeTab === 'tahfiz' && hasTahfiz}
         <!-- ======= TAB TAHFIZ ======= -->
+        <!-- Info Ringkas Indikator & Skala Aktif (Read-Only, Dikelola Admin) -->
+        {#if !loadingKonfigurasi}
+          <div class="readonly-alquran-card">
+            <div class="readonly-alquran-head">
+              <div>
+                <div class="readonly-title">
+                  <Icon name="sliders" size={16} />
+                  <span>Indikator &amp; Skala Penilaian Aktif ({selectedSekolah?.nama_sekolah || ''})</span>
+                </div>
+                <p class="readonly-desc">
+                  Mengatur skala penilaian Tahfiz, Ujian Lulus Sekolah, dan Tasmi' per surah (total maks {totalSkorMaksPerMateri} poin, dinormalisasi ke 0–100).
+                  Sambung Ayat: <strong>{aktifSambungAyat ? 'Aktif (0–100/Juz)' : 'Nonaktif'}</strong> • Skala Tahsin: <strong>{tahsinSkorMin}–{tahsinSkorMaks}</strong>.
+                </p>
+              </div>
+              {#if auth.role === 'admin'}
+                <a href="/admin/konfigurasi-alquran?sekolah_id={selectedSekolah.id}{activeKonfigTaId ? `&tahun_ajaran_id=${activeKonfigTaId}` : ''}" class="btn-admin-edit-link">
+                  <Icon name="settings" size={14} />
+                  Kelola di Admin
+                </a>
+              {:else}
+                <span class="readonly-lock-tag">Dikelola Admin</span>
+              {/if}
+            </div>
+            {#if !alquranYearConfigured && indikatorTahfizList.length === 0}
+              <div class="alert-error" style="margin-top: 0.75rem; background: #fffbeb; border-color: #f59e0b; color: #92400e;">
+                Tahun ajaran ini belum memiliki konfigurasi indikator Al-Qur'an (tidak diwarisi otomatis). Silakan Admin menyalin konfigurasi dari tahun sebelumnya atau memilih template standar di menu <strong>Konfigurasi Al-Qur'an (Admin)</strong>.
+              </div>
+            {/if}
+            {#if indikatorTahfizList.length > 0}
+              <div class="readonly-indikator-pills">
+                {#each indikatorTahfizList.filter((i) => i.aktif) as ind (ind.id)}
+                  {@const pct = totalSkorMaksPerMateri > 0 ? Math.round((ind.skor_maks / totalSkorMaksPerMateri) * 100) : 0}
+                  <span class="ind-pill">
+                    <strong>{ind.nama}</strong>
+                    <span class="ind-pill-meta">{ind.skor_min}–{ind.skor_maks} ({pct}%)</span>
+                  </span>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
 
         <!-- Sub-tabs for Tahfiz -->
         <div class="card-tabs">
@@ -2068,7 +2133,7 @@
         {/if}
         <!-- ======= END TAB TAHFIZ ======= -->
       {:else if activeTab === 'tahsin' && hasTahsin}
-        <TahsinTab sekolahId={selectedSekolah.id} />
+        <TahsinTab sekolahId={selectedSekolah.id} tahunAjaranId={activeKonfigTaId} {tahsinSkorMin} {tahsinSkorMaks} isAdmin={auth.role === 'admin'} />
       {:else if activeTab === 'diniyah' && hasDiniyah}
         <!-- ======= TAB DINIYAH ======= -->
         <div class="card-tabs">
@@ -4633,5 +4698,81 @@
       color: #fff;
       box-shadow: none;
     }
+  }
+
+  .readonly-alquran-card {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    padding: 0.9rem 1.1rem;
+    margin-bottom: 1rem;
+  }
+  .readonly-alquran-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+  .readonly-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-weight: 700;
+    font-size: 0.92rem;
+    color: #0f172a;
+    margin-bottom: 0.2rem;
+  }
+  .readonly-desc {
+    margin: 0;
+    font-size: 0.82rem;
+    color: #475569;
+    line-height: 1.45;
+  }
+  .btn-admin-edit-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.38rem 0.75rem;
+    border-radius: 8px;
+    background: #0d9488;
+    color: #fff;
+    font-size: 0.8rem;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .btn-admin-edit-link:hover {
+    background: #0f766e;
+  }
+  .readonly-lock-tag {
+    font-size: 0.76rem;
+    font-weight: 600;
+    padding: 0.25rem 0.65rem;
+    border-radius: 999px;
+    background: #e2e8f0;
+    color: #475569;
+    white-space: nowrap;
+  }
+  .readonly-indikator-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-top: 0.65rem;
+  }
+  .ind-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.28rem 0.65rem;
+    border-radius: 999px;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    font-size: 0.8rem;
+    color: #0f172a;
+  }
+  .ind-pill-meta {
+    color: #0f766e;
+    font-weight: 600;
   }
 </style>

@@ -81,10 +81,14 @@ func CreateSekolahHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.Fitur = normalizeSekolahFiturJSON(s.Fitur)
+
 	if err := database.DB.WithContext(r.Context()).Create(&s).Error; err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal menyimpan data", err)
 		return
 	}
+
+	ensureAlquranDefaultsForSekolah(s.ID, s.Fitur)
 
 	response.JSON(w, http.StatusOK, s)
 }
@@ -121,12 +125,14 @@ func UpdateSekolahHandler(w http.ResponseWriter, r *http.Request) {
 	existing.Email = s.Email
 	existing.Website = s.Website
 	existing.KepalaSekolah = s.KepalaSekolah
-	existing.Fitur = s.Fitur
+	existing.Fitur = normalizeSekolahFiturJSON(s.Fitur)
 
 	if err := database.DB.WithContext(r.Context()).Save(&existing).Error; err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal mengupdate data", err)
 		return
 	}
+
+	ensureAlquranDefaultsForSekolah(existing.ID, existing.Fitur)
 
 	cacheKey := "sekolah_" + id
 	cache.Instance.Delete(cacheKey)
@@ -216,4 +222,64 @@ func UpdateRaporLogoHandler(w http.ResponseWriter, r *http.Request) {
 	cache.Instance.Delete("sekolah_" + strconv.Itoa(sekolahID))
 
 	response.JSON(w, http.StatusOK, sekolah)
+}
+
+func normalizeSekolahFiturJSON(raw string) string {
+	if raw == "" {
+		return raw
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return raw
+	}
+	seen := make(map[string]bool, len(list))
+	out := make([]string, 0, len(list))
+	for _, f := range list {
+		switch f {
+		case "input_tahfiz_v2":
+			f = "input_tahfiz"
+		case "input_tasmi_v2":
+			f = "input_tasmi"
+		case "input_tahsin_v2":
+			f = "input_tahsin"
+		}
+		if !seen[f] {
+			seen[f] = true
+			out = append(out, f)
+		}
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return raw
+	}
+	return string(b)
+}
+
+func ensureAlquranDefaultsForSekolah(sekolahID int, fiturJSON string) {
+	if sekolahID <= 0 || database.DB == nil {
+		return
+	}
+	var list []string
+	_ = json.Unmarshal([]byte(fiturJSON), &list)
+	hasAlquran := false
+	for _, f := range list {
+		if f == "paket_alquran" || f == "input_tahfiz" || f == "input_tasmi" || f == "input_tahsin" {
+			hasAlquran = true
+			break
+		}
+	}
+	if !hasAlquran {
+		return
+	}
+	taID := database.ResolveDefaultTahunAjaranID(database.DB)
+	if !database.SchoolHasAnyAlquranConfig(database.DB, sekolahID) {
+		if taID > 0 {
+			_ = database.InitDefaultAlquranConfigForYear(database.DB, sekolahID, taID)
+			return
+		}
+		useV1 := database.ResolveDefaultUseV1ScaleForSekolah(database.DB, sekolahID)
+		if _, err := database.EnsureDefaultIndikatorTahfiz(database.DB, sekolahID, 0, useV1); err != nil {
+			return
+		}
+	}
 }

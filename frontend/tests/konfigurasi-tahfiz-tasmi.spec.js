@@ -143,7 +143,7 @@ test.describe("Konfigurasi Tahfiz & Tasmi' Sederhana", () => {
     await expect(page.locator('.materi-table')).toContainText('Ujian Semester');
   });
 
-  test('/guru/input-nilai/tahsin redirect ke tahsin-v2 dan /guru/panduan menampilkan label Tahfiz & Tasmi', async ({
+  test('/guru/input-nilai/tahsin terpadu tetap membuka halaman Tahsin dan /guru/panduan menampilkan label Tahfiz & Tasmi', async ({
     page
   }) => {
     await page.addInitScript(() => {
@@ -193,7 +193,7 @@ test.describe("Konfigurasi Tahfiz & Tasmi' Sederhana", () => {
     });
 
     await page.goto('/guru/input-nilai/tahsin', { waitUntil: 'networkidle' });
-    await expect(page).toHaveURL(/\/guru\/input-nilai\/tahsin-v2/);
+    await expect(page).toHaveURL(/\/guru\/input-nilai\/tahsin$/);
 
     await page.goto('/guru/panduan', { waitUntil: 'networkidle' });
     const konfigSection = page.locator('#konfigurasi');

@@ -97,7 +97,7 @@ test.describe('Hardening Tahsin V2 & V1: Serial Queue Autosave & Badge Draft Par
 
     await setupTahsinHardeningMocks(page, async (req, _route, json) => {
       const url = req.url();
-      if (url.includes('/api/guru/siswa/1/nilai-tahsin-v2/detail') && req.method() === 'POST') {
+      if ((url.includes('/api/guru/siswa/1/nilai-tahsin/detail') || url.includes('/api/guru/siswa/1/nilai-tahsin-v2/detail')) && req.method() === 'POST') {
         inFlightCount += 1;
         if (inFlightCount > maxConcurrent) maxConcurrent = inFlightCount;
         // Simulasi latensi server 60ms agar request paralel akan tertangkap jelas bila terjadi
@@ -110,7 +110,7 @@ test.describe('Hardening Tahsin V2 & V1: Serial Queue Autosave & Badge Draft Par
           header: { id: 11, jilid: body.jilid, jumlah_indikator: postedDetails.length, nilai_akhir: body.nilai }
         });
       }
-      if (url.includes('/api/guru/siswa/1/nilai-tahsin-v2?')) {
+      if (url.includes('/api/guru/siswa/1/nilai-tahsin?') || url.includes('/api/guru/siswa/1/nilai-tahsin-v2?')) {
         return json({
           siswa: { id: 1, nama_lengkap: 'Ahmad Tahsin' },
           nilai: { id: 11, jilid: 3, jumlah_indikator: 0, nilai_akhir: 0 },
@@ -119,14 +119,14 @@ test.describe('Hardening Tahsin V2 & V1: Serial Queue Autosave & Badge Draft Par
           jilid_list: JILID_LIST
         });
       }
-      if (url.includes('/api/guru/kelas/10/tahsin-v2-masal')) {
+      if (url.includes('/api/guru/kelas/10/tahsin-masal') || url.includes('/api/guru/kelas/10/tahsin-v2-masal')) {
         return json([]);
       }
       return false;
     });
 
     await page.goto(
-      '/guru/input-nilai-tahsin-v2/1?kelas=VII%20A%20-%20Rombel%20A&nama=Ahmad%20Tahsin&sekolah_id=1&kelas_id=10&rombel=A&kelas_label=VII%20A&jenis_penilaian=semester&tahun_ajaran_id=2&semester_id=3'
+      '/guru/input-nilai-tahsin/1?kelas=VII%20A%20-%20Rombel%20A&nama=Ahmad%20Tahsin&sekolah_id=1&kelas_id=10&rombel=A&kelas_label=VII%20A&jenis_penilaian=semester&tahun_ajaran_id=2&semester_id=3'
     );
 
     await expect(page.locator('#score-input-0')).toBeVisible();
@@ -138,7 +138,7 @@ test.describe('Hardening Tahsin V2 & V1: Serial Queue Autosave & Badge Draft Par
     await page.locator('#score-input-3').fill('92');
 
     await page.getByRole('button', { name: /Kembali ke Kelas/i }).click();
-    await expect(page).toHaveURL(/\/guru\/input-nilai\/tahsin-v2\/kelas\/10/);
+    await expect(page).toHaveURL(/\/guru\/input-nilai\/tahsin\/kelas\/10/);
 
     // Pastikan seluruh 4 baris tersimpan dan TIDAK pernah paralel bersamaan
     await expect.poll(() => postedDetails.length, { timeout: 5000 }).toBe(4);
@@ -163,7 +163,7 @@ test.describe('Hardening Tahsin V2 & V1: Serial Queue Autosave & Badge Draft Par
     }));
 
     await setupTahsinHardeningMocks(page, async (req, _route, json) => {
-      if (req.url().includes('/api/guru/kelas/10/tahsin-v2-masal')) {
+      if (req.url().includes('/api/guru/kelas/10/tahsin-masal') || req.url().includes('/api/guru/kelas/10/tahsin-v2-masal')) {
         return json([
           {
             siswa: { id: 1, nama_lengkap: 'Siswa Parsial', nisn: '1001' },

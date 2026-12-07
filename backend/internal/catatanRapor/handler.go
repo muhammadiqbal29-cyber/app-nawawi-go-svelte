@@ -2,7 +2,6 @@ package catatanRapor
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,6 +12,23 @@ import (
 
 	"github.com/gorilla/mux"
 )
+
+func normalizeJenisRapor(raw string) string {
+	cleaned := strings.TrimSpace(raw)
+	switch cleaned {
+	case "tahfiz_v2":
+		return "tahfiz"
+	case "kelulusan_v2":
+		return "kelulusan"
+	case "tasmi_v2":
+		return "tasmi"
+	default:
+		if strings.HasPrefix(cleaned, "tasmi_v2_") {
+			return "tasmi_" + strings.TrimPrefix(cleaned, "tasmi_v2_")
+		}
+		return cleaned
+	}
+}
 
 // GetCatatanRaporKelasHandler retrieves the CatatanRapor for all students in a class.
 func GetCatatanRaporKelasHandler(w http.ResponseWriter, r *http.Request) {
@@ -34,7 +50,7 @@ func GetCatatanRaporKelasHandler(w http.ResponseWriter, r *http.Request) {
 		sekolahID, _ = strconv.Atoi(sekolahIDStr)
 	}
 
-	jenisRapor := r.URL.Query().Get("jenis_rapor")
+	jenisRapor := normalizeJenisRapor(r.URL.Query().Get("jenis_rapor"))
 	if jenisRapor == "" {
 		response.Error(w, http.StatusBadRequest, "jenis_rapor diperlukan", nil)
 		return
@@ -121,7 +137,7 @@ func GetCatatanRaporSiswaHandler(w http.ResponseWriter, r *http.Request) {
 		sekolahID, _ = strconv.Atoi(sekolahIDStr)
 	}
 
-	jenisRapor := r.URL.Query().Get("jenis_rapor")
+	jenisRapor := normalizeJenisRapor(r.URL.Query().Get("jenis_rapor"))
 	if jenisRapor == "" {
 		response.Error(w, http.StatusBadRequest, "jenis_rapor diperlukan", nil)
 		return
@@ -180,6 +196,7 @@ func UpsertCatatanRaporHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	req.JenisRapor = normalizeJenisRapor(req.JenisRapor)
 	if req.JenisRapor == "" {
 		response.Error(w, http.StatusBadRequest, "jenis_rapor diperlukan", nil)
 		return
@@ -257,22 +274,14 @@ func UpsertCatatanRaporHandler(w http.ResponseWriter, r *http.Request) {
 				tahapStr := strings.TrimPrefix(req.JenisRapor, "tasmi_")
 				tahapInt, _ = strconv.Atoi(tahapStr)
 			}
-			
+
 			if tahapInt > 0 {
 				tx.Model(&models.NilaiTasmi{}).
 					Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND tahap = ?",
 						item.SiswaID, sekolahID, tahunAjaranID, semesterID, tahapInt).
 					Update("catatan", item.Catatan)
-				tx.Model(&models.NilaiTasmiV2{}).
-					Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND tahap = ?",
-						item.SiswaID, sekolahID, tahunAjaranID, semesterID, tahapInt).
-					Update("catatan", item.Catatan)
 			} else {
 				tx.Model(&models.NilaiTasmi{}).
-					Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?",
-						item.SiswaID, sekolahID, tahunAjaranID, semesterID).
-					Update("catatan", item.Catatan)
-				tx.Model(&models.NilaiTasmiV2{}).
 					Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?",
 						item.SiswaID, sekolahID, tahunAjaranID, semesterID).
 					Update("catatan", item.Catatan)
@@ -282,23 +291,11 @@ func UpsertCatatanRaporHandler(w http.ResponseWriter, r *http.Request) {
 				Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?",
 					item.SiswaID, sekolahID, tahunAjaranID, semesterID, "kelulusan").
 				Update("catatan", item.Catatan)
-			tx.Model(&models.NilaiTahfizV2{}).
+		case req.JenisRapor == "tahfiz":
+			tx.Model(&models.NilaiTahfiz{}).
 				Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?",
-					item.SiswaID, sekolahID, tahunAjaranID, semesterID, "kelulusan").
+					item.SiswaID, sekolahID, tahunAjaranID, semesterID, "semester").
 				Update("catatan", item.Catatan)
-		case req.JenisRapor == "tahfiz" || req.JenisRapor == "tahfiz_v2":
-			fmt.Printf("DEBUG SYNC TAHFIZ_V2: siswa_id=%d, sekolah_id=%d, ta=%d, sem=%d, catatan=%s\n", item.SiswaID, sekolahID, tahunAjaranID, semesterID, item.Catatan)
-			errTahfiz := tx.Model(&models.NilaiTahfiz{}).
-				Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?",
-					item.SiswaID, sekolahID, tahunAjaranID, semesterID, "semester").
-				Update("catatan", item.Catatan).Error
-			fmt.Printf("DEBUG SYNC TAHFIZ: err=%v\n", errTahfiz)
-
-			errTahfizV2 := tx.Model(&models.NilaiTahfizV2{}).
-				Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?",
-					item.SiswaID, sekolahID, tahunAjaranID, semesterID, "semester").
-				Update("catatan", item.Catatan).Error
-			fmt.Printf("DEBUG SYNC TAHFIZ V2: err=%v\n", errTahfizV2)
 		}
 	}
 

@@ -7,11 +7,6 @@
   import { toastStore } from '$lib/toast.svelte.js';
   import { modalStore } from '$lib/modal.svelte.js';
   import { guruState } from '$lib/guruState.svelte.js';
-  import {
-    fetchTahsinWithVersionFallback,
-    hasTahsinMasalData,
-    resolveTahsinV2Preference
-  } from '$lib/components/rapor/raporBrowserUtils.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -47,18 +42,19 @@
     E: 'E (Perlu Bimbingan)'
   };
 
-  function getTahsinGradeTier(score, isV1Scale) {
-    if (isV1Scale) {
+  function getTahsinGradeTier(score, skorMin = 1, skorMaks = 100) {
+    if (skorMaks <= 5) {
       if (score >= 4.5) return 'A';
       if (score >= 3.5) return 'B';
       if (score >= 2.5) return 'C';
       if (score >= 1.5) return 'D';
       return 'E';
     }
-    if (score >= 90) return 'A';
-    if (score >= 80) return 'B';
-    if (score >= 70) return 'C';
-    if (score >= 60) return 'D';
+    const pct = skorMaks > skorMin ? ((score - skorMin) * 100) / (skorMaks - skorMin) : score;
+    if (pct >= 90) return 'A';
+    if (pct >= 80) return 'B';
+    if (pct >= 70) return 'C';
+    if (pct >= 60) return 'D';
     return 'E';
   }
 
@@ -77,35 +73,38 @@
       if (paramTaId) params.append('tahun_ajaran_id', paramTaId);
       if (paramSemId) params.append('semester_id', paramSemId);
 
-      // 1. Ambil data rapor tahsin masal (prioritaskan versi aktif sekolah, fallback berbasis keterisian data)
-      const preferV2 = resolveTahsinV2Preference({ sekolahId, state: guruState });
-      const result = await fetchTahsinWithVersionFallback({
-        apiUrl,
-        pathV1: `/api/guru/kelas/${kelasId}/tahsin-masal`,
-        pathV2: `/api/guru/kelas/${kelasId}/tahsin-v2-masal`,
-        queryString: params.toString(),
-        preferV2,
-        hasDataFn: hasTahsinMasalData
-      });
-
-      if (!result.ok) throw new Error('Gagal memuat data ujian tahsin siswa');
-      const rawData = result.data;
-
-      // 2. Ambil catatan rapor yang sudah ada
-      const paramsCatatan = new SvelteURLSearchParams({
-        jenis_rapor: 'tahsin',
-        sekolah_id: sekolahId
-      });
-      if (rombel && rombel !== '__kosong__') paramsCatatan.append('rombel', rombel);
-      if (paramTaId) paramsCatatan.set('tahun_ajaran_id', paramTaId);
-      if (paramSemId) paramsCatatan.set('semester_id', paramSemId);
-
-      const resCatatan = await fetch(
-        `${apiUrl}/api/guru/kelas/${kelasId}/catatan-rapor?${paramsCatatan.toString()}`,
-        {
+      // 1. Ambil data rapor tahsin masal + konfigurasi skala unit
+      const [resMasal, resCatatan, resKonfig] = await Promise.all([
+        fetch(`${apiUrl}/api/guru/kelas/${kelasId}/tahsin-masal?${params.toString()}`, {
           credentials: 'include'
-        }
-      );
+        }),
+        (() => {
+          const paramsCatatan = new SvelteURLSearchParams({
+            jenis_rapor: 'tahsin',
+            sekolah_id: sekolahId
+          });
+          if (rombel && rombel !== '__kosong__') paramsCatatan.append('rombel', rombel);
+          if (paramTaId) paramsCatatan.set('tahun_ajaran_id', paramTaId);
+          if (paramSemId) paramsCatatan.set('semester_id', paramSemId);
+          return fetch(`${apiUrl}/api/guru/kelas/${kelasId}/catatan-rapor?${paramsCatatan.toString()}`, {
+            credentials: 'include'
+          });
+        })(),
+        fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-tahfiz${paramTaId ? `?tahun_ajaran_id=${paramTaId}` : ''}`, {
+          credentials: 'include'
+        }).catch(() => null)
+      ]);
+
+      if (!resMasal.ok) throw new Error('Gagal memuat data ujian tahsin siswa');
+      const rawData = await resMasal.json();
+
+      let configTahsinMin = null;
+      let configTahsinMaks = null;
+      if (resKonfig && resKonfig.ok) {
+        const kData = await resKonfig.json().catch(() => null);
+        if (kData && kData.tahsin_skor_min != null) configTahsinMin = Number(kData.tahsin_skor_min);
+        if (kData && Number(kData.tahsin_skor_maks) > 0) configTahsinMaks = Number(kData.tahsin_skor_maks);
+      }
 
       let catMap = {};
       if (resCatatan.ok) {
@@ -116,9 +115,6 @@
       }
 
       // 3. Process siswa
-      const isKnownV1 = result.version === 'v1';
-      const isKnownV2 = preferV2 === true && result.version === 'v2';
-
       siswaData = (rawData || [])
         .map((item) => {
           const s = item.siswa || {};
@@ -151,15 +147,11 @@
               ? Number((totalPoin / totalInd).toFixed(2))
               : header?.nilai_akhir || 0;
 
-          const sekolahVersionPref = resolveTahsinV2Preference({ sekolah: item?.sekolah });
-          const isV1Scale =
-            isKnownV1 || sekolahVersionPref === false
-              ? true
-              : isKnownV2 || sekolahVersionPref === true
-                ? false
-                : avg <= 5;
+          const skorMin = Number(item.skor_min ?? header?.skor_min ?? configTahsinMin ?? 1);
+          const skorMaks = Number(item.skor_maks ?? header?.skor_maks ?? configTahsinMaks ?? (avg <= 5 ? 5 : 100));
+          const isV1Scale = skorMaks <= 5;
 
-          const tier = hasNilai && avg > 0 ? getTahsinGradeTier(avg, isV1Scale) : null;
+          const tier = hasNilai && avg > 0 ? getTahsinGradeTier(avg, skorMin, skorMaks) : null;
           const predikat = tier ? TAHSIN_TIER_LABELS[tier] : '-';
 
           return {

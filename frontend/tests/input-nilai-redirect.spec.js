@@ -89,7 +89,7 @@ test.describe('Resiliensi Navigasi & Pengalihan /guru/input-nilai', () => {
     await expect(page).toHaveURL(/\/guru\/input-nilai\/tahfiz$/);
   });
 
-  test('navigasi sidebar Input Nilai mengarah langsung ke /guru/input-nilai/tahfiz-v2 ketika jenjang V2 aktif', async ({
+  test('navigasi sidebar Input Nilai mengarah langsung ke /guru/input-nilai/tahfiz meskipun cache fitur masih memuat flag _v2', async ({
     page
   }) => {
     await page.addInitScript(() => {
@@ -105,7 +105,7 @@ test.describe('Resiliensi Navigasi & Pengalihan /guru/input-nilai', () => {
 
     await page.goto('/guru', { waitUntil: 'networkidle' });
     await page.locator('aside.sidebar button.nav-link', { hasText: 'Input Nilai' }).click();
-    await expect(page).toHaveURL(/\/guru\/input-nilai\/tahfiz-v2$/);
+    await expect(page).toHaveURL(/\/guru\/input-nilai\/tahfiz$/);
   });
 
   test('saat belum ada jenjang terpilih, tampilkan UI Pilih Jenjang dan bukan Mengalihkan halaman selamanya', async ({

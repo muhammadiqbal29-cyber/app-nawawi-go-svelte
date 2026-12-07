@@ -1,14 +1,6 @@
 <script>
-  import AlquranCatatanMasalPage from '$lib/components/rapor/AlquranCatatanMasalPage.svelte';
+  import { page } from '$app/stores';
+  import RedirectRoute from '$lib/components/ui/RedirectRoute.svelte';
 </script>
 
-<AlquranCatatanMasalPage
-  headTitle="Catatan Kelulusan"
-  title="Catatan Kelulusan"
-  backPath="/guru/rapor/kelulusan-v2"
-  masalEndpoint="siswa"
-  mode="kelulusan"
-  version="v2"
-  jenisRapor="kelulusan"
-  emptyEntityError="Gagal memuat data siswa"
-/>
+<RedirectRoute to={`/guru/rapor/kelulusan/kelas/${$page.params.kelas_id}/catatan-masal${$page.url.search}`} />

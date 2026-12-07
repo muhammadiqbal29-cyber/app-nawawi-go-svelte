@@ -88,6 +88,9 @@ func migrateAndSeed() {
 		}
 	}
 
+	// Persiapkan index unik konfigurasi Al-Qur'an sebelum AutoMigrate menambahkan kolom tahun_ajaran_id
+	PrepareAlquranTahunAjaranIndexes(DB)
+
 	// AutoMigrate
 	err := DB.AutoMigrate(
 		&models.User{},
@@ -105,14 +108,18 @@ func migrateAndSeed() {
 		&models.Nilai{},
 		&models.NilaiTahfiz{},
 		&models.NilaiTahfizDetail{},
+		&models.NilaiTahfizDetailSkor{},
+		&models.NilaiTahfizSambungAyat{},
 		&models.NilaiTahfizV2{},
 		&models.NilaiTahfizDetailV2{},
 		&models.NilaiTahfizSambungAyatV2{},
 		&models.NilaiTasmi{},
 		&models.NilaiTasmiDetail{},
+		&models.NilaiTasmiDetailSkor{},
 		&models.NilaiTasmiV2{},
 		&models.NilaiTasmiDetailV2{},
 		&models.MateriTahfiz{},
+		&models.IndikatorTahfiz{},
 		&models.JilidTahsin{},
 		&models.IndikatorTahsin{},
 		&models.NilaiTahsin{},
@@ -122,6 +129,7 @@ func migrateAndSeed() {
 		&models.Guru{},
 		&models.PresensiGuru{},
 		&models.SetoranTahfizHarian{},
+		&models.SetoranTahfizHarianSkor{},
 		&models.Halaqah{},
 		&models.AnggotaHalaqah{},
 		&models.MapelDiniyah{},
@@ -187,9 +195,19 @@ func migrateAndSeed() {
 	seedBankCatatanDiniyah()
 	seedBankCatatanKeseharian()
 
+	// Backfill konfigurasi Al-Qur'an lama agar terikat pada Tahun Ajaran aktif/berjalan
+	if err := BackfillAlquranConfigTahunAjaran(DB); err != nil {
+		slog.Warn("Gagal backfill tahun_ajaran_id konfigurasi Al-Qur'an", "error", err)
+	}
+
 	// Seed master 30 juz Al-Qur'an & default target kelulusan
 	SeedMasterMateriTahfiz30Juz()
 	SeedDefaultKonfigurasiTahfizKelulusan()
+
+	// Migrasi & penyatuan konfigurasi/nilai Paket Al-Qur'an (V1 & V2 -> Terpadu)
+	if err := MigrateUnifiedAlquranData(DB); err != nil {
+		slog.Warn("Gagal migrasi paket Al-Qur'an terpadu", "error", err)
+	}
 }
 
 func seedUser(email, password, role string) {
@@ -303,7 +321,10 @@ func fixForeignKeyMismatch() {
 				DB.Exec(fmt.Sprintf("ALTER TABLE `%s` MODIFY COLUMN `%s` bigint %s", fk.TableName, fk.ColumnName, nullStr))
 			}
 		}
-		// AutoMigrate will re-create the FK constraints
+		// Persiapkan index unik konfigurasi Al-Qur'an sebelum AutoMigrate menambahkan kolom tahun_ajaran_id
+	PrepareAlquranTahunAjaranIndexes(DB)
+
+	// AutoMigrate will re-create the FK constraints
 	}
 }
 

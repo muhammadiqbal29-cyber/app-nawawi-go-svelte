@@ -67,6 +67,14 @@
       path: '/admin/bank-catatan'
     },
     {
+      id: 'konfigurasi-alquran',
+      title: "Indikator Al-Qur'an",
+      description: 'Atur indikator, bobot, sambung ayat & skala Tahsin per unit',
+      icon: 'sliders',
+      color: '#0f766e',
+      path: '/admin/konfigurasi-alquran'
+    },
+    {
       id: 'backup',
       title: 'Sistem Backup',
       description: 'Cadangkan & pulihkan database sistem',

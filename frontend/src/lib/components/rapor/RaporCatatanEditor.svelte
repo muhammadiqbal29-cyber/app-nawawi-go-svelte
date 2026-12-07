@@ -43,6 +43,7 @@
         mode,
         version,
         sekolahId,
+        tahunAjaranId,
         details,
         nilaiHeader,
         hasScored,

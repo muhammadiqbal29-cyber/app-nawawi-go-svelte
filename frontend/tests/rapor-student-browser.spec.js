@@ -191,8 +191,8 @@ const ROUTES_TO_VERIFY = [
     primaryBadge: 'Juz 30',
     secondaryBadge: 'Nilai: 88',
     unscoredBadge: 'Belum Ujian',
-    expectedStudentHrefPart: '/guru/rapor/ujian-tahfiz-v2/33?sekolah_id=1&tahun_ajaran_id=2&semester_id=3',
-    expectedPrintHrefPart: '/guru/rapor/ujian-tahfiz-v2/kelas/10/masal',
+    expectedStudentHrefPart: '/guru/rapor/ujian-tahfiz/33?sekolah_id=1&tahun_ajaran_id=2&semester_id=3',
+    expectedPrintHrefPart: '/guru/rapor/ujian-tahfiz/kelas/10/masal',
     screenshotName: null
   },
   {
@@ -213,8 +213,8 @@ const ROUTES_TO_VERIFY = [
     primaryBadge: 'Juz 30',
     secondaryBadge: 'Nilai: 91',
     unscoredBadge: 'Belum Ujian',
-    expectedStudentHrefPart: '/guru/rapor/kelulusan-v2/33?sekolah_id=1&tahun_ajaran_id=2&semester_id=3',
-    expectedPrintHrefPart: '/guru/rapor/kelulusan-v2/kelas/10/masal',
+    expectedStudentHrefPart: '/guru/rapor/kelulusan/33?sekolah_id=1&tahun_ajaran_id=2&semester_id=3',
+    expectedPrintHrefPart: '/guru/rapor/ujian-tahfiz/kelas/10/masal?jenis_penilaian=kelulusan',
     screenshotName: null
   },
   {
@@ -235,7 +235,7 @@ const ROUTES_TO_VERIFY = [
     primaryBadge: 'Tahap 2 (2x)',
     secondaryBadge: 'Nilai: 94',
     unscoredBadge: 'Belum Tasmi',
-    expectedStudentHrefPart: '/guru/rapor/tasmi-v2/33?sekolah_id=1&tahun_ajaran_id=2&semester_id=3',
+    expectedStudentHrefPart: '/guru/rapor/tasmi/33?sekolah_id=1&tahun_ajaran_id=2&semester_id=3',
     expectedPrintHrefPart: null,
     screenshotName: null
   }
@@ -311,10 +311,10 @@ test.describe('Standardisasi tampilan daftar siswa /guru/rapor/*', () => {
     });
   }
 
-  test('/guru/rapor/kelulusan redirect ke kelulusan-v2 saat sekolah memakai input_tahfiz_v2', async ({ page }) => {
+  test('/guru/rapor/kelulusan-v2 redirect ke /guru/rapor/kelulusan terpadu meskipun flag lama masih ada', async ({ page }) => {
     await setupGuruRaporMocks(page, { fitur: ['input_tahfiz_v2', 'cetak_rapor'] });
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto('/guru/rapor/kelulusan', { waitUntil: 'networkidle' });
-    await expect(page).toHaveURL(/\/guru\/rapor\/kelulusan-v2/);
+    await page.goto('/guru/rapor/kelulusan-v2', { waitUntil: 'networkidle' });
+    await expect(page).toHaveURL(/\/guru\/rapor\/kelulusan$/);
   });
 });

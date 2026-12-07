@@ -53,6 +53,36 @@ function hasDetailV2AnyScore(d) {
   );
 }
 
+export function getTahfizStudentStatus(details, sambungAyat, nilaiHeader = null) {
+  const hasSambung = hasScoredSambungAyat(sambungAyat);
+  if (Array.isArray(details) && details.length > 0) {
+    const hasComplete = details.some((d) => {
+      if (!d) return false;
+      if (d.status_setor === 'selesai') return true;
+      if (Array.isArray(d.skors) && d.skors.length > 0) {
+        return d.skors.every((s) => isScoreFilled(s?.skor));
+      }
+      if (d.skor_hafalan != null || d.skor_mad != null) {
+        return isDetailV1Complete(d);
+      }
+      return isDetailV2Complete(d);
+    });
+    if (hasSambung || hasComplete) return 'graded';
+
+    const hasDraft = details.some((d) => {
+      if (!d) return false;
+      if (Array.isArray(d.skors) && d.skors.length > 0) {
+        return d.skors.some((s) => isScoreFilled(s?.skor));
+      }
+      return hasDetailV1AnyScore(d) || hasDetailV2AnyScore(d);
+    });
+    if (hasDraft) return 'draft';
+    return 'ungraded';
+  }
+  if (hasSambung) return 'graded';
+  return Number(nilaiHeader?.jumlah_materi || 0) > 0 ? 'graded' : 'ungraded';
+}
+
 export function getTahfizV1StudentStatus(details, nilaiHeader = null) {
   if (Array.isArray(details)) {
     if (details.some(isDetailV1Complete)) return 'graded';

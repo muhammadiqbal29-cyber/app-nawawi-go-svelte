@@ -91,6 +91,15 @@ export function computeAlquranAspectAverages(details = [], version = 'v2') {
       ? completeRows
       : list.filter((d) => (version === 'v1' ? hasAnyV1Score(d) : hasAnyV2Score(d)));
 
+  const hasSnapshotRows = list.some(
+    (d) =>
+      Array.isArray(d?.skors) &&
+      d.skors.some((s) => s && s.skor !== null && s.skor !== undefined && s.skor !== '')
+  );
+  if (hasSnapshotRows) {
+    return computeNormalizedSnapshotAspectAverages(list);
+  }
+
   if (activeRows.length === 0) {
     return {
       hasScored: false,
@@ -104,20 +113,30 @@ export function computeAlquranAspectAverages(details = [], version = 'v2') {
   let sumKelancaran = 0;
   let sumTajwid = 0;
   let sumMakharij = 0;
+  let anyRowHasV1Fields = false;
+  let maxScoreSeen = 0;
 
   for (const d of activeRows) {
-    if (version === 'v1') {
+    const rowIsV1 = d.skor_hafalan != null || d.skor_mad != null;
+    if (rowIsV1) {
+      anyRowHasV1Fields = true;
       const hafal = Number(d.skor_hafalan || 0);
       const lancar = Number(d.skor_kelancaran || 0);
       const mad = Number(d.skor_mad || 0);
       const tajwid = Number(d.skor_tajwid || 0);
+      const makhraj = Number(d.skor_makharijul_huruf || 0);
+      maxScoreSeen = Math.max(maxScoreSeen, hafal, lancar, mad, tajwid, makhraj);
       sumKelancaran += (hafal + lancar) / 2;
       sumTajwid += (mad + tajwid) / 2;
-      sumMakharij += Number(d.skor_makharijul_huruf || 0);
+      sumMakharij += makhraj;
     } else {
-      sumKelancaran += Number(d.skor_kelancaran || 0);
-      sumTajwid += Number(d.skor_tajwid || 0);
-      sumMakharij += Number(d.skor_makharijul_huruf || 0);
+      const lancar = Number(d.skor_kelancaran || 0);
+      const tajwid = Number(d.skor_tajwid || 0);
+      const makhraj = Number(d.skor_makharijul_huruf || 0);
+      maxScoreSeen = Math.max(maxScoreSeen, lancar, tajwid, makhraj);
+      sumKelancaran += lancar;
+      sumTajwid += tajwid;
+      sumMakharij += makhraj;
     }
   }
 
@@ -127,7 +146,93 @@ export function computeAlquranAspectAverages(details = [], version = 'v2') {
     count,
     avgKelancaran: Number((sumKelancaran / count).toFixed(2)),
     avgTajwid: Number((sumTajwid / count).toFixed(2)),
-    avgMakharij: Number((sumMakharij / count).toFixed(2))
+    avgMakharij: Number((sumMakharij / count).toFixed(2)),
+    ...(maxScoreSeen > 5 || !anyRowHasV1Fields ? { isNormalized100: true } : {})
+  };
+}
+
+function computeNormalizedSnapshotAspectAverages(list) {
+  const scoredDetails = list.filter(
+    (d) =>
+      d &&
+      Array.isArray(d.skors) &&
+      d.skors.some((s) => s && s.skor !== null && s.skor !== undefined && s.skor !== '')
+  );
+  const selesaiDetails = scoredDetails.filter(
+    (d) =>
+      d.status_setor === 'selesai' ||
+      d.skors.every((s) => s && s.skor !== null && s.skor !== undefined && s.skor !== '')
+  );
+  const rowsToUse = selesaiDetails.length > 0 ? selesaiDetails : scoredDetails;
+  if (rowsToUse.length === 0) {
+    return {
+      hasScored: false,
+      count: 0,
+      avgKelancaran: 0,
+      avgTajwid: 0,
+      avgMakharij: 0,
+      isNormalized100: true
+    };
+  }
+
+  const kelVals = [];
+  const tajVals = [];
+  const makVals = [];
+  const overallVals = [];
+
+  for (const d of rowsToUse) {
+    let rowPoin = 0;
+    let rowMaks = 0;
+    const rowKel = [];
+    const rowTaj = [];
+    const rowMak = [];
+
+    for (const sk of d.skors) {
+      if (!sk || sk.skor === null || sk.skor === undefined || sk.skor === '') continue;
+      const skor = Number(sk.skor);
+      const maks = Number(sk.skor_maks || 100);
+      if (!Number.isFinite(skor) || maks <= 0) continue;
+      rowPoin += skor;
+      rowMaks += maks;
+      const norm100 = (skor * 100) / maks;
+      const key = `${sk.kode_indikator || ''} ${sk.nama_indikator || ''}`.toLowerCase();
+      if (key.includes('kelancaran') || key.includes('lancar') || key.includes('hafal')) {
+        rowKel.push(norm100);
+      } else if (key.includes('tajwid') || key.includes('mad')) {
+        rowTaj.push(norm100);
+      } else if (key.includes('makh')) {
+        rowMak.push(norm100);
+      }
+    }
+
+    if (rowMaks > 0) {
+      const overall = (rowPoin * 100) / rowMaks;
+      overallVals.push(overall);
+      kelVals.push(rowKel.length > 0 ? rowKel.reduce((a, b) => a + b, 0) / rowKel.length : overall);
+      tajVals.push(rowTaj.length > 0 ? rowTaj.reduce((a, b) => a + b, 0) / rowTaj.length : overall);
+      makVals.push(rowMak.length > 0 ? rowMak.reduce((a, b) => a + b, 0) / rowMak.length : overall);
+    }
+  }
+
+  if (overallVals.length === 0) {
+    return {
+      hasScored: false,
+      count: 0,
+      avgKelancaran: 0,
+      avgTajwid: 0,
+      avgMakharij: 0,
+      isNormalized100: true
+    };
+  }
+
+  const avg = (arr) => Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(2));
+  return {
+    hasScored: true,
+    count: rowsToUse.length,
+    avgKelancaran: avg(kelVals),
+    avgTajwid: avg(tajVals),
+    avgMakharij: avg(makVals),
+    isNormalized100: true
   };
 }
 
@@ -193,9 +298,10 @@ export function matchBankCatatanRule(
     fallbackText = DEFAULT_ALQURAN_CATATAN_FALLBACK
   } = {}
 ) {
-  const pKelancaran = scoreToBankPredicate(aspects?.avgKelancaran, { version, kriteriaPenilaian });
-  const pTajwid = scoreToBankPredicate(aspects?.avgTajwid, { version, kriteriaPenilaian });
-  const pMakharij = scoreToBankPredicate(aspects?.avgMakharij, { version, kriteriaPenilaian });
+  const effectiveVersion = aspects?.isNormalized100 ? 'v2' : version;
+  const pKelancaran = scoreToBankPredicate(aspects?.avgKelancaran, { version: effectiveVersion, kriteriaPenilaian });
+  const pTajwid = scoreToBankPredicate(aspects?.avgTajwid, { version: effectiveVersion, kriteriaPenilaian });
+  const pMakharij = scoreToBankPredicate(aspects?.avgMakharij, { version: effectiveVersion, kriteriaPenilaian });
 
   let bestMatch = null;
   let bestScore = -1;
@@ -244,6 +350,7 @@ export async function generateSingleStudentCatatan(
     mode = 'tahfiz',
     version = 'v2',
     sekolahId,
+    tahunAjaranId = '',
     details = [],
     nilaiHeader = null,
     hasScored,
@@ -291,8 +398,9 @@ export async function generateSingleStudentCatatan(
   let resolvedKriteria = kriteriaPenilaian;
   if (version === 'v2' && (!Array.isArray(resolvedKriteria) || resolvedKriteria.length === 0)) {
     try {
+      const taQ = tahunAjaranId ? `?tahun_ajaran_id=${tahunAjaranId}` : '';
       const resCfg = await fetch(
-        `${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-tahfiz`,
+        `${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-tahfiz${taQ}`,
         { credentials: 'include' }
       );
       if (resCfg.ok) {

@@ -1,10 +1,13 @@
 import { guruState } from './guruState.svelte.js';
 import { SvelteMap, SvelteSet, SvelteURLSearchParams } from 'svelte/reactivity';
 import { hasScoredSambungAyat } from './components/rapor/raporUtils.js';
+import { getTahfizStudentStatus } from './components/guru/tahfizSyncHelpers.js';
 import {
-  getTahfizV1StudentStatus,
-  getTahfizV2StudentStatus
-} from './components/guru/tahfizSyncHelpers.js';
+  buildEmptySurahRow,
+  mapDetailToSurahRow,
+  normalizeIndicatorList,
+  normalizeSambungAyatItems
+} from './components/guru/alquranSheetUtils.js';
 
 const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 const PRECACHE_COOLDOWN_MS = 10 * 60 * 1000;
@@ -218,8 +221,8 @@ export async function startPrecache() {
 
   try {
     async function loadMateriData() {
-      const cacheKey = `siakad_offline_materi_tahfiz_${sekolahId}`;
-      const res = await safeFetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz`);
+      const cacheKey = `siakad_offline_materi_tahfiz_${sekolahId}_${taId}`;
+      const res = await safeFetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz?tahun_ajaran_id=${taId}`);
       if (res.ok && Array.isArray(res.data)) {
         safeSetLocalStorage(cacheKey, JSON.stringify(res.data), taId, semId);
         return res.data;
@@ -349,32 +352,35 @@ export async function startPrecache() {
       });
     }
 
-    // 3. Tahfiz Precaching (1 request masal per rombel kelas)
+    // 3. Tahfiz Precaching (1 request masal per rombel kelas - terpadu)
     if (akses.includes('input_tahfiz') || akses.includes('input_tahfiz_v2') || akses.includes('paket_alquran')) {
-      const isV2 = akses.includes('input_tahfiz_v2');
-      const versi = isV2 ? 'v2' : 'v1';
       tasks.push(async () => {
         precacheState.label = 'Mengunduh Kelas Tahfiz...';
         const paramsKls = new SvelteURLSearchParams({
           jenis_penilaian: 'semester',
           tahun_ajaran_id: String(taId),
           semester_id: String(semId),
-          mata_pelajaran: 'Tahfiz',
-          versi
+          mata_pelajaran: 'Tahfiz'
         });
         const klsRes = await safeFetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/kelas?${paramsKls.toString()}`);
         const kelasList = klsRes.ok && Array.isArray(klsRes.data) ? klsRes.data : [];
         if (kelasList.length === 0) return;
 
         safeSetLocalStorage(
-          `siakad_offline_kelas_${sekolahId}_${taId}_${semId}_tahfiz_${versi}`,
+          `siakad_offline_kelas_${sekolahId}_${taId}_${semId}_tahfiz`,
           JSON.stringify(kelasList),
           taId,
           semId
         );
 
+        const indRes = await safeFetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahfiz/indikator?aktif=true&tahun_ajaran_id=${taId}`);
+        const activeCols = normalizeIndicatorList(indRes.ok ? indRes.data?.indikator : []);
+        const rawInds = indRes.ok && Array.isArray(indRes.data?.indikator) ? indRes.data.indikator : [];
+        if (rawInds.length > 0) {
+          safeSetLocalStorage(`siakad_offline_indikator_tahfiz_${sekolahId}_${taId}`, JSON.stringify(rawInds), taId, semId);
+        }
+        const aktifSambungAyat = Boolean(indRes.ok && indRes.data?.aktif_sambung_ayat);
         const materiData = await loadMateriData();
-        const endpointMasal = isV2 ? 'tahfiz-v2-masal' : 'tahfiz-masal';
 
         for (const kls of kelasList) {
           if (guruState.activeSekolahId !== sekolahId || hadAuthError) return;
@@ -384,16 +390,13 @@ export async function startPrecache() {
             jenis_penilaian: 'semester',
             rombel: rombelKey,
             tahun_ajaran_id: String(taId),
-            semester_id: String(semId),
-            versi
+            semester_id: String(semId)
           });
-          const masalRes = await safeFetch(`${apiUrl}/api/guru/kelas/${kls.id}/${endpointMasal}?${p.toString()}`);
+          const masalRes = await safeFetch(`${apiUrl}/api/guru/kelas/${kls.id}/tahfiz-masal?${p.toString()}`);
           if (masalRes.ok && Array.isArray(masalRes.data)) {
             const siswaList = masalRes.data.map((item) => {
               const s = item.siswa || {};
-              const statusNilai = isV2
-                ? getTahfizV2StudentStatus(item.details, item.sambung_ayat, item.nilai)
-                : getTahfizV1StudentStatus(item.details, item.nilai);
+              const statusNilai = getTahfizStudentStatus(item.details, item.sambung_ayat, item.nilai);
               return {
                 id: s.id || s.siswa_id,
                 nama: s.nama_lengkap || s.nama || '-',
@@ -404,7 +407,7 @@ export async function startPrecache() {
               };
             });
             safeSetLocalStorage(
-              `siakad_offline_tahfiz_${versi}_kelas_${kls.id}_${rombelKey}_semester_${taId}_${semId}`,
+              `siakad_offline_tahfiz_kelas_${kls.id}_${rombelKey}_semester_${taId}_${semId}`,
               JSON.stringify(siswaList),
               taId,
               semId
@@ -423,28 +426,8 @@ export async function startPrecache() {
 
                 const detailMap = new SvelteMap((item.details || []).map((d) => [d.nama_materi, d]));
                 const allRows = materiData.map((m) => {
-                  const d = detailMap.get(m.nama_materi);
-                  return isV2
-                    ? {
-                        namaMateri: m.nama_materi,
-                        juz: m.juz || 0,
-                        urutan: m.urutan,
-                        kelancaran: d ? d.skor_kelancaran : '',
-                        tajwid: d ? d.skor_tajwid : '',
-                        makharijulHuruf: d ? d.skor_makharijul_huruf : '',
-                        saveStatus: ''
-                      }
-                    : {
-                        namaMateri: m.nama_materi,
-                        juz: m.juz || 0,
-                        urutan: m.urutan,
-                        hafalan: d ? d.skor_hafalan : '',
-                        kelancaran: d ? d.skor_kelancaran : '',
-                        mad: d ? d.skor_mad : '',
-                        tajwid: d ? d.skor_tajwid : '',
-                        makharijulHuruf: d ? d.skor_makharijul_huruf : '',
-                        saveStatus: ''
-                      };
+                  const baseRow = buildEmptySurahRow(m, activeCols);
+                  return mapDetailToSurahRow(baseRow, detailMap.get(m.nama_materi), activeCols);
                 });
                 const selectedJuz = item.nilai?.juz_yang_diujikan
                   ? item.nilai.juz_yang_diujikan
@@ -453,18 +436,18 @@ export async function startPrecache() {
                       .filter((n) => !Number.isNaN(n))
                   : [];
                 const rows = selectedJuz.length > 0 ? allRows.filter((r) => selectedJuz.includes(r.juz)) : [];
-                const detailCacheKey = isV2
-                  ? `siakad_offline_tahfiz_v2_detail_${sId}_semester_${taId}_${semId}`
-                  : `siakad_offline_nilai_tahfiz_v1_rows_${sId}_semester_${taId}_${semId}`;
+                const detailCacheKey = `siakad_offline_tahfiz_detail_${sId}_semester_${taId}_${semId}`;
                 safeSetLocalStorage(
                   detailCacheKey,
                   JSON.stringify({
                     allRows,
                     rows,
                     selectedJuz,
+                    indikators: rawInds,
+                    aktifSambungAyat,
                     lastSavedSummary: item.nilai || null,
                     showJuzSelection: selectedJuz.length === 0,
-                    ...(isV2 ? { sambungAyatList: item.sambung_ayat || [] } : {})
+                    sambungAyatList: normalizeSambungAyatItems(item.sambung_ayat || [])
                   }),
                   taId,
                   semId
@@ -478,25 +461,22 @@ export async function startPrecache() {
       });
     }
 
-    // 4. Tasmi Precaching (ringkas: daftar kelas + status, detail hanya untuk yang punya riwayat tahap terisi)
+    // 4. Tasmi Precaching (ringkas: daftar kelas + status)
     if (akses.includes('input_tasmi') || akses.includes('input_tasmi_v2') || akses.includes('paket_alquran')) {
-      const isV2Tasmi = akses.includes('input_tasmi_v2');
-      const versiTasmi = isV2Tasmi ? 'v2' : 'v1';
       tasks.push(async () => {
         precacheState.label = 'Mengunduh Kelas Tasmi...';
         const paramsKls = new SvelteURLSearchParams({
           jenis_penilaian: 'semester',
           tahun_ajaran_id: String(taId),
           semester_id: String(semId),
-          mata_pelajaran: 'Ujian Tasmi',
-          versi: versiTasmi
+          mata_pelajaran: 'Ujian Tasmi'
         });
         const klsRes = await safeFetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/kelas?${paramsKls.toString()}`);
         const kelasList = klsRes.ok && Array.isArray(klsRes.data) ? klsRes.data : [];
         if (kelasList.length === 0) return;
 
         safeSetLocalStorage(
-          `siakad_offline_kelas_${sekolahId}_${taId}_${semId}_tasmi_${versiTasmi}`,
+          `siakad_offline_kelas_${sekolahId}_${taId}_${semId}_tasmi`,
           JSON.stringify(kelasList),
           taId,
           semId
@@ -510,8 +490,7 @@ export async function startPrecache() {
             jenis_penilaian: 'semester',
             rombel: rombelKey,
             tahun_ajaran_id: String(taId),
-            semester_id: String(semId),
-            versi: versiTasmi
+            semester_id: String(semId)
           });
           const dataSiswaRes = await safeFetch(`${apiUrl}/api/guru/kelas/${kls.id}/nilai?${p.toString()}`);
           if (dataSiswaRes.ok && dataSiswaRes.data) {
@@ -521,9 +500,7 @@ export async function startPrecache() {
               nisn: s.nisn || '-'
             }));
             const nilaiMap = dataSiswaRes.data.nilai_map || {};
-            const cacheKey = isV2Tasmi
-              ? `siakad_offline_tasmi_v2_kelas_${kls.id}_${rombelKey}_semester_${taId}_${semId}`
-              : `siakad_offline_tasmi_kelas_${kls.id}_${rombelKey}_semester_${taId}_${semId}`;
+            const cacheKey = `siakad_offline_tasmi_kelas_${kls.id}_${rombelKey}_semester_${taId}_${semId}`;
             safeSetLocalStorage(cacheKey, JSON.stringify({ siswaList, nilaiMap }), taId, semId);
           }
           precacheState.progress += 4;
@@ -534,22 +511,19 @@ export async function startPrecache() {
 
     // 5. Tahsin Precaching
     if (akses.includes('input_tahsin') || akses.includes('input_tahsin_v2') || akses.includes('paket_alquran')) {
-      const isV2Tahsin = akses.includes('input_tahsin_v2');
-      const versiTahsin = isV2Tahsin ? 'v2' : 'v1';
       tasks.push(async () => {
         precacheState.label = 'Mengunduh Kelas Tahsin...';
         const paramsKls = new SvelteURLSearchParams({
           jenis_penilaian: 'semester',
           tahun_ajaran_id: String(taId),
           semester_id: String(semId),
-          mata_pelajaran: 'Tahsin',
-          versi: versiTahsin
+          mata_pelajaran: 'Tahsin'
         });
         const klsRes = await safeFetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/kelas?${paramsKls.toString()}`);
         const kelasList = klsRes.ok && Array.isArray(klsRes.data) ? klsRes.data : [];
         if (kelasList.length > 0) {
           safeSetLocalStorage(
-            `siakad_offline_kelas_${sekolahId}_${taId}_${semId}_tahsin_${versiTahsin}`,
+            `siakad_offline_kelas_${sekolahId}_${taId}_${semId}_tahsin`,
             JSON.stringify(kelasList),
             taId,
             semId

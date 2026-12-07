@@ -212,6 +212,14 @@ func main() {
 	adminRouter.HandleFunc("/sekolah/{id}", middleware.RequireRole("admin")(sekolah.UpdateSekolahHandler)).Methods("PUT")
 	adminRouter.HandleFunc("/sekolah/{id}", middleware.RequireRole("admin")(sekolah.DeleteSekolahHandler)).Methods("DELETE")
 
+	// Rute Konfigurasi Indikator & Skala Al-Qur'an (Hanya Admin)
+	adminRouter.HandleFunc("/sekolah/{sekolah_id}/tahfiz/indikator", middleware.RequireRole("admin")(konfigurasiTahfiz.CreateIndikatorTahfizHandler)).Methods("POST")
+	adminRouter.HandleFunc("/tahfiz/indikator/{id:[0-9]+}", middleware.RequireRole("admin")(konfigurasiTahfiz.UpdateIndikatorTahfizHandler)).Methods("PUT")
+	adminRouter.HandleFunc("/tahfiz/indikator/{id:[0-9]+}", middleware.RequireRole("admin")(konfigurasiTahfiz.DeleteIndikatorTahfizHandler)).Methods("DELETE")
+	adminRouter.HandleFunc("/sekolah/{sekolah_id}/alquran/pengaturan", middleware.RequireRole("admin")(konfigurasiTahfiz.UpdateAlquranPengaturanAdminHandler)).Methods("PUT", "POST")
+	adminRouter.HandleFunc("/sekolah/{sekolah_id}/alquran/salin", middleware.RequireRole("admin")(konfigurasiTahfiz.CopyAlquranConfigHandler)).Methods("POST")
+	adminRouter.HandleFunc("/sekolah/{sekolah_id}/alquran/template", middleware.RequireRole("admin")(konfigurasiTahfiz.InitTemplateAlquranYearHandler)).Methods("POST")
+
 	// Rute Presensi - Konfigurasi (Hanya Admin)
 	adminRouter.HandleFunc("/presensi/konfigurasi", middleware.RequireRole("admin")(presensi.GetKonfigurasiHandler)).Methods("GET")
 	adminRouter.HandleFunc("/presensi/konfigurasi", middleware.RequireRole("admin")(presensi.UpdateKonfigurasiHandler)).Methods("PUT")
@@ -334,6 +342,7 @@ func main() {
 	guruRouter.HandleFunc("/materi-tahfiz/{id:[0-9]+}", materiTahfiz.DeleteMateriTahfizHandler).Methods("DELETE")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/konfigurasi-nilai-tahfiz", konfigurasiTahfiz.GetKonfigurasiNilaiTahfizHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/konfigurasi-nilai-tahfiz", konfigurasiTahfiz.UpsertKonfigurasiNilaiTahfizHandler).Methods("POST")
+	guruRouter.HandleFunc("/sekolah/{sekolah_id}/tahfiz/indikator", konfigurasiTahfiz.GetIndikatorTahfizHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/konfigurasi-nilai-diniyah", konfigurasiDiniyah.GetKonfigurasiNilaiDiniyahHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/konfigurasi-nilai-diniyah", konfigurasiDiniyah.UpsertKonfigurasiNilaiDiniyahHandler).Methods("POST")
 
@@ -355,6 +364,7 @@ func main() {
 	guruRouter.HandleFunc("/kelas/{kelas_id}/tahfiz-masal", nilai.GetNilaiTahfizMasalHandler).Methods("GET")
 	guruRouter.HandleFunc("/siswa/{siswa_id}/nilai-tahfiz/juz", nilai.SetJuzTahfizHandler).Methods("POST")
 	guruRouter.HandleFunc("/siswa/{siswa_id}/nilai-tahfiz/detail", nilai.AutosaveNilaiTahfizDetailHandler).Methods("POST")
+	guruRouter.HandleFunc("/siswa/{siswa_id}/nilai-tahfiz/sambung-ayat", nilai.SaveSambungAyatTahfizHandler).Methods("POST")
 
 	guruRouter.HandleFunc("/siswa/{siswa_id}/nilai-tahfiz-v2", nilai.GetNilaiTahfizV2BySiswaHandler).Methods("GET")
 	guruRouter.HandleFunc("/siswa/{siswa_id}/nilai-tahfiz-v2/juz", nilai.SetJuzTahfizV2Handler).Methods("POST")

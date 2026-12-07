@@ -38,14 +38,13 @@ test('resolveDefaultInputNilaiTarget memilih tahfiz V1/V2, diniyah, keseharian, 
     { href: '/guru/input-nilai/tahfiz', label: "Al-Qur'an" }
   );
 
-  // School has V2 feature even when guru hanya diberi paket_alquran
+  // Seluruh sekolah terpadu menuju /guru/input-nilai/tahfiz meskipun cache fitur lama masih memuat flag _v2
   assert.deepEqual(
     resolveDefaultInputNilaiTarget({ '2': ['paket_alquran', 'input_diniyah'] }, sekolahList, '2'),
-    { href: '/guru/input-nilai/tahfiz-v2', label: "Al-Qur'an" }
+    { href: '/guru/input-nilai/tahfiz', label: "Al-Qur'an" }
   );
 
-  // School.fitur berbentuk array
-  assert.equal(resolveAlquranIsV2(['paket_alquran'], sekolahList, 4), true);
+  assert.equal(resolveAlquranIsV2(['paket_alquran'], sekolahList, 4), false);
 
   assert.deepEqual(
     resolveDefaultInputNilaiTarget({ '2': ['input_diniyah'] }, sekolahList, 2),
@@ -74,7 +73,7 @@ test('getInputNilaiTabs menyusun urutan tab dan href konsisten', () => {
   assert.deepEqual(
     tabs.map((t) => ({ id: t.id, href: t.href })),
     [
-      { id: 'alquran', href: '/guru/input-nilai/tahfiz-v2' },
+      { id: 'alquran', href: '/guru/input-nilai/tahfiz' },
       { id: 'diniyah', href: '/guru/input-nilai/diniyah' },
       { id: 'keseharian', href: '/guru/input-nilai/keseharian' }
     ]

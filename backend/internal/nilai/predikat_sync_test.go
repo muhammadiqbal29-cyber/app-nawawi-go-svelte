@@ -25,6 +25,7 @@ func TestSyncSchoolPredikatsAndTasmiReadSync(t *testing.T) {
 	}
 	database.DB.Create(&models.KonfigurasiNilaiTahfiz{
 		SekolahID:         sekolahID,
+		TahunAjaranID:     1,
 		JenisPenilaian:    "kelulusan",
 		JuzKelulusan:      "30",
 		Pembagi:           1,

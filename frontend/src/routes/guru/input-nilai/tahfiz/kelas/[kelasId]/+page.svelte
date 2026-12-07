@@ -3,7 +3,7 @@
   import { page } from '$app/stores';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
-  import { getTahfizV1StudentStatus } from '$lib/components/guru/tahfizSyncHelpers.js';
+  import { getTahfizStudentStatus } from '$lib/components/guru/tahfizSyncHelpers.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -56,7 +56,7 @@
 
   async function loadSiswa() {
     siswaList = [];
-    const cacheKey = `siakad_offline_tahfiz_v1_kelas_${kelasId}_${rombel}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
+    const cacheKey = `siakad_offline_tahfiz_kelas_${kelasId}_${rombel}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
 
     // 0. OFFLINE-FIRST UX (Stale-While-Revalidate)
     if (typeof window !== 'undefined') {
@@ -83,8 +83,7 @@
       const params = new SvelteURLSearchParams({
         mata_pelajaran: 'Tahfiz',
         jenis_penilaian: jenisPenilaian,
-        rombel,
-        versi: 'v1'
+        rombel
       });
       if (tahunAjaranId) params.append('tahun_ajaran_id', tahunAjaranId);
       if (semesterId) params.append('semester_id', semesterId);
@@ -103,7 +102,7 @@
           masalLoaded = true;
           fetchedList = rawMasal.map((item) => {
             const s = item.siswa || {};
-            const statusNilai = getTahfizV1StudentStatus(item.details, item.nilai);
+            const statusNilai = getTahfizStudentStatus(item.details, item.sambung_ayat, item.nilai);
             return {
               id: s.id || s.siswa_id,
               nama: s.nama_lengkap || s.nama || '-',
@@ -134,7 +133,7 @@
             nilaiMap[`${s.siswa_id}_Tahfiz`] ||
             nilaiMap[`${s.siswa_id}_Ujian Tahfiz`];
           const statusNilai = n
-            ? getTahfizV1StudentStatus(n.details, n)
+            ? getTahfizStudentStatus(n.details, n.sambung_ayat, n)
             : 'ungraded';
           return {
             id: s.siswa_id,

@@ -11,12 +11,12 @@ import (
 	"siakad-nawawi-be/internal/models"
 )
 
-func TestGetKonfigurasiNilaiTahfizHandler_CountsV1AndV2Kelulusan(t *testing.T) {
+func TestGetKonfigurasiNilaiTahfizHandler_CountsKelulusan(t *testing.T) {
 	setupTestDB()
 	sekolahID := 1
 
-	// Siswa 101 punya nilai kelulusan V1, Siswa 102 punya V1 + V2 (tetap dihitung 1x),
-	// Siswa 103 hanya V2, Siswa 104 hanya semester (tidak ikut terhitung).
+	// Siswa 101, 102 (2 baris berbeda), 103 pada kelulusan sekolah 1 => distinct = 3.
+	// Siswa 104 hanya semester, Siswa 105 sekolah 2 (tidak ikut terhitung).
 	database.DB.Create(&models.NilaiTahfiz{
 		SiswaID: 101, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
 		JenisPenilaian: "kelulusan", MataPelajaran: "Tahfiz",
@@ -25,11 +25,11 @@ func TestGetKonfigurasiNilaiTahfizHandler_CountsV1AndV2Kelulusan(t *testing.T) {
 		SiswaID: 102, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
 		JenisPenilaian: "kelulusan", MataPelajaran: "Tahfiz",
 	})
-	database.DB.Create(&models.NilaiTahfizV2{
-		SiswaID: 102, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
+	database.DB.Create(&models.NilaiTahfiz{
+		SiswaID: 102, SekolahID: sekolahID, TahunAjaranID: 2, SemesterID: 2,
 		JenisPenilaian: "kelulusan", MataPelajaran: "Tahfiz",
 	})
-	database.DB.Create(&models.NilaiTahfizV2{
+	database.DB.Create(&models.NilaiTahfiz{
 		SiswaID: 103, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
 		JenisPenilaian: "kelulusan", MataPelajaran: "Tahfiz",
 	})
@@ -37,7 +37,7 @@ func TestGetKonfigurasiNilaiTahfizHandler_CountsV1AndV2Kelulusan(t *testing.T) {
 		SiswaID: 104, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
 		JenisPenilaian: "semester", MataPelajaran: "Tahfiz",
 	})
-	database.DB.Create(&models.NilaiTahfizV2{
+	database.DB.Create(&models.NilaiTahfiz{
 		SiswaID: 105, SekolahID: 2, TahunAjaranID: 1, SemesterID: 1,
 		JenisPenilaian: "kelulusan", MataPelajaran: "Tahfiz",
 	})
@@ -56,6 +56,6 @@ func TestGetKonfigurasiNilaiTahfizHandler_CountsV1AndV2Kelulusan(t *testing.T) {
 		t.Fatalf("failed to decode response: %v", err)
 	}
 	if got := int(resp["total_siswa_kelulusan"].(float64)); got != 3 {
-		t.Fatalf("expected total_siswa_kelulusan = 3 (V1+V2 distinct), got %d", got)
+		t.Fatalf("expected total_siswa_kelulusan = 3 (distinct), got %d", got)
 	}
 }

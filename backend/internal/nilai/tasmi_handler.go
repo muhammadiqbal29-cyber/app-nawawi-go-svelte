@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gorilla/mux"
 	"gorm.io/gorm"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/models"
@@ -25,19 +26,21 @@ type tasmiScope struct {
 }
 
 type tasmiDetailPayload struct {
-	TahunAjaranID       int    `json:"tahun_ajaran_id"`
-	SemesterID          int    `json:"semester_id"`
-	JenisPenilaian      string `json:"jenis_penilaian"`
-	MataPelajaran       string `json:"mata_pelajaran"`
-	Tahap               int    `json:"tahap"`
-	NamaMateri          string `json:"nama_materi" validate:"required"`
-	Juz                 int    `json:"juz" validate:"gte=0,lte=30"`
-	Urutan              int    `json:"urutan"`
-	SkorHafalan         *int   `json:"skor_hafalan" validate:"omitempty,gte=0,lte=100"`
-	SkorKelancaran      *int   `json:"skor_kelancaran" validate:"omitempty,gte=0,lte=100"`
-	SkorMad             *int   `json:"skor_mad" validate:"omitempty,gte=0,lte=100"`
-	SkorTajwid          *int   `json:"skor_tajwid" validate:"omitempty,gte=0,lte=100"`
-	SkorMakharijulHuruf *int   `json:"skor_makharijul_huruf" validate:"omitempty,gte=0,lte=100"`
+	TahunAjaranID       int               `json:"tahun_ajaran_id"`
+	SemesterID          int               `json:"semester_id"`
+	JenisPenilaian      string            `json:"jenis_penilaian"`
+	MataPelajaran       string            `json:"mata_pelajaran"`
+	Tahap               int               `json:"tahap"`
+	NamaMateri          string            `json:"nama_materi" validate:"required"`
+	Juz                 int               `json:"juz" validate:"gte=0,lte=30"`
+	Urutan              int               `json:"urutan"`
+	Skors               []SkorPayloadItem `json:"skors"`
+	SkorMap             map[string]*int   `json:"skor_map"`
+	SkorHafalan         *int              `json:"skor_hafalan" validate:"omitempty,gte=0,lte=100"`
+	SkorKelancaran      *int              `json:"skor_kelancaran" validate:"omitempty,gte=0,lte=100"`
+	SkorMad             *int              `json:"skor_mad" validate:"omitempty,gte=0,lte=100"`
+	SkorTajwid          *int              `json:"skor_tajwid" validate:"omitempty,gte=0,lte=100"`
+	SkorMakharijulHuruf *int              `json:"skor_makharijul_huruf" validate:"omitempty,gte=0,lte=100"`
 }
 
 type setJuzTasmiPayload struct {
@@ -131,8 +134,15 @@ func GetNilaiTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	fallbackV1 := shouldUseV1FallbackDefaults(database.DB, scope.SekolahID, legacySkorFields{}, false)
+	indikators, _ := loadActiveIndikatorsForSekolah(database.DB, scope.SekolahID, scope.TahunAjaranID, fallbackV1)
+	isConfigured := len(indikators) > 0 || database.SchoolHasConfiguredAlquranYear(database.DB, scope.SekolahID, scope.TahunAjaranID)
+	totalMaksPerMateri := sumActiveIndikatorMaks(indikators)
+
 	var header models.NilaiTasmi
 	err = database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
+		return db.Order("urutan ASC, id ASC")
+	}).Preload("Details.Skors", func(db *gorm.DB) *gorm.DB {
 		return db.Order("urutan ASC, id ASC")
 	}).Where(
 		"siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ? AND tahap = ?",
@@ -142,15 +152,18 @@ func GetNilaiTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			resp := map[string]interface{}{
-				"nilai":           nil,
-				"details":         []models.NilaiTasmiDetail{},
-				"siswa_id":        scope.SiswaID,
-				"sekolah_id":      scope.SekolahID,
-				"tahun_ajaran_id": scope.TahunAjaranID,
-				"semester_id":     scope.SemesterID,
-				"jenis_penilaian": scope.JenisPenilaian,
-				"mata_pelajaran":  scope.MataPelajaran,
-				"tahap":           scope.Tahap,
+				"nilai":                      nil,
+				"details":                    []models.NilaiTasmiDetail{},
+				"indikators":                 indikators,
+				"is_configured":              isConfigured,
+				"total_skor_maks_per_materi": totalMaksPerMateri,
+				"siswa_id":                   scope.SiswaID,
+				"sekolah_id":                 scope.SekolahID,
+				"tahun_ajaran_id":            scope.TahunAjaranID,
+				"semester_id":                scope.SemesterID,
+				"jenis_penilaian":            scope.JenisPenilaian,
+				"mata_pelajaran":             scope.MataPelajaran,
+				"tahap":                      scope.Tahap,
 			}
 			applyRaporStudentContext(resp, scope.SiswaID, scope.TahunAjaranID, scope.SemesterID)
 			response.JSON(w, http.StatusOK, resp)
@@ -160,18 +173,21 @@ func GetNilaiTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	syncHeaderPredikat(database.DB, &models.NilaiTasmi{}, header.ID, header.SekolahID, header.JenisPenilaian, header.JumlahMateri, header.NilaiAkhir, &header.Predikat, nil)
+	syncHeaderPredikat(database.DB, &models.NilaiTasmi{}, header.ID, header.SekolahID, header.TahunAjaranID, header.JenisPenilaian, header.JumlahMateri, header.NilaiAkhir, &header.Predikat, nil)
 
 	resp := map[string]interface{}{
-		"nilai":           header,
-		"details":         header.Details,
-		"siswa_id":        scope.SiswaID,
-		"sekolah_id":      scope.SekolahID,
-		"tahun_ajaran_id": scope.TahunAjaranID,
-		"semester_id":     scope.SemesterID,
-		"jenis_penilaian": scope.JenisPenilaian,
-		"mata_pelajaran":  scope.MataPelajaran,
-		"tahap":           scope.Tahap,
+		"nilai":                      header,
+		"details":                    header.Details,
+		"indikators":                 indikators,
+		"is_configured":              isConfigured,
+		"total_skor_maks_per_materi": totalMaksPerMateri,
+		"siswa_id":                   scope.SiswaID,
+		"sekolah_id":                 scope.SekolahID,
+		"tahun_ajaran_id":            scope.TahunAjaranID,
+		"semester_id":                scope.SemesterID,
+		"jenis_penilaian":            scope.JenisPenilaian,
+		"mata_pelajaran":             scope.MataPelajaran,
+		"tahap":                      scope.Tahap,
 	}
 	applyRaporStudentContext(resp, scope.SiswaID, scope.TahunAjaranID, scope.SemesterID)
 	response.JSON(w, http.StatusOK, resp)
@@ -195,32 +211,61 @@ func AutosaveNilaiTasmiDetailHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	namaMateri := strings.TrimSpace(payload.NamaMateri)
+	if namaMateri == "" {
+		response.Error(w, http.StatusBadRequest, "nama materi wajib diisi", nil)
+		return
+	}
+
 	scope, err := resolveTasmiScope(r, siswaID, payload.TahunAjaranID, payload.SemesterID, payload.JenisPenilaian, payload.MataPelajaran, payload.Tahap)
 	if err != nil {
 		response.Error(w, http.StatusBadRequest, err.Error(), err)
 		return
 	}
 
-	detailInput := models.NilaiTasmiDetail{
-		NamaMateri:          payload.NamaMateri,
-		Juz:                 payload.Juz,
-		Urutan:              payload.Urutan,
-		SkorHafalan:         payload.SkorHafalan,
-		SkorKelancaran:      payload.SkorKelancaran,
-		SkorMad:             payload.SkorMad,
-		SkorTajwid:          payload.SkorTajwid,
-		SkorMakharijulHuruf: payload.SkorMakharijulHuruf,
+	legacy := legacySkorFields{
+		Hafalan:         payload.SkorHafalan,
+		Kelancaran:      payload.SkorKelancaran,
+		Mad:             payload.SkorMad,
+		Tajwid:          payload.SkorTajwid,
+		MakharijulHuruf: payload.SkorMakharijulHuruf,
 	}
-	if err := calculateTasmiDetail(&detailInput); err != nil {
+	fallbackV1 := shouldUseV1FallbackDefaults(database.DB, scope.SekolahID, legacy, strings.HasSuffix(r.URL.Path, "/nilai-tasmi/detail") && len(payload.Skors) == 0 && len(payload.SkorMap) == 0 && (payload.SkorHafalan != nil || payload.SkorMad != nil))
+	indikators, err := loadActiveIndikatorsForSekolah(database.DB, scope.SekolahID, scope.TahunAjaranID, fallbackV1)
+	if err != nil {
+		response.Error(w, http.StatusInternalServerError, "Gagal memuat indikator penilaian", err)
+		return
+	}
+
+	slots, err := resolveDetailSkorSlots(indikators, payload.Skors, payload.SkorMap, legacy)
+	if err != nil {
 		response.Error(w, http.StatusBadRequest, err.Error(), err)
 		return
+	}
+
+	eval := evaluateDetailSlots(slots)
+	isEmpty := eval.StatusSetor == "kosong"
+
+	detailInput := models.NilaiTasmiDetail{
+		NamaMateri:          namaMateri,
+		Juz:                 payload.Juz,
+		Urutan:              payload.Urutan,
+		SkorHafalan:         eval.Legacy.Hafalan,
+		SkorKelancaran:      eval.Legacy.Kelancaran,
+		SkorMad:             eval.Legacy.Mad,
+		SkorTajwid:          eval.Legacy.Tajwid,
+		SkorMakharijulHuruf: eval.Legacy.MakharijulHuruf,
+		TotalPoin:           eval.TotalPoin,
+		TotalMaksPoin:       eval.TotalMaksPoin,
+		NilaiPersen:         eval.NilaiPersen,
+		StatusSetor:         eval.StatusSetor,
 	}
 
 	var savedDetail *models.NilaiTasmiDetail
 	var header models.NilaiTasmi
 
 	err = database.DB.Transaction(func(tx *gorm.DB) error {
-		header, err = getOrCreateNilaiTasmiHeader(tx, scope, !isTasmiDetailEmpty(detailInput))
+		header, err = getOrCreateNilaiTasmiHeader(tx, scope, !isEmpty)
 		if err != nil {
 			return err
 		}
@@ -234,8 +279,11 @@ func AutosaveNilaiTasmiDetailHandler(w http.ResponseWriter, r *http.Request) {
 			header.ID, detailInput.NamaMateri,
 		).First(&existing).Error
 
-		if isTasmiDetailEmpty(detailInput) {
+		if isEmpty {
 			if findErr == nil {
+				if err := tx.Where("nilai_tasmi_detail_id = ?", existing.ID).Delete(&models.NilaiTasmiDetailSkor{}).Error; err != nil {
+					return err
+				}
 				if err := tx.Delete(&existing).Error; err != nil {
 					return err
 				}
@@ -252,8 +300,13 @@ func AutosaveNilaiTasmiDetailHandler(w http.ResponseWriter, r *http.Request) {
 				existing.SkorTajwid = detailInput.SkorTajwid
 				existing.SkorMakharijulHuruf = detailInput.SkorMakharijulHuruf
 				existing.TotalPoin = detailInput.TotalPoin
+				existing.TotalMaksPoin = detailInput.TotalMaksPoin
+				existing.NilaiPersen = detailInput.NilaiPersen
 				existing.StatusSetor = detailInput.StatusSetor
 				if err := tx.Save(&existing).Error; err != nil {
+					return err
+				}
+				if err := tx.Where("nilai_tasmi_detail_id = ?", existing.ID).Delete(&models.NilaiTasmiDetailSkor{}).Error; err != nil {
 					return err
 				}
 				savedDetail = &existing
@@ -266,6 +319,25 @@ func AutosaveNilaiTasmiDetailHandler(w http.ResponseWriter, r *http.Request) {
 			} else {
 				return findErr
 			}
+
+			savedSkors := make([]models.NilaiTasmiDetailSkor, 0, len(slots))
+			for _, sl := range slots {
+				skorRow := models.NilaiTasmiDetailSkor{
+					NilaiTasmiDetailID: savedDetail.ID,
+					IndikatorID:        sl.IndikatorID,
+					KodeIndikator:      sl.KodeIndikator,
+					NamaIndikator:      sl.NamaIndikator,
+					SkorMin:            sl.SkorMin,
+					SkorMaks:           sl.SkorMaks,
+					Urutan:             sl.Urutan,
+					Skor:               sl.Skor,
+				}
+				if err := tx.Create(&skorRow).Error; err != nil {
+					return err
+				}
+				savedSkors = append(savedSkors, skorRow)
+			}
+			savedDetail.Skors = savedSkors
 		}
 
 		return recalculateAndSaveNilaiTasmiHeader(tx, &header)
@@ -386,8 +458,8 @@ func getOrCreateNilaiTasmiHeader(tx *gorm.DB, scope tasmiScope, createIfMissing 
 	if scope.JenisPenilaian == JenisPenilaianKelulusan {
 		var konfig models.KonfigurasiNilaiTahfiz
 		err := tx.Where(
-			"sekolah_id = ? AND jenis_penilaian = ? AND aktif = ?",
-			scope.SekolahID, JenisPenilaianKelulusan, true,
+			"sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ? AND aktif = ?",
+			scope.SekolahID, scope.TahunAjaranID, JenisPenilaianKelulusan, true,
 		).First(&konfig).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return header, err
@@ -407,11 +479,13 @@ func getOrCreateNilaiTasmiHeader(tx *gorm.DB, scope tasmiScope, createIfMissing 
 
 func recalculateAndSaveNilaiTasmiHeader(tx *gorm.DB, header *models.NilaiTasmi) error {
 	var details []models.NilaiTasmiDetail
-	if err := tx.Where("nilai_tasmi_id = ?", header.ID).Find(&details).Error; err != nil {
+	if err := tx.Preload("Skors", func(db *gorm.DB) *gorm.DB {
+		return db.Order("urutan ASC, id ASC")
+	}).Where("nilai_tasmi_id = ?", header.ID).Find(&details).Error; err != nil {
 		return err
 	}
 
-	validSet := resolveTahfizJuzAndPembagi(tx, header.SekolahID, header.JenisPenilaian, &header.JuzYangDiujikan, &header.PembaginYangDigunakan)
+	validSet := resolveTahfizJuzAndPembagi(tx, header.SekolahID, header.TahunAjaranID, header.JenisPenilaian, &header.JuzYangDiujikan, &header.PembaginYangDigunakan)
 	if len(validSet) > 0 {
 		filtered := make([]models.NilaiTasmiDetail, 0, len(details))
 		for _, d := range details {
@@ -422,13 +496,14 @@ func recalculateAndSaveNilaiTasmiHeader(tx *gorm.DB, header *models.NilaiTasmi) 
 		details = filtered
 	}
 
-	kriteria := GetKriteriaPenilaian(header.SekolahID, header.JenisPenilaian)
+	kriteria := GetKriteriaPenilaian(header.SekolahID, header.JenisPenilaian, header.TahunAjaranID)
 	calculateNilaiTasmiHeader(header, details, kriteria)
 	return tx.Model(&models.NilaiTasmi{}).
 		Where("id = ?", header.ID).
 		Updates(map[string]interface{}{
 			"jumlah_materi":           header.JumlahMateri,
 			"total_poin":              header.TotalPoin,
+			"total_maks_poin":         header.TotalMaksPoin,
 			"nilai_akhir":             header.NilaiAkhir,
 			"predikat":                header.Predikat,
 			"pembagin_yang_digunakan": header.PembaginYangDigunakan,
@@ -462,13 +537,16 @@ func GetRiwayatTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 
 	query := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
 		return db.Order("urutan ASC, id ASC")
+	}).Preload("Details.Skors", func(db *gorm.DB) *gorm.DB {
+		return db.Order("urutan ASC, id ASC")
 	}).Where(
 		"siswa_id = ? AND sekolah_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
 		siswaID, sekolahID, jenisPenilaian, "Ujian Tasmi",
 	)
 
-	if taID, _ := strconv.Atoi(r.URL.Query().Get("tahun_ajaran_id")); taID > 0 {
-		query = query.Where("tahun_ajaran_id = ?", taID)
+	explicitTA, _ := strconv.Atoi(r.URL.Query().Get("tahun_ajaran_id"))
+	if explicitTA > 0 {
+		query = query.Where("tahun_ajaran_id = ?", explicitTA)
 	}
 	if semID, _ := strconv.Atoi(r.URL.Query().Get("semester_id")); semID > 0 {
 		query = query.Where("semester_id = ?", semID)
@@ -482,65 +560,33 @@ func GetRiwayatTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	syncTasmiListPredikats(database.DB, headers)
+
+	taID := explicitTA
+	if taID <= 0 && len(headers) > 0 && headers[0].TahunAjaranID > 0 {
+		taID = headers[0].TahunAjaranID
+	}
+	if taID <= 0 {
+		taID = database.ResolveDefaultTahunAjaranID(database.DB)
+	}
+	fallbackV1 := shouldUseV1FallbackDefaults(database.DB, sekolahID, legacySkorFields{}, false)
+	indikators, _ := loadActiveIndikatorsForSekolah(database.DB, sekolahID, taID, fallbackV1)
 	response.JSON(w, http.StatusOK, map[string]interface{}{
-		"riwayat": headers,
+		"riwayat":    headers,
+		"indikators": indikators,
 	})
 }
 
-// GetRiwayatTasmiV2BySiswaHandler retrieves the tasmi V2 history of a student (optionally filtered by active period)
 func GetRiwayatTasmiV2BySiswaHandler(w http.ResponseWriter, r *http.Request) {
-	siswaID, err := siswaIDFromRequest(r)
-	if err != nil {
-		response.Error(w, http.StatusBadRequest, "ID Siswa tidak valid", err)
-		return
-	}
-	sekolahID, _ := r.Context().Value("sekolah_id").(int)
-	if sekolahID == 0 {
-		sekolahIDStr := r.URL.Query().Get("sekolah_id")
-		if sekolahIDStr != "" {
-			sekolahID, _ = strconv.Atoi(sekolahIDStr)
-		} else {
-			sekolahID = 1 // Default fallback
-		}
-	}
-
-	jenisPenilaian := strings.TrimSpace(r.URL.Query().Get("jenis_penilaian"))
-	if jenisPenilaian == "" {
-		jenisPenilaian = "semester"
-	} else {
-		jenisPenilaian = normalizeJenisPenilaian(jenisPenilaian)
-	}
-
-	query := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
-		return db.Order("urutan ASC, id ASC")
-	}).Where(
-		"siswa_id = ? AND sekolah_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
-		siswaID, sekolahID, jenisPenilaian, "Ujian Tasmi",
-	)
-
-	if taID, _ := strconv.Atoi(r.URL.Query().Get("tahun_ajaran_id")); taID > 0 {
-		query = query.Where("tahun_ajaran_id = ?", taID)
-	}
-	if semID, _ := strconv.Atoi(r.URL.Query().Get("semester_id")); semID > 0 {
-		query = query.Where("semester_id = ?", semID)
-	}
-
-	var headers []models.NilaiTasmiV2
-	err = query.Order("tahun_ajaran_id DESC, semester_id DESC, tahap DESC").Find(&headers).Error
-
-	if err != nil {
-		response.Error(w, http.StatusInternalServerError, "Gagal mengambil riwayat tasmi", err)
-		return
-	}
-	syncTasmiV2ListPredikats(database.DB, headers)
-	response.JSON(w, http.StatusOK, map[string]interface{}{
-		"riwayat": headers,
-	})
+	GetRiwayatTasmiBySiswaHandler(w, r)
 }
 
 // GetRekapTasmiKelasHandler retrieves the history summary of tasmi for all students in a class
 func GetRekapTasmiKelasHandler(w http.ResponseWriter, r *http.Request) {
 	kelasIDStr := r.URL.Query().Get("kelas_id")
+	if kelasIDStr == "" {
+		vars := mux.Vars(r)
+		kelasIDStr = vars["kelas_id"]
+	}
 	if kelasIDStr == "" {
 		response.Error(w, http.StatusBadRequest, "kelas_id diperlukan", nil)
 		return
@@ -551,35 +597,46 @@ func GetRekapTasmiKelasHandler(w http.ResponseWriter, r *http.Request) {
 		if sekolahIDStr != "" {
 			sekolahID, _ = strconv.Atoi(sekolahIDStr)
 		} else {
-			sekolahID = 1 // Default fallback
+			sekolahID = 1
 		}
 	}
 	rombel := r.URL.Query().Get("rombel")
 
-	// Find active period for riwayat kelas
-	var activeTahun models.TahunAjaran
-	database.DB.Preload("Semesters", "status_aktif = ?", true).Where("status = ?", "Active").First(&activeTahun)
+	taID, _ := strconv.Atoi(r.URL.Query().Get("tahun_ajaran_id"))
+	if taID == 0 {
+		var activeTahun models.TahunAjaran
+		database.DB.Where("status = ?", "Active").First(&activeTahun)
+		taID = activeTahun.ID
+	}
 
-	// Get all students in this class
 	var siswaList []models.Siswa
 	query := database.DB.Joins("JOIN riwayat_kelas rk ON rk.siswa_id = siswas.id").
-		Where("rk.kelas_id = ? AND rk.tahun_ajaran_id = ? AND siswas.sekolah_id = ?", kelasIDStr, activeTahun.ID, sekolahID)
+		Where("rk.kelas_id = ? AND rk.tahun_ajaran_id = ? AND siswas.sekolah_id = ?", kelasIDStr, taID, sekolahID)
 	if rombel != "" && rombel != "__kosong__" {
 		query = query.Where("rk.rombel = ?", rombel)
+	} else if rombel == "__kosong__" {
+		query = query.Where("(rk.rombel = '' OR rk.rombel IS NULL)")
 	}
 	query.Select("siswas.id, siswas.nama_lengkap").Find(&siswaList)
 
-	siswaIDs := []int{}
+	siswaIDs := make([]int, 0, len(siswaList))
 	for _, s := range siswaList {
 		siswaIDs = append(siswaIDs, s.ID)
 	}
 
 	var headers []models.NilaiTasmi
 	if len(siswaIDs) > 0 {
-		database.DB.Where(
+		q := database.DB.Where(
 			"siswa_id IN ? AND sekolah_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
 			siswaIDs, sekolahID, "semester", "Ujian Tasmi",
-		).Order("tahun_ajaran_id DESC, semester_id DESC, tahap DESC").Find(&headers)
+		)
+		if qTa, _ := strconv.Atoi(r.URL.Query().Get("tahun_ajaran_id")); qTa > 0 {
+			q = q.Where("tahun_ajaran_id = ?", qTa)
+		}
+		if qSem, _ := strconv.Atoi(r.URL.Query().Get("semester_id")); qSem > 0 {
+			q = q.Where("semester_id = ?", qSem)
+		}
+		q.Order("tahun_ajaran_id DESC, semester_id DESC, tahap DESC").Find(&headers)
 		syncTasmiListPredikats(database.DB, headers)
 	}
 
@@ -588,50 +645,6 @@ func GetRekapTasmiKelasHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// GetRekapTasmiV2KelasHandler retrieves the history summary of tasmi V2 for all students in a class
 func GetRekapTasmiV2KelasHandler(w http.ResponseWriter, r *http.Request) {
-	kelasIDStr := r.URL.Query().Get("kelas_id")
-	if kelasIDStr == "" {
-		response.Error(w, http.StatusBadRequest, "kelas_id diperlukan", nil)
-		return
-	}
-	sekolahID, _ := r.Context().Value("sekolah_id").(int)
-	if sekolahID == 0 {
-		sekolahIDStr := r.URL.Query().Get("sekolah_id")
-		if sekolahIDStr != "" {
-			sekolahID, _ = strconv.Atoi(sekolahIDStr)
-		} else {
-			sekolahID = 1 // Default fallback
-		}
-	}
-	rombel := r.URL.Query().Get("rombel")
-
-	var activeTahun models.TahunAjaran
-	database.DB.Preload("Semesters", "status_aktif = ?", true).Where("status = ?", "Active").First(&activeTahun)
-
-	var siswaList []models.Siswa
-	query := database.DB.Joins("JOIN riwayat_kelas rk ON rk.siswa_id = siswas.id").
-		Where("rk.kelas_id = ? AND rk.tahun_ajaran_id = ? AND siswas.sekolah_id = ?", kelasIDStr, activeTahun.ID, sekolahID)
-	if rombel != "" && rombel != "__kosong__" {
-		query = query.Where("rk.rombel = ?", rombel)
-	}
-	query.Select("siswas.id, siswas.nama_lengkap").Find(&siswaList)
-
-	siswaIDs := []int{}
-	for _, s := range siswaList {
-		siswaIDs = append(siswaIDs, s.ID)
-	}
-
-	var headers []models.NilaiTasmiV2
-	if len(siswaIDs) > 0 {
-		database.DB.Where(
-			"siswa_id IN ? AND sekolah_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
-			siswaIDs, sekolahID, "semester", "Ujian Tasmi",
-		).Order("tahun_ajaran_id DESC, semester_id DESC, tahap DESC").Find(&headers)
-		syncTasmiV2ListPredikats(database.DB, headers)
-	}
-
-	response.JSON(w, http.StatusOK, map[string]interface{}{
-		"rekap": headers,
-	})
+	GetRekapTasmiKelasHandler(w, r)
 }

@@ -19,10 +19,10 @@
     headTitle = 'Catatan Rapor - SIAKAD',
     title = 'Catatan Evaluasi Rapor',
     backPath = '/guru/rapor',
-    masalEndpoint = 'tahfiz-v2-masal',
+    masalEndpoint = 'tahfiz-masal',
     mode = 'tahfiz',
     version = 'v2',
-    jenisRapor = 'tahfiz_v2',
+    jenisRapor = 'tahfiz',
     hasTahapSelector = false,
     emptyEntityError = 'Gagal memuat data rapor siswa'
   } = $props();
@@ -95,9 +95,9 @@
         })
       ];
 
-      if (mode !== 'kelulusan' && version === 'v2') {
+      if (mode !== 'kelulusan') {
         requests.push(
-          fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-tahfiz`, {
+          fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-tahfiz${paramTaId ? `?tahun_ajaran_id=${paramTaId}` : ''}`, {
             credentials: 'include'
           })
         );
@@ -187,6 +187,7 @@
         mode,
         version,
         sekolahId,
+        tahunAjaranId: paramTaId,
         details: siswa.details,
         nilaiHeader: siswa.nilaiHeader,
         hasScored: siswa.hasScored,

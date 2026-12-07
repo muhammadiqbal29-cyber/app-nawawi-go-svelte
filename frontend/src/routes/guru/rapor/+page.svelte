@@ -36,19 +36,6 @@
       fiturGuru.includes('input_tahsin') ||
       fiturGuru.includes('input_tahsin_v2')
   );
-  let isV2 = $derived.by(() => {
-    if (fiturGuru.includes('input_tahfiz_v2') || fiturGuru.includes('input_tasmi_v2') || fiturGuru.includes('input_tahsin_v2')) {
-      return true;
-    }
-    const sekolah = guruState.sekolahList.find((s) => s.id == guruState.activeSekolahId);
-    if (!sekolah || !sekolah.fitur) return false;
-    try {
-      const sf = JSON.parse(sekolah.fitur);
-      return sf.includes('input_tahfiz_v2') || sf.includes('input_tasmi_v2') || sf.includes('input_tahsin_v2');
-    } catch {
-      return false;
-    }
-  });
 
   let reportCards = $derived(
     [
@@ -66,7 +53,7 @@
         title: 'Ujian Tahfiz',
         fullTitle: 'Rapor Ujian Tahfiz',
         description: 'Lihat rapor hasil ujian tahfiz siswa dan unduh cetakannya.',
-        href: isV2 ? '/guru/rapor/ujian-tahfiz-v2' : '/guru/rapor/ujian-tahfiz',
+        href: '/guru/rapor/ujian-tahfiz',
         icon: 'award',
         abbr: 'UT',
         gradient: 'linear-gradient(155deg,#8B85F6,#6A63E6)',
@@ -76,7 +63,7 @@
         title: "Ujian Tasmi'",
         fullTitle: "Rapor Ujian Tasmi'",
         description: "Lihat rapor hasil ujian tasmi' siswa dan tinjau perkembangan bacaannya.",
-        href: isV2 ? '/guru/rapor/tasmi-v2' : '/guru/rapor/tasmi',
+        href: '/guru/rapor/tasmi',
         icon: 'bookOpen',
         abbr: 'TS',
         gradient: 'linear-gradient(155deg,#3FC97E,#0FA85E)',
@@ -106,7 +93,7 @@
         title: 'Ujian Lulus Sekolah',
         fullTitle: 'Rapor Ujian Lulus Sekolah',
         description: 'Lihat rapor ujian lulus sekolah siswa serta status kelulusan dan rekomendasi.',
-        href: isV2 ? '/guru/rapor/kelulusan-v2' : '/guru/rapor/kelulusan',
+        href: '/guru/rapor/kelulusan',
         icon: 'checkSquare',
         abbr: 'ULS',
         gradient: 'linear-gradient(155deg,#FFB25E,#F2942A)',

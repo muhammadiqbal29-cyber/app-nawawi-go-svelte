@@ -6,8 +6,8 @@
   import Icon from '$lib/components/ui/Icon.svelte';
   import SyncIndicator from '$lib/components/ui/SyncIndicator.svelte';
   import { syncManager } from '$lib/syncManager.svelte.js';
+  import { modalStore } from '$lib/modal.svelte.js';
   import {
-    TAHFIZ_V1_FIELDS,
     flushAndLeaveSheet,
     flushDebounceTimers,
     getAckRowStatus,
@@ -15,12 +15,25 @@
     getPostEnqueueRowStatus,
     hasPendingDetailInQueue,
     hasPendingJuzInQueue,
-    hasRowAnyScore,
     isRowBusyStatus,
-    isRowComplete,
     isRowSavedTag,
     setupSheetLifecycleListeners
   } from '$lib/components/guru/tahfizSyncHelpers.js';
+  import {
+    buildDetailSavePayload,
+    buildEmptySurahRow,
+    clampDynamicScore,
+    clampSambungScore,
+    computeNormalizedHeaderPreview,
+    evaluateRowMetrics,
+    getCellBounds,
+    getRowActiveCols,
+    mapDetailToSurahRow,
+    normalizeIndicatorList,
+    normalizeSambungAyatItems,
+    resolveFallbackIndicators,
+    scoreNumber
+  } from '$lib/components/guru/alquranSheetUtils.js';
   import '$lib/components/guru/AlquranMobileUI.css';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
@@ -47,6 +60,12 @@
 
   let allRows = $state([]);
   let rows = $state([]);
+  let indikators = $state([]);
+  let activeCols = $derived(normalizeIndicatorList(indikators));
+  let aktifSambungAyat = $state(false);
+  let sambungAyatList = $state([]);
+  let selectedJuzForSambung = $state('');
+  let sambungSaveTimer = null;
   let materiTidakAda = $state(false);
   let filterHanyaBelumDinilai = $state(false);
 
@@ -71,7 +90,7 @@
   let displayedRowsWithIndex = $derived(
     rows
       .map((row, originalIndex) => ({ row, originalIndex }))
-      .filter(({ row }) => (!filterHanyaBelumDinilai ? true : total(row) === ''))
+      .filter(({ row }) => (!filterHanyaBelumDinilai ? true : rowEval(row).totalPoin === ''))
   );
 
   let loading = $state(false);
@@ -86,6 +105,7 @@
         autosaveRow(idx);
       }
     });
+    flushSambungAutosave();
   }
 
   async function handleBack() {
@@ -113,6 +133,26 @@
   onMount(() => {
     cleanupSheetLifecycle = setupSheetLifecycleListeners({ flushFn: flushPendingSaves });
     unsubscribeAck = syncManager.subscribeAck((evt) => {
+      if (evt?.url?.includes('/sambung-ayat')) {
+        if (Number(evt.payload?.siswa_id) !== Number(siswaId)) return;
+        if (evt.payload?.jenis_penilaian && evt.payload.jenis_penilaian !== jenisPenilaian) return;
+        if (evt.ok && Array.isArray(evt.data?.sambung_ayat)) {
+          sambungAyatList = normalizeSambungAyatItems(evt.data.sambung_ayat);
+        } else {
+          sambungAyatList = sambungAyatList.map((item) => ({
+            ...item,
+            saveStatus: evt.ok
+              ? '✓ Tersimpan'
+              : evt.dropped
+                ? 'Gagal dikirim'
+                : syncManager.isOffline
+                  ? 'Tersimpan di HP (Offline)'
+                  : 'Menunggu kirim ulang...'
+          }));
+        }
+        return;
+      }
+
       if (!evt?.url?.includes('/nilai-tahfiz/detail')) return;
       if (Number(evt.payload?.siswa_id) !== Number(siswaId)) return;
       if (evt.payload?.jenis_penilaian && evt.payload.jenis_penilaian !== jenisPenilaian) return;
@@ -139,9 +179,8 @@
         allRows.find((r) => r.namaMateri === namaMateri);
       if (!target) return;
 
-      const complete = isRowComplete(target, TAHFIZ_V1_FIELDS);
-      const anyScore = hasRowAnyScore(target, TAHFIZ_V1_FIELDS);
-      const nextStatus = getAckRowStatus(evt, complete, anyScore, syncManager.isOffline);
+      const ev = evaluateRowMetrics(target, activeCols);
+      const nextStatus = getAckRowStatus(evt, ev.complete, ev.anyScore, syncManager.isOffline);
       updateRowStatusByMateri(namaMateri, nextStatus);
     });
 
@@ -156,13 +195,16 @@
 
   $effect(() => {
     if (typeof window !== 'undefined' && allRows.length > 0) {
-      const cacheKey = `siakad_offline_nilai_tahfiz_v1_rows_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
+      const cacheKey = `siakad_offline_tahfiz_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
       localStorage.setItem(
         cacheKey,
         JSON.stringify({
           allRows,
           rows,
           selectedJuz,
+          indikators,
+          aktifSambungAyat,
+          sambungAyatList,
           lastSavedSummary,
           showJuzSelection
         })
@@ -170,42 +212,8 @@
     }
   });
 
-  function clampScore(value) {
-    if (value === '' || value === null || value === undefined) return '';
-    const numberValue = Number(value);
-    if (Number.isNaN(numberValue)) return '';
-    return Math.min(5, Math.max(0, numberValue));
-  }
-
-  function total(row) {
-    const fields = [row.hafalan, row.kelancaran, row.mad, row.tajwid, row.makharijulHuruf];
-    if (fields.some((value) => value === '' || value === null || value === undefined)) return '';
-    return fields.reduce((sum, value) => sum + Number(value), 0);
-  }
-
-  function toInputValue(value) {
-    if (value === null || value === undefined) return '';
-    return Number(value);
-  }
-
-  function scoreNumber(value) {
-    if (value === '' || value === null || value === undefined) return null;
-    const numberValue = Number(value);
-    return Number.isFinite(numberValue) ? numberValue : null;
-  }
-
-  function buildEmptyRow(m) {
-    return {
-      namaMateri: m.nama_materi,
-      juz: m.juz || 0,
-      urutan: m.urutan,
-      hafalan: '',
-      kelancaran: '',
-      mad: '',
-      tajwid: '',
-      makharijulHuruf: '',
-      saveStatus: ''
-    };
+  function rowEval(row) {
+    return evaluateRowMetrics(row, activeCols);
   }
 
   function syncRowToAllRows(rowIndex) {
@@ -222,10 +230,25 @@
 
     // 0. OFFLINE-FIRST UX (Stale-While-Revalidate)
     if (typeof window !== 'undefined') {
-      const cachedRows = localStorage.getItem(`siakad_offline_nilai_tahfiz_v1_rows_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`);
+      const cacheKey = `siakad_offline_tahfiz_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
+      const legacyV1Key = `siakad_offline_nilai_tahfiz_v1_rows_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
+      const legacyV2Key = `siakad_offline_tahfiz_v2_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
+      const cachedRows =
+        localStorage.getItem(cacheKey) ||
+        localStorage.getItem(legacyV1Key) ||
+        localStorage.getItem(legacyV2Key);
       if (cachedRows) {
         try {
           const data = JSON.parse(cachedRows);
+          if (Array.isArray(data.indikators) && data.indikators.length > 0) {
+            indikators = data.indikators;
+          }
+          if (data.aktifSambungAyat != null) {
+            aktifSambungAyat = Boolean(data.aktifSambungAyat);
+          }
+          if (Array.isArray(data.sambungAyatList)) {
+            sambungAyatList = normalizeSambungAyatItems(data.sambungAyatList);
+          }
           if (data.allRows && data.allRows.length > 0) {
             allRows = data.allRows;
             availableJuz = Array.from(
@@ -254,18 +277,39 @@
     }
 
     try {
-      // 1. Fetch daftar materi aktif dari backend
+      // 1. Fetch daftar materi & indikator aktif dari backend (scoped per tahun ajaran)
+      const taQuery = tahunAjaranId ? `&tahun_ajaran_id=${tahunAjaranId}` : '';
       const endpoint = isKelulusan
-        ? `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz?jenis_penilaian=kelulusan`
-        : `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz`;
-      const materiRes = await fetch(endpoint, {
-        credentials: 'include'
-      });
+        ? `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz?jenis_penilaian=kelulusan${taQuery}`
+        : `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz${tahunAjaranId ? `?tahun_ajaran_id=${tahunAjaranId}` : ''}`;
+      const [materiRes, indRes] = await Promise.all([
+        fetch(endpoint, { credentials: 'include' }),
+        fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahfiz/indikator?aktif=true${taQuery}`, { credentials: 'include' })
+      ]);
       if (!materiRes.ok) {
         const body = await materiRes.json().catch(() => ({}));
         throw new Error(body.message || 'Gagal memuat daftar materi.');
       }
       const materiData = await materiRes.json();
+      const cacheScope = `${sekolahId}_${tahunAjaranId || 'active'}`;
+      if (indRes.ok) {
+        const indData = await indRes.json().catch(() => ({}));
+        if (indData?.is_configured === false) {
+          indikators = [];
+          materiTidakAda = !materiData || materiData.length === 0;
+          loadError = 'Tahun Ajaran ini belum dikonfigurasi/disalin di Admin (Konfigurasi Al-Qur\'an).';
+          return;
+        }
+        if (Array.isArray(indData?.indikator) && indData.indikator.length > 0) {
+          indikators = indData.indikator;
+          if (typeof window !== 'undefined') {
+            localStorage.setItem(`siakad_offline_indikator_tahfiz_${cacheScope}`, JSON.stringify(indikators));
+          }
+        }
+        if (indData?.aktif_sambung_ayat != null) {
+          aktifSambungAyat = Boolean(indData.aktif_sambung_ayat);
+        }
+      }
 
       if (!materiData || materiData.length === 0) {
         materiTidakAda = true;
@@ -273,7 +317,7 @@
       }
 
       if (typeof window !== 'undefined' && !isKelulusan) {
-        localStorage.setItem(`siakad_offline_materi_tahfiz_${sekolahId}`, JSON.stringify(materiData));
+        localStorage.setItem(`siakad_offline_materi_tahfiz_${cacheScope}`, JSON.stringify(materiData));
       }
 
       const juzSet = new SvelteSet();
@@ -283,26 +327,35 @@
       availableJuz = Array.from(juzSet).sort((a, b) => a - b);
 
       // 2. Bangun allRows dari materi
+      const initCols = normalizeIndicatorList(indikators);
       if (allRows.length > 0) {
         const existingMap = new Map(allRows.map((r) => [r.namaMateri, r]));
         allRows = materiData.map((m) => {
           const existing = existingMap.get(m.nama_materi);
-          return existing ? { ...existing, juz: m.juz || 0, urutan: m.urutan } : buildEmptyRow(m);
+          return existing ? { ...existing, juz: m.juz || 0, urutan: m.urutan } : buildEmptySurahRow(m, initCols);
         });
       } else {
-        allRows = materiData.map(buildEmptyRow);
+        allRows = materiData.map((m) => buildEmptySurahRow(m, initCols));
       }
 
       // 3. Fetch nilai yang sudah ada
       await loadNilaiTahfiz();
     } catch (err) {
       if (typeof window !== 'undefined') {
-        const cached = localStorage.getItem(`siakad_offline_materi_tahfiz_${sekolahId}`);
+        const cacheScope = `${sekolahId}_${tahunAjaranId || 'active'}`;
+        const cachedInd = localStorage.getItem(`siakad_offline_indikator_tahfiz_${cacheScope}`);
+        if (cachedInd && indikators.length === 0) {
+          try {
+            const parsedInd = JSON.parse(cachedInd);
+            if (Array.isArray(parsedInd)) indikators = parsedInd;
+          } catch {}
+        }
+        const cached = localStorage.getItem(`siakad_offline_materi_tahfiz_${cacheScope}`);
         if (cached && allRows.length === 0) {
           try {
             const materiData = JSON.parse(cached);
             if (materiData && materiData.length > 0) {
-              allRows = materiData.map(buildEmptyRow);
+              allRows = materiData.map((m) => buildEmptySurahRow(m, activeCols));
               const juzSet = new SvelteSet();
               materiData.forEach((m) => {
                 if (m.juz > 0) juzSet.add(m.juz);
@@ -351,16 +404,28 @@
       applyNilaiTahfiz(body);
     } catch (err) {
       if (typeof window !== 'undefined') {
-        const cachedRows = localStorage.getItem(`siakad_offline_nilai_tahfiz_v1_rows_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`);
+        const cacheKey = `siakad_offline_tahfiz_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
+        const legacyV1Key = `siakad_offline_nilai_tahfiz_v1_rows_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
+        const legacyV2Key = `siakad_offline_tahfiz_v2_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
+        const cachedRows =
+          localStorage.getItem(cacheKey) ||
+          localStorage.getItem(legacyV1Key) ||
+          localStorage.getItem(legacyV2Key);
         if (cachedRows) {
           try {
             const data = JSON.parse(cachedRows);
+            if (Array.isArray(data.indikators) && data.indikators.length > 0) {
+              indikators = data.indikators;
+            }
             if (data.allRows && data.allRows.length > 0) {
               allRows = data.allRows;
               selectedJuz = Array.isArray(data.selectedJuz) ? data.selectedJuz : [];
               rows = isKelulusan ? allRows : selectedJuz.length > 0 ? allRows.filter((r) => selectedJuz.includes(r.juz)) : [];
               showJuzSelection = isKelulusan ? false : data.showJuzSelection ?? (selectedJuz.length === 0);
               lastSavedSummary = data.lastSavedSummary || lastSavedSummary;
+              if (Array.isArray(data.sambungAyatList)) {
+                sambungAyatList = normalizeSambungAyatItems(data.sambungAyatList);
+              }
               loadError = '';
               return;
             }
@@ -386,40 +451,47 @@
   }
 
   function applyNilaiTahfiz(body) {
+    if (Array.isArray(body.indikators) && body.indikators.length > 0) {
+      indikators = body.indikators;
+    } else if (indikators.length === 0) {
+      const storedSchoolName =
+        typeof window !== 'undefined' ? localStorage.getItem('siakad_active_sekolah_name') || '' : '';
+      indikators = resolveFallbackIndicators(body.details || [], storedSchoolName);
+    }
+    if (body.aktif_sambung_ayat != null) {
+      aktifSambungAyat = Boolean(body.aktif_sambung_ayat);
+    }
+
+    const currentCols = normalizeIndicatorList(indikators);
     const detailMap = new Map((body.details || []).map((detail) => [detail.nama_materi, detail]));
     allRows = allRows.map((row) => {
       if (hasPendingDetailInQueue(syncManager.queue, '/nilai-tahfiz/detail', siswaId, jenisPenilaian, row.namaMateri)) {
         return row;
       }
       const detail = detailMap.get(row.namaMateri);
-      if (!detail) {
-        return {
-          ...row,
-          hafalan: '',
-          kelancaran: '',
-          mad: '',
-          tajwid: '',
-          makharijulHuruf: '',
-          saveStatus: ''
-        };
-      }
-      const mapped = {
-        ...row,
-        hafalan: toInputValue(detail.skor_hafalan),
-        kelancaran: toInputValue(detail.skor_kelancaran),
-        mad: toInputValue(detail.skor_mad),
-        tajwid: toInputValue(detail.skor_tajwid),
-        makharijulHuruf: toInputValue(detail.skor_makharijul_huruf),
-        saveStatus: ''
-      };
-      const complete = isRowComplete(mapped, TAHFIZ_V1_FIELDS);
-      const anyScore = hasRowAnyScore(mapped, TAHFIZ_V1_FIELDS);
-      mapped.saveStatus = detail.status_setor === 'draft' && !complete
+      const mapped = mapDetailToSurahRow(row, detail, currentCols);
+      if (!detail) return mapped;
+      const ev = evaluateRowMetrics(mapped, currentCols);
+      mapped.saveStatus = detail.status_setor === 'draft' && !ev.complete
         ? 'Draft (belum lengkap)'
-        : getLoadedDetailStatus(complete, anyScore);
+        : getLoadedDetailStatus(ev.complete, ev.anyScore);
       return mapped;
     });
     lastSavedSummary = body.nilai || null;
+
+    const pendingSambung = syncManager.queue.find(
+      (item) =>
+        item.url?.includes('/sambung-ayat') &&
+        Number(item.payload?.siswa_id) === Number(siswaId) &&
+        (item.payload?.jenis_penilaian || 'semester') === jenisPenilaian
+    );
+    if (pendingSambung?.payload?.items) {
+      sambungAyatList = normalizeSambungAyatItems(pendingSambung.payload.items);
+    } else if (Array.isArray(body.sambung_ayat)) {
+      sambungAyatList = normalizeSambungAyatItems(body.sambung_ayat);
+    } else if (Array.isArray(body.nilai?.sambung_ayat)) {
+      sambungAyatList = normalizeSambungAyatItems(body.nilai.sambung_ayat);
+    }
 
     if (isKelulusan) {
       rows = allRows;
@@ -481,15 +553,8 @@
   function getJuzScoredCount(juzNum) {
     let count = 0;
     for (const r of allRows) {
-      if (r.juz === juzNum) {
-        const h = r.hafalan !== '' && r.hafalan !== null && r.hafalan !== undefined;
-        const k = r.kelancaran !== '' && r.kelancaran !== null && r.kelancaran !== undefined;
-        const md = r.mad !== '' && r.mad !== null && r.mad !== undefined;
-        const t = r.tajwid !== '' && r.tajwid !== null && r.tajwid !== undefined;
-        const m = r.makharijulHuruf !== '' && r.makharijulHuruf !== null && r.makharijulHuruf !== undefined;
-        if (h || k || md || t || m) {
-          count++;
-        }
+      if (r.juz === juzNum && rowEval(r).anyScore) {
+        count++;
       }
     }
     return count;
@@ -561,13 +626,129 @@
     }
   }
 
-  function handleScoreInput(event, rowIndex, field) {
+  function addSambungAyat(juzNum) {
+    if (!juzNum || juzNum < 1 || juzNum > 30) return;
+    if (sambungAyatList.some((s) => s.juz === juzNum)) return;
+    sambungAyatList = [
+      ...sambungAyatList,
+      { juz: juzNum, nilai: '', predikat: '', keterangan: '', saveStatus: 'Isi nilai 1-100' }
+    ].sort((a, b) => a.juz - b.juz);
+    selectedJuzForSambung = '';
+  }
+
+  function scheduleSambungAutosave() {
+    if (sambungSaveTimer) clearTimeout(sambungSaveTimer);
+    sambungSaveTimer = setTimeout(() => {
+      sambungSaveTimer = null;
+      saveSambungAyatQuietly();
+    }, 600);
+  }
+
+  function flushSambungAutosave() {
+    if (sambungSaveTimer) {
+      clearTimeout(sambungSaveTimer);
+      sambungSaveTimer = null;
+      saveSambungAyatQuietly();
+    }
+  }
+
+  function handleSambungScoreInput(event, juzNum) {
+    let raw = String(event.target.value ?? '');
+    if (raw.length > 1 && raw.startsWith('0')) {
+      raw = Number(raw).toString();
+    }
+    const parsed = clampSambungScore(raw);
+    if (raw !== '' && parsed === '') {
+      event.target.value = '';
+    } else if (parsed !== '' && String(parsed) !== raw) {
+      event.target.value = String(parsed);
+    }
+
+    sambungAyatList = sambungAyatList.map((item) =>
+      item.juz === juzNum
+        ? {
+            ...item,
+            nilai: parsed,
+            predikat: parsed !== '' ? '' : item.predikat,
+            saveStatus: parsed !== '' ? 'Menunggu...' : 'Isi nilai 1-100'
+          }
+        : item
+    );
+    scheduleSambungAutosave();
+  }
+
+  async function removeSambungAyat(juzNum) {
+    const confirmed = await modalStore.show({
+      title: `Hapus Juz ${juzNum} dari Sambung Ayat?`,
+      message: `Nilai sambung ayat untuk Juz ${juzNum} akan dihapus.`,
+      confirmText: 'Ya, Hapus',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
+    if (sambungSaveTimer) {
+      clearTimeout(sambungSaveTimer);
+      sambungSaveTimer = null;
+    }
+    sambungAyatList = sambungAyatList.filter((item) => item.juz !== juzNum);
+    saveSambungAyatQuietly();
+  }
+
+  async function saveSambungAyatQuietly() {
+    try {
+      const itemsToPersist = sambungAyatList
+        .map((item) => {
+          const numericVal = scoreNumber(item.nilai);
+          if (numericVal !== null && numericVal >= 1 && numericVal <= 100) {
+            return { juz: item.juz, nilai: numericVal, predikat: '', keterangan: item.keterangan || '' };
+          }
+          if (item.predikat) {
+            return { juz: item.juz, nilai: null, predikat: item.predikat, keterangan: item.keterangan || '' };
+          }
+          return null;
+        })
+        .filter(Boolean);
+
+      const payload = {
+        siswa_id: Number(siswaId),
+        mata_pelajaran: mataPelajaran,
+        jenis_penilaian: jenisPenilaian,
+        tahun_ajaran_id: tahunAjaranId ? Number(tahunAjaranId) : undefined,
+        semester_id: semesterId ? Number(semesterId) : undefined,
+        items: itemsToPersist
+      };
+      syncManager.enqueue(`${apiUrl}/api/guru/siswa/${siswaId}/nilai-tahfiz/sambung-ayat`, payload, {
+        method: 'POST'
+      });
+      sambungAyatList = sambungAyatList.map((item) => {
+        const numericVal = scoreNumber(item.nilai);
+        if ((numericVal !== null && numericVal >= 1 && numericVal <= 100) || item.predikat) {
+          return {
+            ...item,
+            saveStatus: syncManager.isOffline ? 'Tersimpan di HP (Offline)' : 'Mengirim...'
+          };
+        }
+        return item;
+      });
+    } catch (err) {
+      console.error('Gagal menyimpan nilai sambung ayat:', err);
+    }
+  }
+
+  function handleScoreInput(event, rowIndex, col) {
     let val = event.target.value;
     if (val.length > 1 && val.startsWith('0')) {
       val = Number(val).toString();
       event.target.value = val;
     }
-    rows[rowIndex][field] = clampScore(val);
+    const row = rows[rowIndex];
+    const activeTarget = activeCols.find((c) => c.kode === col.kode);
+    const maxBound = activeTarget ? activeTarget.skorMaks : col.skorMaks;
+    const minBound = activeTarget ? activeTarget.skorMin : col.skorMin;
+    row.dirtyByUser = true;
+    row.skorsByKode = {
+      ...(row.skorsByKode || {}),
+      [col.kode]: clampDynamicScore(val, minBound, maxBound)
+    };
     syncRowToAllRows(rowIndex);
     scheduleAutosave(rowIndex);
   }
@@ -591,27 +772,21 @@
     syncRowToAllRows(rowIndex);
 
     try {
-      const payload = {
-        siswa_id: Number(siswaId), // Important for syncManager deduplication
-        mata_pelajaran: mataPelajaran,
-        jenis_penilaian: jenisPenilaian,
-        tahun_ajaran_id: tahunAjaranId ? Number(tahunAjaranId) : undefined,
-        semester_id: semesterId ? Number(semesterId) : undefined,
-        nama_materi: row.namaMateri,
-        juz: row.juz,
-        urutan: row.urutan || rowIndex + 1,
-        skor_hafalan: scoreNumber(row.hafalan),
-        skor_kelancaran: scoreNumber(row.kelancaran),
-        skor_mad: scoreNumber(row.mad),
-        skor_tajwid: scoreNumber(row.tajwid),
-        skor_makharijul_huruf: scoreNumber(row.makharijulHuruf)
-      };
+      const payload = buildDetailSavePayload({
+        siswaId,
+        mataPelajaran,
+        jenisPenilaian,
+        tahunAjaranId,
+        semesterId,
+        row,
+        rowIndex,
+        activeCols
+      });
 
       syncManager.enqueue(`${apiUrl}/api/guru/siswa/${siswaId}/nilai-tahfiz/detail`, payload, { method: 'POST' });
 
-      const complete = isRowComplete(row, TAHFIZ_V1_FIELDS);
-      const anyScore = hasRowAnyScore(row, TAHFIZ_V1_FIELDS);
-      row.saveStatus = getPostEnqueueRowStatus(syncManager, complete, anyScore);
+      const ev = evaluateRowMetrics(row, activeCols);
+      row.saveStatus = getPostEnqueueRowStatus(syncManager, ev.complete, ev.anyScore);
       syncRowToAllRows(rowIndex);
     } catch (err) {
       row.saveStatus = err.message || 'Gagal';
@@ -619,15 +794,14 @@
     }
   }
 
-  let submittedRows = $derived(rows.filter((row) => total(row) !== ''));
-  let draftRows = $derived(rows.filter((row) => total(row) === '' && hasRowAnyScore(row, TAHFIZ_V1_FIELDS)));
-  let totalPoin = $derived(submittedRows.reduce((sum, row) => sum + total(row), 0));
-  let pembagiPreview = $derived(
-    isKelulusan ? rows.length || 1 : submittedRows.length || 1
-  );
-  let rataRataPoin = $derived(
-    submittedRows.length > 0 ? Number(((totalPoin * 4) / pembagiPreview).toFixed(2)) : ''
-  );
+  let submittedRows = $derived(rows.filter((row) => rowEval(row).complete));
+  let draftRows = $derived(rows.filter((row) => {
+    const ev = rowEval(row);
+    return !ev.complete && ev.anyScore;
+  }));
+  let headerPreview = $derived(computeNormalizedHeaderPreview(rows, activeCols, isKelulusan));
+  let totalPoin = $derived(headerPreview.totalPoin);
+  let rataRataPoin = $derived(headerPreview.rataRataPoin);
 
   function moveCell(event, rowIndex, colIndex) {
     const keys = {
@@ -788,6 +962,91 @@
       </div>
     {/if}
 
+    {#if aktifSambungAyat && !isKelulusan}
+      <div class="sambung-ayat-card">
+        <div class="sambung-ayat-header">
+          <div class="sambung-ayat-title-wrap">
+            <span class="sambung-icon">🔗</span>
+            <div>
+              <div class="sambung-title-line">
+                <strong>Uji Sambung Ayat (Hafalan Sebelumnya)</strong>
+                <span class="sambung-badge-pill">
+                  {sambungAyatList.length > 0 ? `${sambungAyatList.length} Juz Diuji` : 'Opsional'}
+                </span>
+              </div>
+              <div class="sambung-subtitle">
+                Pilih juz hafalan sebelumnya yang diuji, lalu masukkan nilai angka 1–100. Nilai tersimpan otomatis.
+              </div>
+            </div>
+          </div>
+
+          <div class="sambung-add-wrapper">
+            <select
+              class="sambung-select-juz"
+              bind:value={selectedJuzForSambung}
+              onchange={() => {
+                if (selectedJuzForSambung) {
+                  addSambungAyat(Number(selectedJuzForSambung));
+                }
+              }}
+            >
+              <option value="">+ Tambah Juz Sambung Ayat...</option>
+              {#each availableJuz as j (j)}
+                <option value={j} disabled={sambungAyatList.some((s) => s.juz === j)}>
+                  Juz {j} {sambungAyatList.some((s) => s.juz === j) ? '(Sudah Ada)' : ''}
+                </option>
+              {/each}
+            </select>
+          </div>
+        </div>
+
+        {#if sambungAyatList.length === 0}
+          <div class="sambung-empty-hint">
+            <span>ℹ️ Belum ada juz sambung ayat yang diuji untuk siswa ini. Pilih juz pada menu di atas jika siswa diuji muroja'ah sambung ayat.</span>
+          </div>
+        {:else}
+          <div class="sambung-list">
+            {#each sambungAyatList as item (item.juz)}
+              <div class="sambung-item-row">
+                <div class="sambung-item-juz">
+                  <span class="juz-tag">Juz {item.juz}</span>
+                </div>
+                <div class="sambung-score-group">
+                  <label class="predikat-label" for="sambung-nilai-{item.juz}">Nilai (1-100):</label>
+                  <input
+                    id="sambung-nilai-{item.juz}"
+                    type="number"
+                    min="1"
+                    max="100"
+                    step="1"
+                    class="sambung-score-input"
+                    placeholder="1-100"
+                    value={item.nilai}
+                    oninput={(e) => handleSambungScoreInput(e, item.juz)}
+                    onblur={flushSambungAutosave}
+                  />
+                  {#if item.nilai === '' && item.predikat}
+                    <span class="sambung-legacy-badge">Data lama: {item.predikat}</span>
+                  {/if}
+                  {#if item.saveStatus}
+                    <span class="sambung-save-status">{item.saveStatus}</span>
+                  {/if}
+                </div>
+                <button
+                  type="button"
+                  class="btn-remove-sambung"
+                  onclick={() => removeSambungAyat(item.juz)}
+                  title="Hapus Juz ini dari Sambung Ayat"
+                >
+                  🗑️ Hapus
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
+
     {#if isKelulusan}
       <div class="kelulusan-banner-card">
         <div class="kelulusan-banner-top">
@@ -851,77 +1110,45 @@
             <th class="col-no">No</th>
             <th class="col-surah">Nama Surah</th>
             <th class="col-juz">Juz</th>
-            <th>Hafalan (1-5)</th>
-            <th>Kelancaran (1-5)</th>
-            <th>Mad (1-5)</th>
-            <th>Tajwid (1-5)</th>
-            <th>Makharijul Huruf (1-5)</th>
-            <th class="col-total">Total</th>
+            {#each activeCols as col (col.kode)}
+              <th>{col.nama} <small style="font-weight:400; color:#64748b;">({col.skorMin}–{col.skorMaks})</small></th>
+            {/each}
+            <th class="col-total">Total / %</th>
           </tr>
         </thead>
         <tbody>
           {#each displayedRowsWithIndex as { row, originalIndex: index }, visualIdx (row.namaMateri)}
+            {@const ev = rowEval(row)}
             <tr>
               <td class="locked text-center">{index + 1}</td>
-              <td class="locked">{row.namaMateri}</td>
+              <td class="locked">
+                {row.namaMateri}
+                {#if row.isHistoricalSnapshot}
+                  <div style="font-size: 0.72rem; color: #0f766e; margin-top: 2px;">
+                    Snapshot lama ({ev.totalMaks} maks · {ev.nilaiPersen || 0}%)
+                  </div>
+                {/if}
+              </td>
               <td class="locked text-center">{row.juz > 0 ? row.juz : '—'}</td>
-              <td>
-                <input
-                  type="number"
-                  min="0"
-                  max="5"
-                  data-cell={`${visualIdx}-0`}
-                  bind:value={row.hafalan}
-                  oninput={(e) => handleScoreInput(e, index, 'hafalan')}
-                  onkeydown={(event) => moveCell(event, visualIdx, 0)}
-                />
-              </td>
-              <td>
-                <input
-                  type="number"
-                  min="0"
-                  max="5"
-                  data-cell={`${visualIdx}-1`}
-                  bind:value={row.kelancaran}
-                  oninput={(e) => handleScoreInput(e, index, 'kelancaran')}
-                  onkeydown={(event) => moveCell(event, visualIdx, 1)}
-                />
-              </td>
-              <td>
-                <input
-                  type="number"
-                  min="0"
-                  max="5"
-                  data-cell={`${visualIdx}-2`}
-                  bind:value={row.mad}
-                  oninput={(e) => handleScoreInput(e, index, 'mad')}
-                  onkeydown={(event) => moveCell(event, visualIdx, 2)}
-                />
-              </td>
-              <td>
-                <input
-                  type="number"
-                  min="0"
-                  max="5"
-                  data-cell={`${visualIdx}-3`}
-                  bind:value={row.tajwid}
-                  oninput={(e) => handleScoreInput(e, index, 'tajwid')}
-                  onkeydown={(event) => moveCell(event, visualIdx, 3)}
-                />
-              </td>
-              <td>
-                <input
-                  type="number"
-                  min="0"
-                  max="5"
-                  data-cell={`${visualIdx}-4`}
-                  bind:value={row.makharijulHuruf}
-                  oninput={(e) => handleScoreInput(e, index, 'makharijulHuruf')}
-                  onkeydown={(event) => moveCell(event, visualIdx, 4)}
-                />
-              </td>
+              {#each activeCols as col, cIdx (col.kode)}
+                {@const bounds = getCellBounds(row, col)}
+                <td>
+                  <input
+                    type="number"
+                    min={bounds.min}
+                    max={bounds.max}
+                    data-cell={`${visualIdx}-${cIdx}`}
+                    value={row.skorsByKode?.[col.kode] ?? ''}
+                    oninput={(e) => handleScoreInput(e, index, col)}
+                    onkeydown={(event) => moveCell(event, visualIdx, cIdx)}
+                  />
+                </td>
+              {/each}
               <td class="locked total-cell text-center">
-                <strong>{total(row)}</strong>
+                <strong>{ev.totalPoin !== '' ? ev.totalPoin : ''}</strong>
+                {#if ev.nilaiPersen !== ''}
+                  <small style="display:block; font-size:0.72rem; color:#0f766e;">{ev.nilaiPersen}%</small>
+                {/if}
                 {#if row.saveStatus}
                   <span class="save-state" class:is-draft={row.saveStatus === 'Draft (belum lengkap)'}>{row.saveStatus}</span>
                 {/if}
@@ -931,15 +1158,15 @@
         </tbody>
         <tfoot>
           <tr>
-            <td colspan="8" class="summary-label">Jumlah Materi Disetor</td>
+            <td colspan={3 + activeCols.length} class="summary-label">Jumlah Materi Disetor</td>
             <td class="summary-value text-center">{submittedRows.length}</td>
           </tr>
           <tr>
-            <td colspan="8" class="summary-label">Jumlah Poin</td>
+            <td colspan={3 + activeCols.length} class="summary-label">Jumlah Poin</td>
             <td class="summary-value text-center">{totalPoin}</td>
           </tr>
           <tr>
-            <td colspan="8" class="summary-label">Preview Rata-rata Poin</td>
+            <td colspan={3 + activeCols.length} class="summary-label">Rata-rata Nilai (Skala 0–100)</td>
             <td class="summary-value final-score text-center">
               {rataRataPoin !== '' ? rataRataPoin : (lastSavedSummary?.nilai_akhir ?? '')}
             </td>
@@ -957,38 +1184,39 @@
     <!-- Mobile Cards -->
     <section class="mobile-app-ui mobile-cards-view">
        {#each displayedRowsWithIndex as { row, originalIndex: index } (row.namaMateri)}
+          {@const ev = rowEval(row)}
+          {@const rowCols = getRowActiveCols(row, activeCols)}
           <div class="surah-card">
               <div class="surah-top">
                 <div class="surah-no">{index + 1}</div>
-                <div class="surah-name">{row.namaMateri}</div>
+                <div class="surah-name">
+                  {row.namaMateri}
+                  {#if row.isHistoricalSnapshot}
+                    <div style="font-size: 11px; color: #0f766e; font-weight: 600;">Snapshot lama (maks {ev.totalMaks})</div>
+                  {/if}
+                </div>
                 <div class="juz-badge">Juz {row.juz > 0 ? row.juz : '—'}</div>
               </div>
               <div class="score-grid" style="grid-template-columns: 1fr 1fr;">
-                <div class="score-field">
-                  <label>Hafalan</label>
-                  <input type="number" min="0" max="5" bind:value={row.hafalan} oninput={(e) => handleScoreInput(e, index, 'hafalan')} />
-                </div>
-                <div class="score-field">
-                  <label>Kelancaran</label>
-                  <input type="number" min="0" max="5" bind:value={row.kelancaran} oninput={(e) => handleScoreInput(e, index, 'kelancaran')} />
-                </div>
-                <div class="score-field">
-                  <label>Mad</label>
-                  <input type="number" min="0" max="5" bind:value={row.mad} oninput={(e) => handleScoreInput(e, index, 'mad')} />
-                </div>
-                <div class="score-field">
-                  <label>Tajwid</label>
-                  <input type="number" min="0" max="5" bind:value={row.tajwid} oninput={(e) => handleScoreInput(e, index, 'tajwid')} />
-                </div>
-                <div class="score-field" style="grid-column: 1 / -1;">
-                  <label>Makharijul Huruf</label>
-                  <input type="number" min="0" max="5" bind:value={row.makharijulHuruf} oninput={(e) => handleScoreInput(e, index, 'makharijulHuruf')} />
-                </div>
+                {#each rowCols as col (col.kode)}
+                  <div class="score-field">
+                    <label>{col.nama} ({col.skorMin}–{col.skorMaks})</label>
+                    <input
+                      type="number"
+                      min={col.skorMin}
+                      max={col.skorMaks}
+                      value={row.skorsByKode?.[col.kode] ?? ''}
+                      oninput={(e) => handleScoreInput(e, index, col)}
+                    />
+                  </div>
+                {/each}
               </div>
               <div class="surah-footer">
-                <span class="footer-label">Total skor</span>
+                <span class="footer-label">Total / %</span>
                 <div class="footer-total">
-                  <span class="total-num" data-total>{total(row) !== '' ? total(row) : '-'}</span>
+                  <span class="total-num" data-total>
+                    {ev.totalPoin !== '' ? `${ev.totalPoin}/${ev.totalMaks} (${ev.nilaiPersen}%)` : '-'}
+                  </span>
                   <span
                     class="total-tag"
                     class:is-draft={row.saveStatus === 'Draft (belum lengkap)'}
@@ -1556,5 +1784,123 @@
   .empty-juz-prompt p {
     margin: 0;
     font-size: 0.9rem;
+  }
+  .sambung-ayat-card {
+    max-width: 1320px;
+    margin: 0 auto 1rem;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    padding: 0.9rem 1.1rem;
+  }
+  .sambung-ayat-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.65rem;
+  }
+  .sambung-ayat-title-wrap {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.65rem;
+  }
+  .sambung-icon {
+    font-size: 1.25rem;
+  }
+  .sambung-title-line {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .sambung-badge-pill {
+    font-size: 0.72rem;
+    padding: 0.15rem 0.55rem;
+    border-radius: 999px;
+    background: #ccfbf1;
+    color: #0f766e;
+    font-weight: 700;
+  }
+  .sambung-subtitle {
+    font-size: 0.8rem;
+    color: #64748b;
+  }
+  .sambung-select-juz {
+    padding: 0.45rem 0.7rem;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    font-size: 0.85rem;
+    background: #fff;
+  }
+  .sambung-empty-hint {
+    font-size: 0.82rem;
+    color: #64748b;
+    padding: 0.6rem 0.75rem;
+    background: #f8fafc;
+    border-radius: 8px;
+  }
+  .sambung-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+  .sambung-item-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.55rem 0.75rem;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+  }
+  .juz-tag {
+    font-weight: 700;
+    color: #0f172a;
+    font-size: 0.88rem;
+  }
+  .sambung-score-group {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .predikat-label {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: #475569;
+  }
+  .sambung-score-input {
+    width: 82px;
+    padding: 0.35rem 0.5rem;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    text-align: center;
+    font-weight: 700;
+  }
+  .sambung-legacy-badge {
+    font-size: 0.75rem;
+    padding: 0.15rem 0.45rem;
+    border-radius: 6px;
+    background: #fef3c7;
+    color: #92400e;
+  }
+  .sambung-save-status {
+    font-size: 0.76rem;
+    color: #0f766e;
+    font-weight: 600;
+  }
+  .btn-remove-sambung {
+    border: 1px solid #fecaca;
+    background: #fef2f2;
+    color: #b91c1c;
+    padding: 0.35rem 0.65rem;
+    border-radius: 6px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
   }
 </style>

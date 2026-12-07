@@ -37,13 +37,23 @@ test.describe('Uji Sambung Ayat V2 skala angka 1-100', () => {
           { id: 2, nama_materi: 'An-Naba', juz: 30, urutan: 2, aktif: true }
         ]);
       }
-      if (url.includes('/nilai-tahfiz-v2/sambung-ayat') && req.method() === 'POST') {
+      if (url.includes('/tahfiz/indikator')) {
+        return json({
+          aktif_sambung_ayat: true,
+          indikator: [
+            { id: 1, kode: 'kelancaran', nama: 'Kelancaran', skor_min: 0, skor_maks: 100, urutan: 1, aktif: true },
+            { id: 2, kode: 'tajwid', nama: 'Tajwid', skor_min: 0, skor_maks: 100, urutan: 2, aktif: true },
+            { id: 3, kode: 'makharijul_huruf', nama: 'Makharijul Huruf', skor_min: 0, skor_maks: 100, urutan: 3, aktif: true }
+          ]
+        });
+      }
+      if (url.includes('/sambung-ayat') && req.method() === 'POST') {
         const body = JSON.parse(req.postData() || '{}');
         savedSambungPayloads.push(body);
         initialSambung = body.items || [];
         return json({ message: 'OK', sambung_ayat: initialSambung });
       }
-      if (url.includes('/nilai-tahfiz-v2')) {
+      if (url.includes('/nilai-tahfiz')) {
         return json({
           nilai: { juz_yang_diujikan: '30', nilai_akhir: 85 },
           details: [],
@@ -109,7 +119,17 @@ test.describe('Uji Sambung Ayat V2 skala angka 1-100', () => {
         return json(url.includes('/kelas/') ? { catatan: [] } : { catatan: '' });
       }
       if (url.includes('/api/guru/sekolah/1')) return json(SAMPLE_SEKOLAH);
-      if (url.includes('/tahfiz-v2-masal')) {
+      if (url.includes('/tahfiz/indikator')) {
+        return json({
+          aktif_sambung_ayat: true,
+          indikator: [
+            { id: 1, kode: 'kelancaran', nama: 'Kelancaran', skor_min: 0, skor_maks: 100, urutan: 1, aktif: true },
+            { id: 2, kode: 'tajwid', nama: 'Tajwid', skor_min: 0, skor_maks: 100, urutan: 2, aktif: true },
+            { id: 3, kode: 'makharijul_huruf', nama: 'Makharijul Huruf', skor_min: 0, skor_maks: 100, urutan: 3, aktif: true }
+          ]
+        });
+      }
+      if (url.includes('/tahfiz-masal') || url.includes('/tahfiz-v2-masal')) {
         return json([
           {
             siswa: { id: 1, nama_lengkap: 'Ahmad Fauzan', nis: '24001', nisn: '123456' },
@@ -137,7 +157,7 @@ test.describe('Uji Sambung Ayat V2 skala angka 1-100', () => {
           }
         ]);
       }
-      if (url.includes('/nilai-tahfiz-v2')) {
+      if (url.includes('/nilai-tahfiz')) {
         return json({
           siswa: { id: 1, nama_lengkap: 'Ahmad Fauzan', nis: '24001', nisn: '123456' },
           kelas: { id: 10, nama_kelas: 'VII' },

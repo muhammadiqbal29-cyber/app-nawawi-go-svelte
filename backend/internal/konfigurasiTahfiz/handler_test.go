@@ -238,6 +238,7 @@ func TestUpsertKonfigurasiNilaiTahfizHandler_RecalculatesExistingPredikats(t *te
 	})
 
 	payload := map[string]interface{}{
+		"tahun_ajaran_id":         1,
 		"jenis_penilaian":         "kelulusan",
 		"pembagi":                 1,
 		"juz_kelulusan":           "30",

@@ -10,7 +10,6 @@
   let deletingTA = $state(false);
 
   let enablePaketAlquran = $state(false);
-  let versiPenilaian = $state('v1');
   let successMessage = $state('');
   let loading = $state(false);
 
@@ -140,7 +139,6 @@
     resetSekolahForm();
     modalError = '';
     enablePaketAlquran = false;
-    versiPenilaian = 'v1';
     showModalSekolahCreate = true;
   }
 
@@ -151,8 +149,14 @@
     } catch {}
     sekolahForm = { ...s, fitur: parsedFitur };
     modalError = '';
-    enablePaketAlquran = parsedFitur.includes('paket_alquran') || parsedFitur.includes('input_tahfiz') || parsedFitur.includes('input_tahfiz_v2');
-    versiPenilaian = (parsedFitur.includes('input_tahfiz_v2') || parsedFitur.includes('input_tasmi_v2') || parsedFitur.includes('input_tahsin_v2')) ? 'v2' : 'v1';
+    enablePaketAlquran =
+      parsedFitur.includes('paket_alquran') ||
+      parsedFitur.includes('input_tahfiz') ||
+      parsedFitur.includes('input_tahfiz_v2') ||
+      parsedFitur.includes('input_tasmi') ||
+      parsedFitur.includes('input_tasmi_v2') ||
+      parsedFitur.includes('input_tahsin') ||
+      parsedFitur.includes('input_tahsin_v2');
     showModalSekolahEdit = true;
   }
 
@@ -162,31 +166,41 @@
     showModalSekolahDelete = true;
   }
 
-  async function handleSaveSekolah() {
+  function buildNormalizedSekolahPayload() {
+    const baseFitur = sekolahForm.fitur.filter(
+      (f) => !f.startsWith('input_tahfiz') && !f.startsWith('input_tasmi') && !f.startsWith('input_tahsin') && f !== 'paket_alquran'
+    );
+    if (enablePaketAlquran) {
+      baseFitur.push('paket_alquran', 'input_tahfiz', 'input_tasmi', 'input_tahsin');
+    }
+    sekolahForm.fitur = baseFitur;
+    return { ...sekolahForm, fitur: JSON.stringify(baseFitur) };
+  }
+
+  async function submitSekolahForm(isEdit) {
     savingSekolah = true;
     modalError = '';
     try {
-      sekolahForm.fitur = sekolahForm.fitur.filter(f => !f.startsWith('input_tahfiz') && !f.startsWith('input_tasmi') && !f.startsWith('input_tahsin') && f !== 'paket_alquran');
-      if (enablePaketAlquran) {
-        sekolahForm.fitur.push('paket_alquran');
-        sekolahForm.fitur.push(versiPenilaian === 'v2' ? 'input_tahfiz_v2' : 'input_tahfiz');
-        sekolahForm.fitur.push(versiPenilaian === 'v2' ? 'input_tasmi_v2' : 'input_tasmi');
-        sekolahForm.fitur.push(versiPenilaian === 'v2' ? 'input_tahsin_v2' : 'input_tahsin');
-      }
-      const payload = { ...sekolahForm, fitur: JSON.stringify(sekolahForm.fitur) };
-      const res = await fetch(`${apiUrl}/api/sekolah`, {
-        method: 'POST',
+      const payload = buildNormalizedSekolahPayload();
+      const url = isEdit ? `${apiUrl}/api/sekolah/${sekolahForm.id}` : `${apiUrl}/api/sekolah`;
+      const res = await fetch(url, {
+        method: isEdit ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
         credentials: 'include'
       });
       if (res.ok) {
-        showModalSekolahCreate = false;
-        setTimeoutMessage('Unit sekolah berhasil ditambahkan.');
+        if (isEdit) {
+          showModalSekolahEdit = false;
+          setTimeoutMessage('Data sekolah berhasil diperbarui.');
+        } else {
+          showModalSekolahCreate = false;
+          setTimeoutMessage('Unit sekolah berhasil ditambahkan.');
+        }
         await loadData();
       } else {
         const body = await res.json().catch(() => ({}));
-        modalError = body.message || 'Gagal menyimpan data.';
+        modalError = body.message || (isEdit ? 'Gagal memperbarui data.' : 'Gagal menyimpan data.');
       }
     } catch {
       modalError = 'Koneksi ke server gagal.';
@@ -195,37 +209,12 @@
     }
   }
 
-  async function handleUpdateSekolah() {
-    savingSekolah = true;
-    modalError = '';
-    try {
-      sekolahForm.fitur = sekolahForm.fitur.filter(f => !f.startsWith('input_tahfiz') && !f.startsWith('input_tasmi') && !f.startsWith('input_tahsin') && f !== 'paket_alquran');
-      if (enablePaketAlquran) {
-        sekolahForm.fitur.push('paket_alquran');
-        sekolahForm.fitur.push(versiPenilaian === 'v2' ? 'input_tahfiz_v2' : 'input_tahfiz');
-        sekolahForm.fitur.push(versiPenilaian === 'v2' ? 'input_tasmi_v2' : 'input_tasmi');
-        sekolahForm.fitur.push(versiPenilaian === 'v2' ? 'input_tahsin_v2' : 'input_tahsin');
-      }
-      const payload = { ...sekolahForm, fitur: JSON.stringify(sekolahForm.fitur) };
-      const res = await fetch(`${apiUrl}/api/sekolah/${sekolahForm.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        credentials: 'include'
-      });
-      if (res.ok) {
-        showModalSekolahEdit = false;
-        setTimeoutMessage('Data sekolah berhasil diperbarui.');
-        await loadData();
-      } else {
-        const body = await res.json().catch(() => ({}));
-        modalError = body.message || 'Gagal memperbarui data.';
-      }
-    } catch {
-      modalError = 'Koneksi ke server gagal.';
-    } finally {
-      savingSekolah = false;
-    }
+  function handleSaveSekolah() {
+    return submitSekolahForm(false);
+  }
+
+  function handleUpdateSekolah() {
+    return submitSekolahForm(true);
   }
 
   async function handleDeleteSekolah() {
@@ -765,16 +754,16 @@
               </label>
             </div>
             {#if enablePaketAlquran}
-              <label style="margin-top: 1rem;">Metode Penilaian Paket Al-Qur'an</label>
-              <div style="display: flex; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem;">
-                <label style="display: flex; align-items: center; gap: 0.5rem; font-weight: 500;">
-                  <input type="radio" bind:group={versiPenilaian} value="v1" />
-                  5 Kategori (0-5 per kategori)
-                </label>
-                <label style="display: flex; align-items: center; gap: 0.5rem; font-weight: 500;">
-                  <input type="radio" bind:group={versiPenilaian} value="v2" />
-                  3 Kategori (0-100 per kategori)
-                </label>
+              <div style="margin-top: 0.75rem; padding: 0.75rem 0.9rem; border-radius: 8px; background: #f0fdfa; border: 1px solid #99f6e4; color: #115e59; font-size: 0.85rem; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap;">
+                <span>Indikator penilaian, bobot, Sambung Ayat & skala Tahsin diatur terpusat per unit.</span>
+                {#if showModalSekolahEdit && sekolahForm.id}
+                  <a
+                    href="/admin/konfigurasi-alquran?sekolah_id={sekolahForm.id}"
+                    style="font-weight: 600; color: #0f766e; text-decoration: underline;"
+                  >
+                    Atur Indikator →
+                  </a>
+                {/if}
               </div>
             {/if}
           </div>

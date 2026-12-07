@@ -65,34 +65,20 @@ func GetDashboardTahfizHandler(w http.ResponseWriter, r *http.Request) {
 	var results []DashboardTahfizResponse
 	query := `
 		WITH TahfizDetails AS (
-			SELECT 
+			SELECT
 				nt.siswa_id,
 				n.id as detail_id,
-				n.skor_hafalan as hafalan,
-				n.skor_kelancaran as lancar,
-				n.skor_mad as mad,
-				n.skor_tajwid as tajwid,
-				n.skor_makharijul_huruf as makhraj
+				COALESCE(n.skor_hafalan, 0) as hafalan,
+				COALESCE(n.skor_kelancaran, 0) as lancar,
+				COALESCE(n.skor_mad, 0) as mad,
+				COALESCE(n.skor_tajwid, 0) as tajwid,
+				COALESCE(n.skor_makharijul_huruf, 0) as makhraj
 			FROM nilai_tahfizs nt
 			JOIN nilai_tahfiz_details n ON n.nilai_tahfiz_id = nt.id
 			WHERE nt.sekolah_id = ? AND nt.tahun_ajaran_id = ? AND nt.semester_id = ?
-			
-			UNION ALL
-			
-			SELECT 
-				nt2.siswa_id,
-				n2.id as detail_id,
-				0 as hafalan,
-				n2.skor_kelancaran as lancar,
-				0 as mad,
-				n2.skor_tajwid as tajwid,
-				n2.skor_makharijul_huruf as makhraj
-			FROM nilai_tahfiz_v2 nt2
-			JOIN nilai_tahfiz_detail_v2 n2 ON n2.nilai_tahfiz_v2_id = nt2.id
-			WHERE nt2.sekolah_id = ? AND nt2.tahun_ajaran_id = ? AND nt2.semester_id = ?
 		)
-		SELECT 
-			s.id, 
+		SELECT
+			s.id,
 			s.nama_lengkap as nama,
 			COALESCE(k.tingkat, '-') as tingkat,
 			COALESCE(rk.rombel, '-') as rombel,
@@ -109,7 +95,7 @@ func GetDashboardTahfizHandler(w http.ResponseWriter, r *http.Request) {
 		WHERE s.status = 'Aktif' AND s.sekolah_id = ? AND (s.deleted_at IS NULL OR s.deleted_at < '1970-01-02')
 		GROUP BY s.id, s.nama_lengkap, k.tingkat, rk.rombel
 	`
-	if err := database.DB.Raw(query, sekolahID, taID, semID, sekolahID, taID, semID, sekolahID, taID, sekolahID).Scan(&results).Error; err != nil {
+	if err := database.DB.Raw(query, sekolahID, taID, semID, sekolahID, taID, sekolahID).Scan(&results).Error; err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal mengambil data dashboard tahfiz", err)
 		return
 	}

@@ -38,11 +38,13 @@
   let allIndikators = $state([]);
   let savedDetails = $state([]);
   let headerData = $state(null);
+  let skorMin = $state(1);
+  let skorMaks = $state(100);
 
   const rowStatus = new SvelteMap();
 
   let detailCacheKey = $derived(
-    `siakad_offline_tahsin_v1_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`
+    `siakad_offline_tahsin_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`
   );
 
   function saveLocalSnapshot() {
@@ -55,7 +57,9 @@
           allIndikators,
           headerData,
           selectedJilid,
-          scoreMap
+          scoreMap,
+          skorMin,
+          skorMaks
         })
       );
     } catch {}
@@ -119,19 +123,22 @@
       ? Number((totalPoin / totalIndikatorJilid).toFixed(2))
       : 0
   );
-  let predikat = $derived(
-    totalDiisi === 0
-      ? '-'
-      : rataRata >= 4.5
-        ? 'A (Sangat Baik)'
-        : rataRata >= 3.5
-          ? 'B (Baik)'
-          : rataRata >= 2.5
-            ? 'C (Cukup)'
-            : rataRata >= 1.5
-              ? 'D (Kurang)'
-              : 'E (Perlu Bimbingan)'
-  );
+  let predikat = $derived.by(() => {
+    if (totalDiisi === 0) return '-';
+    if (skorMaks <= 5) {
+      if (rataRata >= 4.5) return 'A (Sangat Baik)';
+      if (rataRata >= 3.5) return 'B (Baik)';
+      if (rataRata >= 2.5) return 'C (Cukup)';
+      if (rataRata >= 1.5) return 'D (Kurang)';
+      return 'E (Perlu Bimbingan)';
+    }
+    const pct = skorMaks > skorMin ? ((rataRata - skorMin) * 100) / (skorMaks - skorMin) : rataRata;
+    if (pct >= 90) return 'A (Sangat Baik)';
+    if (pct >= 80) return 'B (Baik)';
+    if (pct >= 70) return 'C (Cukup)';
+    if (pct >= 60) return 'D (Kurang)';
+    return 'E (Perlu Bimbingan)';
+  });
 
   onMount(() => {
     const unmountSync = sheetSync.mount();
@@ -162,7 +169,12 @@
     loading = true;
     error = '';
     if (typeof window !== 'undefined') {
-      const cached = localStorage.getItem(detailCacheKey);
+      const legacyV1Key = `siakad_offline_tahsin_v1_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
+      const legacyV2Key = `siakad_offline_tahsin_v2_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
+      const cached =
+        localStorage.getItem(detailCacheKey) ||
+        localStorage.getItem(legacyV1Key) ||
+        localStorage.getItem(legacyV2Key);
       if (cached) {
         try {
           const parsed = JSON.parse(cached);
@@ -170,6 +182,8 @@
             jilidList = parsed.jilidList || [];
             allIndikators = parsed.allIndikators || [];
             headerData = parsed.headerData || null;
+            if (parsed.skorMin != null) skorMin = Number(parsed.skorMin);
+            if (parsed.skorMaks != null) skorMaks = Number(parsed.skorMaks);
             const merged = sheetSync.applyPendingOverrides(
               parsed.scoreMap || {},
               parsed.selectedJilid || 1
@@ -201,10 +215,22 @@
       }
 
       const data = await res.json();
+      if (data?.is_configured === false || ((data.jilid_list || []).length === 0 && (data.indikator_list || []).length === 0)) {
+        jilidList = [];
+        allIndikators = [];
+        error = 'Tahun Ajaran ini belum memiliki konfigurasi Jilid & Indikator Tahsin. Minta Admin menyalin dari tahun sebelumnya di halaman Konfigurasi Al-Qur\'an.';
+        return;
+      }
       jilidList = data.jilid_list || [];
       allIndikators = data.indikator_list || [];
       headerData = data.nilai || null;
       savedDetails = data.details || [];
+      if (data.skor_min != null && Number(data.skor_min) >= 0) {
+        skorMin = Number(data.skor_min);
+      }
+      if (data.skor_maks != null && Number(data.skor_maks) > skorMin) {
+        skorMaks = Number(data.skor_maks);
+      }
 
       const nextJilid = headerData ? headerData.jilid || 1 : 1;
 
@@ -263,13 +289,13 @@
       return;
     }
 
-    if (val > 5) {
-      val = 5;
+    if (val > skorMaks) {
+      val = skorMaks;
       event.target.value = val;
     }
-    if (val < 1) {
+    if (val < skorMin) {
       scoreMap[indikator.kode] = raw;
-      rowStatus.set(indikator.kode, 'Min 1');
+      rowStatus.set(indikator.kode, `Min ${skorMin}`);
       return;
     }
 
@@ -286,8 +312,8 @@
       scoreMap[indikator.kode] = '';
       return;
     }
-    if (val < 1) val = 1;
-    if (val > 5) val = 5;
+    if (val < skorMin) val = skorMin;
+    if (val > skorMaks) val = skorMaks;
     if (String(val) !== raw || scoreMap[indikator.kode] !== val) {
       event.target.value = val;
       scoreMap[indikator.kode] = val;
@@ -374,7 +400,7 @@
       </button>
       <div class="student-info-box">
         <h1 class="student-name">{namaSiswa}</h1>
-        <p class="student-meta">{kelas} · Ujian Tahsin (Skala 1–5)</p>
+        <p class="student-meta">{kelas} · Ujian Tahsin (Skala {skorMin}–{skorMaks})</p>
       </div>
     </div>
 
@@ -488,11 +514,11 @@
       <div>
         <h2 class="section-title">Lembar Penilaian Indikator (Iqro {selectedJilid})</h2>
         <p class="section-desc">
-          Isi skor penilaian untuk tiap indikator pada rentang <strong>1 s.d 5</strong>. Nilai tersimpan otomatis.
+          Isi skor penilaian untuk tiap indikator pada rentang <strong>{skorMin} s.d {skorMaks}</strong>. Nilai tersimpan otomatis.
         </p>
       </div>
       <div class="score-guide-pill desktop-only">
-        Skala: <strong>1 - 5</strong> (Tekan ↑ ↓ untuk pindah baris)
+        Skala: <strong>{skorMin} - {skorMaks}</strong> (Tekan ↑ ↓ untuk pindah baris)
       </div>
     </div>
 
@@ -510,7 +536,7 @@
               <th style="width: 60px; text-align: center;">No</th>
               <th style="width: 110px;">Kode</th>
               <th>Indikator Penilaian</th>
-              <th style="width: 170px; text-align: center;">Nilai (1 - 5)</th>
+              <th style="width: 170px; text-align: center;">Nilai ({skorMin} - {skorMaks})</th>
             </tr>
           </thead>
           <tbody>
@@ -532,11 +558,11 @@
                     <input
                       id={`score-input-${idx}`}
                       type="number"
-                      min="1"
-                      max="5"
+                      min={skorMin}
+                      max={skorMaks}
                       class="score-number-input"
                       class:input-filled={currentScore !== '' && currentScore !== null}
-                      placeholder="1-5"
+                      placeholder="{skorMin}-{skorMaks}"
                       value={currentScore}
                       oninput={(e) => handleScoreInput(e, ind)}
                       onblur={(e) => handleScoreBlur(e, ind)}
@@ -578,15 +604,15 @@
             </div>
 
             <div class="card-input-row">
-              <label for={`mobile-score-input-${idx}`} class="card-input-label">Nilai (1 - 5):</label>
+              <label for={`mobile-score-input-${idx}`} class="card-input-label">Nilai ({skorMin} - {skorMaks}):</label>
               <input
                 id={`mobile-score-input-${idx}`}
                 type="number"
-                min="1"
-                max="5"
+                min={skorMin}
+                max={skorMaks}
                 class="mobile-score-input"
                 class:input-filled={currentScore !== '' && currentScore !== null}
-                placeholder="1 - 5"
+                placeholder="{skorMin} - {skorMaks}"
                 value={currentScore}
                 oninput={(e) => handleScoreInput(e, ind)}
                 onblur={(e) => handleScoreBlur(e, ind)}

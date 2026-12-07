@@ -4,16 +4,11 @@
   import { goto } from '$app/navigation';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { guruState } from '$lib/guruState.svelte.js';
   import { toastStore } from '$lib/toast.svelte.js';
   import RaporSignatures from '$lib/components/rapor/RaporSignatures.svelte';
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
-  import {
-    fetchTahsinWithVersionFallback,
-    hasTahsinMasalData,
-    resolveTahsinV2Preference
-  } from '$lib/components/rapor/raporBrowserUtils.js';
+  import { fetchTahsinWithVersionFallback } from '$lib/components/rapor/raporBrowserUtils.js';
   import {
     extractSekolahKopConfig,
     fetchPeriodLabels,
@@ -124,14 +119,10 @@
       if (paramTaId) params.append('tahun_ajaran_id', paramTaId);
       if (paramSemId) params.append('semester_id', paramSemId);
 
-      const preferV2 = resolveTahsinV2Preference({ sekolahId, state: guruState });
       const result = await fetchTahsinWithVersionFallback({
         apiUrl,
         pathV1: `/api/guru/kelas/${kelasId}/tahsin-masal`,
-        pathV2: `/api/guru/kelas/${kelasId}/tahsin-v2-masal`,
-        queryString: params.toString(),
-        preferV2,
-        hasDataFn: hasTahsinMasalData
+        queryString: params.toString()
       });
 
       if (!result.ok) {

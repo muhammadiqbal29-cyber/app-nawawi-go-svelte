@@ -72,6 +72,12 @@ async function setupTahsinMocks(
       ]);
     }
     if (/\/api\/guru\/sekolah\/1\/kelas(\?|$)/.test(url)) return json(CLASSES);
+    if (url.includes('/konfigurasi-nilai-tahfiz')) {
+      return json({
+        tahsin_skor_min: 1,
+        tahsin_skor_maks: v2MasalScore !== null ? 100 : 5
+      });
+    }
     if (/\/api\/guru\/kelas\/10\/siswa(\?|$)/.test(url)) return json({ data: STUDENTS });
     if (url.includes('/catatan-rapor')) return json({ catatan: url.includes('/kelas/') ? [] : '' });
 
@@ -111,7 +117,7 @@ async function setupTahsinMocks(
       });
     }
 
-    if (url.includes('/tahsin-v2-masal')) {
+    if (url.includes('/tahsin-masal') || url.includes('/tahsin-v2-masal')) {
       if (v2MasalScore !== null) {
         return json([
           {
@@ -141,21 +147,21 @@ async function setupTahsinMocks(
           }
         ]);
       }
-
-      // Real backend contract: 200 OK with nilai: null for all students
-      return json(
-        STUDENTS.map((s) => ({
-          siswa: s,
-          sekolah: makeSekolah(fitur),
-          kelas: CLASSES[0],
-          riwayat: { rombel: 'A' },
-          tahun_ajaran: { id: 2, nama_tahun: '2026/2027' },
-          semester: { id: 3, tipe_semester: 'Ganjil' },
-          nilai: null,
-          details: [],
-          indikator_list: INDIKATOR_LIST
-        }))
-      );
+      if (!v1MasalData) {
+        return json(
+          STUDENTS.map((s) => ({
+            siswa: s,
+            sekolah: makeSekolah(fitur),
+            kelas: CLASSES[0],
+            riwayat: { rombel: 'A' },
+            tahun_ajaran: { id: 2, nama_tahun: '2026/2027' },
+            semester: { id: 3, tipe_semester: 'Ganjil' },
+            nilai: null,
+            details: [],
+            indikator_list: INDIKATOR_LIST
+          }))
+        );
+      }
     }
 
     if (url.includes('/tahsin-masal')) {

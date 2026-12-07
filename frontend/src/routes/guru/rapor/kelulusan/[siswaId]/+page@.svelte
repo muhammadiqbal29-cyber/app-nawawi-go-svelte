@@ -4,12 +4,12 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/stores';
   import Icon from '$lib/components/ui/Icon.svelte';
-  import { guruState } from '$lib/guruState.svelte.js';
   import RaporSignatures from '$lib/components/rapor/RaporSignatures.svelte';
   import KriteriaPenilaianBox from '$lib/components/rapor/KriteriaPenilaianBox.svelte';
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
   import RaporCatatanEditor from '$lib/components/rapor/RaporCatatanEditor.svelte';
+  import AlquranRaporTable from '$lib/components/rapor/AlquranRaporTable.svelte';
   import '$lib/components/rapor/raporMobilePreview.css';
   import {
     computeTahfizAverageScore,
@@ -47,6 +47,9 @@
   let editableCatatan = $state('');
   let savedCatatan = $state('');
   let details = $state([]);
+  let indikators = $state([]);
+  let sambungAyat = $state([]);
+  let aktifSambungAyat = $state(false);
   let kriteriaPenilaian = $state([]);
   let materiList = $state([]);
   let pembagi = $state(1);
@@ -89,17 +92,6 @@
     localStorage.removeItem('ttdMusyrif_global');
   }
 
-  $effect(() => {
-    if (guruState.activeSekolahId) {
-      const isV2 = guruState.aksesMap[guruState.activeSekolahId]?.includes('input_tahfiz_v2');
-      if (isV2) {
-        const url = new URL(window.location.href);
-        const newPath = url.pathname.replace('/kelulusan/', '/kelulusan-v2/');
-        goto(`${newPath}${url.search}`, { replaceState: true });
-      }
-    }
-  });
-
   onMount(async () => {
     ttdMusyrif = localStorage.getItem('ttdMusyrif_global') || '';
     const mSize = localStorage.getItem('ttdMusyrifSize_global');
@@ -113,7 +105,7 @@
       loadCatatanRapor()
     ]);
 
-    // Merge materi with details
+    // Merge materi with details (tetap menjaga snapshot skor/indikator materi yang sudah dinilai)
     details = materiList.map((materi) => {
       const exist = details.find(
         (d) => d.materi_id === materi.id || d.nama_materi === materi.nama_materi
@@ -124,32 +116,20 @@
       return {
         materi_id: materi.id,
         nama_materi: materi.nama_materi,
-        skor_hafalan: 0,
-        skor_kelancaran: 0,
-        skor_mad: 0,
-        skor_tajwid: 0,
-        skor_makharijul_huruf: 0,
-        total_poin: 0
+        total_poin: 0,
+        skors: indikators
+          .filter((i) => i.aktif !== false)
+          .map((i) => ({
+            indikator_id: i.id,
+            kode_indikator: i.kode,
+            nama_indikator: i.nama,
+            skor_min: i.skor_min ?? 0,
+            skor_maks: i.skor_maks ?? 100,
+            urutan: i.urutan ?? 0,
+            skor: 0
+          }))
       };
     });
-
-    // Fallback: if no v1 data, check if v2 has data and redirect
-    if (!nilaiHeader) {
-      try {
-        const params = new URLSearchParams({ jenis_penilaian: 'kelulusan', mata_pelajaran: 'Tahfiz' });
-        if (paramTaId) params.set('tahun_ajaran_id', paramTaId);
-        if (paramSemId) params.set('semester_id', paramSemId);
-        const v2Res = await fetch(`${apiUrl}/api/guru/siswa/${siswaId}/nilai-tahfiz-v2?${params.toString()}`, { credentials: 'include' });
-        if (v2Res.ok) {
-          const v2Body = await v2Res.json();
-          if (v2Body.nilai || (v2Body.details && v2Body.details.length > 0)) {
-            const newPath = $page.url.pathname.replace('/rapor/kelulusan/', '/rapor/kelulusan-v2/');
-            goto(`${newPath}?${$page.url.searchParams.toString()}`, { replaceState: true });
-            return;
-          }
-        }
-      } catch {}
-    }
 
     const resolvedCatatan = independentCatatan || nilaiHeader?.catatan || '';
     editableCatatan = resolvedCatatan;
@@ -159,13 +139,20 @@
 
   async function loadKonfigurasiTahfiz() {
     try {
-      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-tahfiz`, {
+      const taQuery = paramTaId ? `?tahun_ajaran_id=${paramTaId}` : '';
+      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-tahfiz${taQuery}`, {
         credentials: 'include'
       });
       if (res.ok) {
         const body = await res.json();
         kriteriaPenilaian = body.kriteria_penilaian || [];
         pembagi = body.pembagi || 1;
+        if (Array.isArray(body.indikator_tahfiz) && indikators.length === 0) {
+          indikators = body.indikator_tahfiz;
+        }
+        if (body.aktif_sambung_ayat != null) {
+          aktifSambungAyat = Boolean(body.aktif_sambung_ayat);
+        }
       }
     } catch {
       // Use fallback if fails
@@ -174,7 +161,8 @@
 
   async function loadMateriTahfiz() {
     try {
-      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz?jenis_penilaian=kelulusan`, {
+      const taSuffix = paramTaId ? `&tahun_ajaran_id=${paramTaId}` : '';
+      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz?jenis_penilaian=kelulusan${taSuffix}`, {
         credentials: 'include'
       });
       if (res.ok) {
@@ -235,6 +223,15 @@
       raporMeta = body;
       nilaiHeader = body.nilai || null;
       details = body.details || [];
+      if (Array.isArray(body.indikators) && body.indikators.length > 0) {
+        indikators = body.indikators;
+      }
+      if (Array.isArray(body.sambung_ayat)) {
+        sambungAyat = body.sambung_ayat;
+      }
+      if (body.aktif_sambung_ayat != null) {
+        aktifSambungAyat = Boolean(body.aktif_sambung_ayat);
+      }
       if (!body?.tahun_ajaran?.nama_tahun || !(body?.semester?.nama_semester || body?.semester?.tipe_semester)) {
         periodFallback = await fetchPeriodLabels(apiUrl, paramTaId, paramSemId);
       }
@@ -243,13 +240,9 @@
     }
   }
 
-  let totalPoin = $derived(details.reduce((sum, d) => sum + (d.total_poin || 0), 0));
-
-  let maxPoin = $derived(details.length * 25);
-
   let hasScoredData = $derived(hasScoredDetailRows(nilaiHeader, details));
   let averageScore = $derived(
-    computeTahfizAverageScore(nilaiHeader, details, { version: 'v1', divisor: pembagi })
+    computeTahfizAverageScore(nilaiHeader, details, { divisor: pembagi })
   );
 
   function getPredicate(score) {
@@ -376,51 +369,15 @@
         predicate={getPredicate(averageScore)}
       />
 
-      {#if details.length > 0}
-        <table id="tahfiz-table">
-          <thead>
-            <tr>
-              <th rowspan="2">No</th>
-              <th rowspan="2" class="text-left">Nama Surah</th>
-              <th colspan="5">Kategori Penilaian</th>
-              <th rowspan="2">Total Poin</th>
-            </tr>
-            <tr>
-              <th class="col-kategori">Hafalan</th>
-              <th class="col-kategori">Kelancaran</th>
-              <th class="col-kategori">Mad</th>
-              <th class="col-kategori">Tajwid</th>
-              <th class="col-kategori">Makharij</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each details as row, index (index)}
-              <tr>
-                <td>{index + 1}</td>
-                <td class="text-left">{row.nama_materi}</td>
-                <td>{row.skor_hafalan || 0}</td>
-                <td>{row.skor_kelancaran || 0}</td>
-                <td>{row.skor_mad || 0}</td>
-                <td>{row.skor_tajwid || 0}</td>
-                <td>{row.skor_makharijul_huruf || 0}</td>
-                <td>{row.total_poin || 0}</td>
-              </tr>
-            {/each}
-            <tr class="tfoot-row">
-              <td colspan="7" class="tfoot-label">Total Poin Diperoleh</td>
-              <td class="tfoot-value">{totalPoin} / {maxPoin}</td>
-            </tr>
-            <tr class="tfoot-row">
-              <td colspan="7" class="tfoot-label">Rata-rata Nilai (Skala 100)</td>
-              <td class="tfoot-value">{averageScore}</td>
-            </tr>
-          </tbody>
-        </table>
-      {:else}
-        <div class="empty-state-message">
-          <p>Belum ada data nilai tahfiz untuk siswa ini.</p>
-        </div>
-      {/if}
+      <AlquranRaporTable
+        {details}
+        {indikators}
+        {nilaiHeader}
+        {sambungAyat}
+        {aktifSambungAyat}
+        divisor={pembagi}
+        emptyMessage="Belum ada data nilai tahfiz untuk siswa ini."
+      />
 
       <!-- Catatan -->
       <div class="catatan-box">

@@ -16,11 +16,11 @@ import (
 func seedTasmiMateriForJuzTests(t *testing.T, sekolahID int) {
 	t.Helper()
 	surahs := []models.MateriTahfiz{
-		{SekolahID: sekolahID, NamaMateri: "An-Naba", Juz: 30, Urutan: 1, Aktif: true},
-		{SekolahID: sekolahID, NamaMateri: "An-Naziat", Juz: 30, Urutan: 2, Aktif: true},
-		{SekolahID: sekolahID, NamaMateri: "Surah Nonaktif J30", Juz: 30, Urutan: 3, Aktif: true},
-		{SekolahID: sekolahID, NamaMateri: "Al-Mulk", Juz: 29, Urutan: 4, Aktif: true},
-		{SekolahID: sekolahID, NamaMateri: "Al-Fatihah", Juz: 1, Urutan: 5, Aktif: true},
+		{SekolahID: sekolahID, TahunAjaranID: 1, NamaMateri: "An-Naba", Juz: 30, Urutan: 1, Aktif: true},
+		{SekolahID: sekolahID, TahunAjaranID: 1, NamaMateri: "An-Naziat", Juz: 30, Urutan: 2, Aktif: true},
+		{SekolahID: sekolahID, TahunAjaranID: 1, NamaMateri: "Surah Nonaktif J30", Juz: 30, Urutan: 3, Aktif: true},
+		{SekolahID: sekolahID, TahunAjaranID: 1, NamaMateri: "Al-Mulk", Juz: 29, Urutan: 4, Aktif: true},
+		{SekolahID: sekolahID, TahunAjaranID: 1, NamaMateri: "Al-Fatihah", Juz: 1, Urutan: 5, Aktif: true},
 	}
 	for _, s := range surahs {
 		if err := database.DB.Create(&s).Error; err != nil {
@@ -44,6 +44,7 @@ func TestGetKriteriaPenilaian_FallbackToKelulusanForSemester(t *testing.T) {
 	}
 	database.DB.Create(&models.KonfigurasiNilaiTahfiz{
 		SekolahID:         sekolahID,
+		TahunAjaranID:     1,
 		JenisPenilaian:    "kelulusan",
 		JuzKelulusan:      "30",
 		Pembagi:           2,
@@ -59,6 +60,7 @@ func TestGetKriteriaPenilaian_FallbackToKelulusanForSemester(t *testing.T) {
 	// Baris semester lama dengan kriteria kosong juga tetap fallback ke konfigurasi kelulusan.
 	database.DB.Create(&models.KonfigurasiNilaiTahfiz{
 		SekolahID:         sekolahID,
+		TahunAjaranID:     1,
 		JenisPenilaian:    "semester",
 		KriteriaPenilaian: "",
 		Aktif:             true,
@@ -80,6 +82,7 @@ func TestTasmiHandlers_ConfigSyncAndValidation(t *testing.T) {
 	}
 	database.DB.Create(&models.KonfigurasiNilaiTahfiz{
 		SekolahID:         sekolahID,
+		TahunAjaranID:     1,
 		JenisPenilaian:    "kelulusan",
 		JuzKelulusan:      "29,30",
 		Pembagi:           3,
@@ -199,17 +202,17 @@ func TestTasmiHandlers_ConfigSyncAndValidation(t *testing.T) {
 			t.Fatalf("expected 200 on semester Tasmi V2 autosave, got %d: %s", rrSem.Code, rrSem.Body.String())
 		}
 
-		var semHeader models.NilaiTasmiV2
+		var semHeader models.NilaiTasmi
 		if err := database.DB.Where("siswa_id = ? AND jenis_penilaian = ?", siswaID, "semester").First(&semHeader).Error; err != nil {
-			t.Fatalf("expected semester NilaiTasmiV2 header: %v", err)
+			t.Fatalf("expected semester NilaiTasmi header: %v", err)
 		}
 		if semHeader.PembaginYangDigunakan != 2 {
 			t.Fatalf("expected semester Juz 30 divisor 2 (excluding inactive), got %d", semHeader.PembaginYangDigunakan)
 		}
 
-		var kelHeader models.NilaiTasmiV2
+		var kelHeader models.NilaiTasmi
 		if err := database.DB.Where("siswa_id = ? AND jenis_penilaian = ?", siswaID, "kelulusan").First(&kelHeader).Error; err != nil {
-			t.Fatalf("expected kelulusan NilaiTasmiV2 header: %v", err)
+			t.Fatalf("expected kelulusan NilaiTasmi header: %v", err)
 		}
 		if kelHeader.JuzYangDiujikan != "29,30" {
 			t.Fatalf("expected kelulusan juz '29,30' from KonfigurasiNilaiTahfiz, got %q", kelHeader.JuzYangDiujikan)

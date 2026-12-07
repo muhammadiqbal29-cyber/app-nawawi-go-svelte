@@ -154,6 +154,18 @@
           <span class="label" class:hidden={!isOpen}>Bank Catatan</span>
         </button>
       </li>
+      <li class:active={currentPath.startsWith('/admin/konfigurasi-alquran')}>
+        <button
+          type="button"
+          class="nav-link"
+          onclick={() => navigate('/admin/konfigurasi-alquran')}
+          title={!isOpen ? "Indikator Al-Qur'an" : undefined}
+          aria-current={currentPath.startsWith('/admin/konfigurasi-alquran') ? 'page' : undefined}
+        >
+          <Icon name="sliders" size={20} class="icon" />
+          <span class="label" class:hidden={!isOpen}>Indikator Al-Qur'an</span>
+        </button>
+      </li>
       <li class:active={currentPath.startsWith('/admin/bak-sampah')}>
         <button
           type="button"

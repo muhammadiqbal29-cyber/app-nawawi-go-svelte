@@ -564,11 +564,11 @@ func TestDecodeTingkatLevelKelulusan(t *testing.T) {
 	}
 }
 
-func TestGetKelasBySekolahForGuruHandler_ExcludesEmptyHeadersAndRespectsVersion(t *testing.T) {
+func TestGetKelasBySekolahForGuruHandler_ExcludesEmptyHeadersAndCountsUnified(t *testing.T) {
 	setupTestDB()
 	sekolahID, siswa1ID, _ := seedNilaiData()
 
-	siswa2 := models.Siswa{NamaLengkap: "Candra", NISN: "1234567899", Status: "Aktif"}
+	siswa2 := models.Siswa{NamaLengkap: "Candra", NIS: "NIS-CANDRA", NISN: "1234567899", Status: "Aktif"}
 	database.DB.Create(&siswa2)
 	kelas1ID := 1
 	database.DB.Create(&models.RiwayatKelas{
@@ -585,15 +585,7 @@ func TestGetKelasBySekolahForGuruHandler_ExcludesEmptyHeadersAndRespectsVersion(
 		SiswaID: siswa1ID, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
 		JenisPenilaian: "semester", MataPelajaran: "Tahfiz", JuzYangDiujikan: "30",
 	})
-	database.DB.Create(&models.NilaiTahfizV2{
-		SiswaID: siswa1ID, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
-		JenisPenilaian: "semester", MataPelajaran: "Tahfiz", JuzYangDiujikan: "30",
-	})
 	database.DB.Create(&models.NilaiTahsin{
-		SiswaID: siswa1ID, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
-		JenisPenilaian: "semester", MataPelajaran: "Tahsin", Jilid: 2,
-	})
-	database.DB.Create(&models.NilaiTahsinV2{
 		SiswaID: siswa1ID, SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
 		JenisPenilaian: "semester", MataPelajaran: "Tahsin", Jilid: 2,
 	})
@@ -602,7 +594,7 @@ func TestGetKelasBySekolahForGuruHandler_ExcludesEmptyHeadersAndRespectsVersion(
 		JenisPenilaian: "semester", MataPelajaran: "Ujian Tasmi", Tahap: 1, JuzYangDiujikan: "30",
 	})
 
-	// Siswa 2 benar-benar memiliki detail nilai untuk V1 (Tahfiz, Tahsin, Tasmi)
+	// Siswa 2 benar-benar memiliki detail nilai (Tahfiz, Tahsin, Tasmi)
 	skor4 := 4
 	tahfiz2 := models.NilaiTahfiz{
 		SiswaID: int(siswa2.ID), SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
@@ -649,35 +641,26 @@ func TestGetKelasBySekolahForGuruHandler_ExcludesEmptyHeadersAndRespectsVersion(
 	}
 
 	if got := fetchCount("Tahfiz", "v1"); got != 1 {
-		t.Errorf("Tahfiz V1 expected jumlah_dinilai=1, got %d", got)
+		t.Errorf("Tahfiz unified (v1 query) expected jumlah_dinilai=1, got %d", got)
 	}
-	if got := fetchCount("Tahfiz", "v2"); got != 0 {
-		t.Errorf("Tahfiz V2 expected jumlah_dinilai=0 (no V1 leak, no empty header), got %d", got)
+	if got := fetchCount("Tahfiz", "v2"); got != 1 {
+		t.Errorf("Tahfiz unified (v2 query) expected jumlah_dinilai=1, got %d", got)
 	}
 	if got := fetchCount("Tahsin", "v1"); got != 1 {
-		t.Errorf("Tahsin V1 expected jumlah_dinilai=1, got %d", got)
-	}
-	if got := fetchCount("Tahsin", "v2"); got != 0 {
-		t.Errorf("Tahsin V2 expected jumlah_dinilai=0, got %d", got)
+		t.Errorf("Tahsin unified expected jumlah_dinilai=1, got %d", got)
 	}
 	if got := fetchCount("Ujian%20Tasmi", "v1"); got != 1 {
-		t.Errorf("Tasmi V1 expected jumlah_dinilai=1, got %d", got)
-	}
-	if got := fetchCount("Ujian%20Tasmi", "v2"); got != 0 {
-		t.Errorf("Tasmi V2 expected jumlah_dinilai=0, got %d", got)
+		t.Errorf("Tasmi unified expected jumlah_dinilai=1, got %d", got)
 	}
 
-	// Tambah sambung ayat V2 pada Siswa 2 -> Tahfiz V2 harus menjadi 1
-	tahfizV2 := models.NilaiTahfizV2{
-		SiswaID: int(siswa2.ID), SekolahID: sekolahID, TahunAjaranID: 1, SemesterID: 1,
-		JenisPenilaian: "semester", MataPelajaran: "Tahfiz", JuzYangDiujikan: "30",
-	}
-	database.DB.Create(&tahfizV2)
-	database.DB.Create(&models.NilaiTahfizSambungAyatV2{
-		NilaiTahfizV2ID: tahfizV2.ID, Juz: 30, Predikat: "A",
+	// Tambah sambung ayat terpadu pada Siswa 1 (sebelumnya header kosong) -> Tahfiz harus menjadi 2
+	var tahfiz1 models.NilaiTahfiz
+	database.DB.Where("siswa_id = ? AND jenis_penilaian = ?", siswa1ID, "semester").First(&tahfiz1)
+	database.DB.Create(&models.NilaiTahfizSambungAyat{
+		NilaiTahfizID: tahfiz1.ID, Juz: 30, Predikat: "A",
 	})
-	if got := fetchCount("Tahfiz", "v2"); got != 1 {
-		t.Errorf("Tahfiz V2 with SambungAyat expected jumlah_dinilai=1, got %d", got)
+	if got := fetchCount("Tahfiz", ""); got != 2 {
+		t.Errorf("Tahfiz with SambungAyat expected jumlah_dinilai=2, got %d", got)
 	}
 }
 

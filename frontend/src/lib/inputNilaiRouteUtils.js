@@ -1,5 +1,3 @@
-import { parseFiturList } from './diniyahAnalitik.js';
-
 const ALQURAN_FEATURES = [
   'paket_alquran',
   'input_tahfiz',
@@ -9,8 +7,6 @@ const ALQURAN_FEATURES = [
   'input_tahsin',
   'input_tahsin_v2'
 ];
-
-const V2_FEATURES = ['input_tahfiz_v2', 'input_tasmi_v2', 'input_tahsin_v2'];
 
 /**
  * Memeriksa apakah daftar hak akses guru mencakup fitur Input Nilai Al-Qur'an.
@@ -55,34 +51,20 @@ export function getAksesForSekolah(aksesMap, activeSekolahId) {
 }
 
 /**
- * Menentukan apakah fitur Al-Qur'an pada jenjang aktif memakai mode Versi 2.
- * @param {unknown} fiturGuru
- * @param {Array<{ id?: number | string, fitur?: unknown }>} sekolahList
- * @param {string | number | null | undefined} activeSekolahId
+ * Sistem Al-Qur'an kini terpadu (seluruh unit memakai halaman dinamis yang sama).
  * @returns {boolean}
  */
-export function resolveAlquranIsV2(fiturGuru, sekolahList, activeSekolahId) {
-  if (Array.isArray(fiturGuru) && V2_FEATURES.some((feat) => fiturGuru.includes(feat))) {
-    return true;
-  }
-  const sekolah = Array.isArray(sekolahList)
-    ? sekolahList.find((s) => String(s?.id) === String(activeSekolahId))
-    : null;
-  if (!sekolah || !sekolah.fitur) return false;
-  const schoolFeatures = parseFiturList(sekolah.fitur);
-  return V2_FEATURES.some((feat) => schoolFeatures.includes(feat));
+export function resolveAlquranIsV2() {
+  return false;
 }
 
 /**
  * Menyusun daftar tab Input Nilai sesuai hak akses guru pada jenjang aktif.
  * @param {unknown} fiturGuru
- * @param {Array<{ id?: number | string, fitur?: unknown }>} sekolahList
- * @param {string | number | null | undefined} activeSekolahId
  */
-export function getInputNilaiTabs(fiturGuru, sekolahList, activeSekolahId) {
+export function getInputNilaiTabs(fiturGuru) {
   const list = Array.isArray(fiturGuru) ? fiturGuru : [];
   const hasPaketAlquran = hasPaketAlquranFeature(list);
-  const isV2 = hasPaketAlquran ? resolveAlquranIsV2(list, sekolahList, activeSekolahId) : false;
   const hasDiniyah = list.includes('input_diniyah');
   const hasKeseharian = list.includes('rapor_keseharian');
 
@@ -90,7 +72,7 @@ export function getInputNilaiTabs(fiturGuru, sekolahList, activeSekolahId) {
     hasPaketAlquran && {
       id: 'alquran',
       label: "Al-Qur'an",
-      href: isV2 ? '/guru/input-nilai/tahfiz-v2' : '/guru/input-nilai/tahfiz',
+      href: '/guru/input-nilai/tahfiz',
       icon: 'bookOpen'
     },
     hasDiniyah && {

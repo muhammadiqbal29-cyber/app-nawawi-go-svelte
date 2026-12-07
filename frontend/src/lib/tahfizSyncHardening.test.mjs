@@ -12,6 +12,7 @@ import {
   TAHFIZ_V2_FIELDS,
   isRowComplete,
   hasRowAnyScore,
+  getTahfizStudentStatus,
   getTahfizV1StudentStatus,
   getTahfizV2StudentStatus,
   hasPendingDetailInQueue,
@@ -23,6 +24,13 @@ import {
   getPendingTahsinJilid,
   mapTahsinMasalStudentEntry
 } from './components/guru/tahfizSyncHelpers.js';
+
+import {
+  computeNormalizedHeaderPreview,
+  evaluateRowMetrics,
+  mapDetailToSurahRow,
+  normalizeIndicatorList
+} from './components/guru/alquranSheetUtils.js';
 
 test('upsertQueueItem protects active in-flight item from being overwritten by newer edit', () => {
   const activeItem = {
@@ -114,6 +122,53 @@ test('getTahfizV1StudentStatus distinguishes graded vs draft vs ungraded accurat
     ]),
     'graded'
   );
+});
+
+test('getTahfizStudentStatus & alquranSheetUtils normalize mixed indicator snapshots accurately', () => {
+  assert.equal(
+    getTahfizStudentStatus([{ nama_materi: 'An-Naba', status_setor: 'selesai' }], []),
+    'graded'
+  );
+  assert.equal(
+    getTahfizStudentStatus([{ nama_materi: 'An-Naba', skors: [{ kode_indikator: 'k', skor: 10 }, { kode_indikator: 't', skor: null }] }], []),
+    'draft'
+  );
+
+  const activeCols = normalizeIndicatorList([
+    { id: 1, kode: 'kelancaran', nama: 'Kelancaran', skor_min: 0, skor_maks: 40, urutan: 1, aktif: true },
+    { id: 2, kode: 'tajwid', nama: 'Tajwid', skor_min: 0, skor_maks: 60, urutan: 2, aktif: true }
+  ]);
+  // Surah 1 masih memakai snapshot lama (maks 200 -> 160/200 = 80%)
+  const rowOld = mapDetailToSurahRow(
+    { namaMateri: 'An-Naba', juz: 30, urutan: 1 },
+    {
+      nama_materi: 'An-Naba',
+      skors: [
+        { kode_indikator: 'kelancaran', nama_indikator: 'Kelancaran', skor_min: 0, skor_maks: 100, urutan: 1, skor: 80 },
+        { kode_indikator: 'tajwid', nama_indikator: 'Tajwid', skor_min: 0, skor_maks: 100, urutan: 2, skor: 80 }
+      ]
+    },
+    activeCols
+  );
+  assert.equal(rowOld.isHistoricalSnapshot, true);
+  assert.equal(evaluateRowMetrics(rowOld, activeCols).nilaiPersen, 80);
+
+  // Surah 2 diisi dengan indikator baru 40/60 -> (36+54)/100 = 90%
+  const rowNew = mapDetailToSurahRow(
+    { namaMateri: 'Abasa', juz: 30, urutan: 2 },
+    {
+      nama_materi: 'Abasa',
+      skors: [
+        { indikator_id: 1, kode_indikator: 'kelancaran', nama_indikator: 'Kelancaran', skor_min: 0, skor_maks: 40, urutan: 1, skor: 36 },
+        { indikator_id: 2, kode_indikator: 'tajwid', nama_indikator: 'Tajwid', skor_min: 0, skor_maks: 60, urutan: 2, skor: 54 }
+      ]
+    },
+    activeCols
+  );
+  assert.equal(rowNew.isHistoricalSnapshot, false);
+  const preview = computeNormalizedHeaderPreview([rowOld, rowNew], activeCols, false);
+  assert.equal(preview.submittedCount, 2);
+  assert.equal(preview.rataRataPoin, 85);
 });
 
 test('getTahfizV2StudentStatus recognizes sambung_ayat and 3-component surah completion', () => {

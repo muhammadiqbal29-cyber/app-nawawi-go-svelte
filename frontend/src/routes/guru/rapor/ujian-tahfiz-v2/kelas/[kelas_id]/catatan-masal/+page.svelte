@@ -1,14 +1,6 @@
 <script>
-  import AlquranCatatanMasalPage from '$lib/components/rapor/AlquranCatatanMasalPage.svelte';
+  import { page } from '$app/stores';
+  import RedirectRoute from '$lib/components/ui/RedirectRoute.svelte';
 </script>
 
-<AlquranCatatanMasalPage
-  headTitle="Catatan Ujian Tahfiz"
-  title="Catatan Ujian Tahfiz"
-  backPath="/guru/rapor/ujian-tahfiz-v2"
-  masalEndpoint="tahfiz-v2-masal"
-  mode="tahfiz"
-  version="v2"
-  jenisRapor="tahfiz_v2"
-  emptyEntityError="Gagal memuat data rapor tahfiz v2"
-/>
+<RedirectRoute to={`/guru/rapor/ujian-tahfiz/kelas/${$page.params.kelas_id}/catatan-masal${$page.url.search}`} />

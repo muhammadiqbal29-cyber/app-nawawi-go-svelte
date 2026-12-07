@@ -9,10 +9,10 @@
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
   import RaporCatatanEditor from '$lib/components/rapor/RaporCatatanEditor.svelte';
+  import AlquranRaporTable from '$lib/components/rapor/AlquranRaporTable.svelte';
   import '$lib/components/rapor/raporMobilePreview.css';
   import {
     computeTahfizAverageScore,
-    computeTahfizTotalPoin,
     extractSekolahKopConfig,
     fetchPeriodLabels,
     formatJuzLabel,
@@ -54,6 +54,7 @@
   let editableCatatan = $state('');
   let savedCatatan = $state('');
   let details = $state([]);
+  let indikators = $state([]);
   let kriteriaPenilaian = $state([]);
   let loading = $state(true);
   let error = $state('');
@@ -106,29 +107,11 @@
     if (mSize) ttdMusyrifSize = parseInt(mSize) || 100;
 
     
-      await Promise.all([loadSekolah(), loadKonfigurasiTasmi(), loadRiwayat()]);
-      
-      // Rapor should always default to the highest scored Tahap (or highest Tahap if all empty)
-      if (riwayatList.length > 0) {
-        tahap = resolveInitialTasmiTahap(riwayatList);
-        await loadNilaiTasmi();
-      } else {
-        // No v1 riwayat found — check if v2 has data and redirect
-        try {
-          const v2Res = await fetch(`${apiUrl}/api/guru/siswa/${siswaId}/riwayat-tasmi-v2?sekolah_id=${sekolahId}`, { credentials: 'include' });
-          if (v2Res.ok) {
-            const v2Data = await v2Res.json();
-            if ((v2Data.riwayat || []).length > 0) {
-              const newPath = $page.url.pathname.replace('/rapor/tasmi/', '/rapor/tasmi-v2/');
-              goto(`${newPath}?${$page.url.searchParams.toString()}`, { replaceState: true });
-              return;
-            }
-          }
-        } catch {}
-        await loadNilaiTasmi();
-      }
-
-    
+    await Promise.all([loadSekolah(), loadKonfigurasiTasmi(), loadRiwayat()]);
+    if (riwayatList.length > 0) {
+      tahap = resolveInitialTasmiTahap(riwayatList);
+    }
+    await loadNilaiTasmi();
     loading = false;
   });
 
@@ -149,12 +132,16 @@
 
   async function loadKonfigurasiTasmi() {
     try {
-      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-tahfiz`, {
+      const taQuery = paramTaId ? `?tahun_ajaran_id=${paramTaId}` : '';
+      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-tahfiz${taQuery}`, {
         credentials: 'include'
       });
       if (res.ok) {
         const body = await res.json();
         kriteriaPenilaian = body.kriteria_penilaian || [];
+        if (Array.isArray(body.indikator_tahfiz) && indikators.length === 0) {
+          indikators = body.indikator_tahfiz;
+        }
       }
     } catch {
       // Use fallback if fails
@@ -221,6 +208,9 @@
       const body = await res.json();
       raporMeta = body;
       nilaiHeader = body.nilai || null;
+      if (Array.isArray(body.indikators) && body.indikators.length > 0) {
+        indikators = body.indikators;
+      }
       if (!body?.tahun_ajaran?.nama_tahun || !(body?.semester?.nama_semester || body?.semester?.tipe_semester)) {
         periodFallback = await fetchPeriodLabels(
           apiUrl,
@@ -230,8 +220,12 @@
       }
       let rawDetails = body.details || [];
 
-      // Fetch materi to show all surahs for the selected juz
-      const materiRes = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz`, { credentials: 'include' });
+      // Fetch materi to show all surahs for the selected juz (scoped per tahun ajaran)
+      const materiTa = nilaiHeader?.tahun_ajaran_id || riwayatMatched?.tahun_ajaran_id || paramTaId;
+      const materiRes = await fetch(
+        `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz${materiTa ? `?tahun_ajaran_id=${materiTa}` : ''}`,
+        { credentials: 'include' }
+      );
       if (materiRes.ok) {
         const materiData = await materiRes.json();
         if (nilaiHeader && nilaiHeader.juz_yang_diujikan) {
@@ -248,11 +242,6 @@
                  nama_materi: m.nama_materi,
                  juz: m.juz,
                  urutan: m.urutan,
-                 skor_hafalan: null,
-                 skor_kelancaran: null,
-                 skor_mad: null,
-                 skor_tajwid: null,
-                 skor_makharijul_huruf: null,
                  total_poin: null
               };
            });
@@ -270,16 +259,18 @@
     }
   }
 
-  let totalPoin = $derived(computeTahfizTotalPoin(nilaiHeader, details, 'v1'));
-  let maxPoin = $derived(details.length * 25);
   let draftSurahNames = $derived(
-    details.filter((d) => !isCompleteScoredDetail(d, 'v1') && (d?.status === 'draft' || d?.skor_hafalan != null || d?.skor_kelancaran != null || d?.skor_mad != null || d?.skor_tajwid != null || d?.skor_makharijul_huruf != null))
-      .map((d) => d.nama_materi)
+    details.filter((d) => {
+      if (isCompleteScoredDetail(d)) return false;
+      if (d?.status_setor === 'draft' || d?.status === 'draft') return true;
+      if (Array.isArray(d?.skors) && d.skors.some((s) => s?.skor != null)) return true;
+      return d?.skor_hafalan != null || d?.skor_kelancaran != null || d?.skor_mad != null || d?.skor_tajwid != null || d?.skor_makharijul_huruf != null;
+    }).map((d) => d.nama_materi)
   );
 
   let hasScoredData = $derived(hasScoredDetailRows(nilaiHeader, details));
   let averageScore = $derived(
-    computeTahfizAverageScore(nilaiHeader, details, { version: 'v1', nullWhenEmpty: true })
+    computeTahfizAverageScore(nilaiHeader, details, { divisor: details.length, nullWhenEmpty: true })
   );
 
   function getPredicate(score) {
@@ -482,53 +473,14 @@
         </div>
       {/if}
 
-      {#if details.length > 0}
-        <table id="tahfiz-table">
-          <thead>
-            <tr>
-              <th rowspan="2">No</th>
-              <th rowspan="2" class="text-left">Nama Surah</th>
-              <th colspan="5">Kategori Penilaian</th>
-              <th rowspan="2">Total Poin</th>
-            </tr>
-            <tr>
-              <th class="col-kategori">Hafalan</th>
-              <th class="col-kategori">Kelancaran</th>
-              <th class="col-kategori">Mad</th>
-              <th class="col-kategori">Tajwid</th>
-              <th class="col-kategori">Makharij</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each details as row, index (index)}
-              <tr>
-                <td>{index + 1}</td>
-                <td class="text-left">{row.nama_materi}</td>
-                <td>{row.skor_hafalan ?? '-'}</td>
-                <td>{row.skor_kelancaran ?? '-'}</td>
-                <td>{row.skor_mad ?? '-'}</td>
-                <td>{row.skor_tajwid ?? '-'}</td>
-                <td>{row.skor_makharijul_huruf ?? '-'}</td>
-                <td>{isCompleteScoredDetail(row, 'v1') ? (row.total_poin ?? '-') : '-'}</td>
-              </tr>
-            {/each}
-          </tbody>
-          <tbody>
-            <tr class="tfoot-row">
-              <td colspan="7" class="tfoot-label">Total Poin Diperoleh</td>
-              <td class="tfoot-value">{totalPoin} / {maxPoin}</td>
-            </tr>
-            <tr class="tfoot-row">
-              <td colspan="7" class="tfoot-label">Rata-rata Nilai (Skala 100)</td>
-              <td class="tfoot-value">{averageScore}</td>
-            </tr>
-          </tbody>
-        </table>
-      {:else}
-        <div class="empty-state-message">
-          <p>Belum ada data nilai tasmi' untuk siswa ini.</p>
-        </div>
-      {/if}
+      <AlquranRaporTable
+        {details}
+        {indikators}
+        {nilaiHeader}
+        divisor={details.length}
+        showDashForMissing={true}
+        emptyMessage="Belum ada data nilai tasmi' untuk siswa ini."
+      />
 
       <!-- Wrapper Footer Rapor supaya tidak terpotong -->
       <div style="page-break-inside: avoid; break-inside: avoid;">

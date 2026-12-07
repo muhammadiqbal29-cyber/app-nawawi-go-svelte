@@ -85,7 +85,15 @@ func TestGetNilaiTahsinBySiswaHandler(t *testing.T) {
 }
 
 func TestAutosaveNilaiTahsinDetailHandler_V1(t *testing.T) {
-	_, ta, sem, _, siswa := setupTahsinTestDB()
+	sekolah, ta, sem, _, siswa := setupTahsinTestDB()
+	database.DB.Create(&models.KonfigurasiNilaiTahfiz{
+		SekolahID:      sekolah.ID,
+		TahunAjaranID:  ta.ID,
+		JenisPenilaian: "kelulusan",
+		TahsinSkorMin:  1,
+		TahsinSkorMaks: 5,
+		Aktif:          true,
+	})
 
 	// Test 1: Simpan nilai valid 1-5
 	skor5 := 4
@@ -340,10 +348,10 @@ func TestAutosaveNilaiTahsinV2ConcurrentNoDuplicateOrDeadlock(t *testing.T) {
 		t.Errorf("request konkuren gagal: %s", errMsg)
 	}
 
-	var headers []models.NilaiTahsinV2
+	var headers []models.NilaiTahsin
 	database.DB.Where("siswa_id = ?", siswa.ID).Find(&headers)
 	if len(headers) != 1 {
-		t.Fatalf("diharapkan tepat 1 header nilai_tahsin_v2, didapat %d", len(headers))
+		t.Fatalf("diharapkan tepat 1 header nilai_tahsin, didapat %d", len(headers))
 	}
 	if headers[0].JumlahIndikator != len(indikators) {
 		t.Errorf("diharapkan jumlah_indikator = %d, didapat %d", len(indikators), headers[0].JumlahIndikator)

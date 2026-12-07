@@ -146,6 +146,19 @@ func loadMasalContextWithDefaultMapel(w http.ResponseWriter, r *http.Request, de
 	return ctx, true
 }
 
+func loadSchoolAlquranMasalMetadata(sekolahIDs []int, taID int) (map[int][]models.IndikatorTahfiz, map[int]bool) {
+	indikatorsBySchool := make(map[int][]models.IndikatorTahfiz, len(sekolahIDs))
+	sambungBySchool := make(map[int]bool, len(sekolahIDs))
+	for _, skID := range sekolahIDs {
+		fallbackV1 := shouldUseV1FallbackDefaults(database.DB, skID, legacySkorFields{}, false)
+		inds, _ := loadActiveIndikatorsForSekolah(database.DB, skID, taID, fallbackV1)
+		indikatorsBySchool[skID] = inds
+		aktifSambung, _, _ := resolveSchoolAlquranConfig(database.DB, skID, taID)
+		sambungBySchool[skID] = aktifSambung
+	}
+	return indikatorsBySchool, sambungBySchool
+}
+
 func buildMasalResultEntry(
 	ctx *tahfizMasalContext,
 	siswa models.Siswa,
@@ -153,27 +166,27 @@ func buildMasalResultEntry(
 	nilai interface{},
 	details interface{},
 	sambungAyat interface{},
-	includeSambungAyat bool,
+	indikators []models.IndikatorTahfiz,
+	aktifSambungAyat bool,
 ) map[string]interface{} {
-	entry := map[string]interface{}{
-		"nilai":           nilai,
-		"details":         details,
-		"siswa":           siswa,
-		"riwayat":         riwayat,
-		"sekolah":         ctx.sekolahByID[riwayat.SekolahID],
-		"kelas":           ctx.kelas,
-		"semester":        ctx.semester,
-		"tahun_ajaran":    ctx.tahunAjaran,
-		"sekolah_id":      riwayat.SekolahID,
-		"tahun_ajaran_id": ctx.taID,
-		"semester_id":     ctx.semID,
-		"jenis_penilaian": ctx.jenisPenilaian,
-		"mata_pelajaran":  ctx.mapel,
+	return map[string]interface{}{
+		"nilai":              nilai,
+		"details":            details,
+		"sambung_ayat":       sambungAyat,
+		"indikators":         indikators,
+		"aktif_sambung_ayat": aktifSambungAyat,
+		"siswa":              siswa,
+		"riwayat":            riwayat,
+		"sekolah":            ctx.sekolahByID[riwayat.SekolahID],
+		"kelas":              ctx.kelas,
+		"semester":           ctx.semester,
+		"tahun_ajaran":       ctx.tahunAjaran,
+		"sekolah_id":         riwayat.SekolahID,
+		"tahun_ajaran_id":    ctx.taID,
+		"semester_id":        ctx.semID,
+		"jenis_penilaian":    ctx.jenisPenilaian,
+		"mata_pelajaran":     ctx.mapel,
 	}
-	if includeSambungAyat {
-		entry["sambung_ayat"] = sambungAyat
-	}
-	return entry
 }
 
 func parseValidJuzSetInMemory(juzYangDiujikan *string) map[int]bool {
@@ -196,7 +209,7 @@ func computeTahfizMasalHeaderInMemory(
 	header *models.NilaiTahfiz,
 	kriteriaCache map[kriteriaCacheKey][]models.KriteriaPenilaianItem,
 ) {
-	kriteria := getCachedKriteria(database.DB, kriteriaCache, header.SekolahID, header.JenisPenilaian)
+	kriteria := getCachedKriteria(database.DB, kriteriaCache, header.SekolahID, header.TahunAjaranID, header.JenisPenilaian)
 	if header.JenisPenilaian != JenisPenilaianKelulusan && header.PembaginYangDigunakan > 0 {
 		header.PembaginYangDigunakan = 0
 		details := header.Details
@@ -229,6 +242,10 @@ func GetNilaiTahfizMasalHandler(w http.ResponseWriter, r *http.Request) {
 	var headers []models.NilaiTahfiz
 	if err := database.DB.Preload("Details", func(db *gorm.DB) *gorm.DB {
 		return db.Order("urutan ASC, id ASC")
+	}).Preload("Details.Skors", func(db *gorm.DB) *gorm.DB {
+		return db.Order("urutan ASC, id ASC")
+	}).Preload("SambungAyat", func(db *gorm.DB) *gorm.DB {
+		return db.Order("juz ASC, id ASC")
 	}).Where(
 		"siswa_id IN ? AND sekolah_id IN ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
 		ctx.siswaIDs, ctx.sekolahIDs, ctx.taID, ctx.semID, ctx.jenisPenilaian, ctx.mapel,
@@ -237,6 +254,7 @@ func GetNilaiTahfizMasalHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	indikatorsBySchool, sambungBySchool := loadSchoolAlquranMasalMetadata(ctx.sekolahIDs, ctx.taID)
 	headerByKey := make(map[tahfizMasalKey]models.NilaiTahfiz, len(headers))
 	kriteriaCache := make(map[kriteriaCacheKey][]models.KriteriaPenilaianItem)
 	for _, h := range headers {
@@ -253,11 +271,14 @@ func GetNilaiTahfizMasalHandler(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
+		inds := indikatorsBySchool[riwayat.SekolahID]
+		aktifSambung := sambungBySchool[riwayat.SekolahID]
+
 		key := tahfizMasalKey{siswaID: siswa.ID, sekolahID: riwayat.SekolahID}
 		header, foundHeader := headerByKey[key]
 		if !foundHeader {
 			results = append(results, buildMasalResultEntry(
-				ctx, siswa, riwayat, nil, []models.NilaiTahfizDetail{}, nil, false,
+				ctx, siswa, riwayat, nil, []models.NilaiTahfizDetail{}, []models.NilaiTahfizSambungAyat{}, inds, aktifSambung,
 			))
 			continue
 		}
@@ -266,8 +287,12 @@ func GetNilaiTahfizMasalHandler(w http.ResponseWriter, r *http.Request) {
 		if details == nil {
 			details = []models.NilaiTahfizDetail{}
 		}
+		sambungAyat := header.SambungAyat
+		if sambungAyat == nil {
+			sambungAyat = []models.NilaiTahfizSambungAyat{}
+		}
 		results = append(results, buildMasalResultEntry(
-			ctx, siswa, riwayat, header, details, nil, false,
+			ctx, siswa, riwayat, header, details, sambungAyat, inds, aktifSambung,
 		))
 	}
 
