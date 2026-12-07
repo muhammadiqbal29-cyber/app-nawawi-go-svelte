@@ -199,26 +199,26 @@ show_status() {
     fi
   done
   if [[ -f "$CF_DIR/cert.pem" ]]; then
-    python3 "$SCRIPT_DIR/cloudflare_dns.py" status 2>/dev/null || echo "DNS Cloudflare  : (gagal cek / offline)"
+    python3 -B "$SCRIPT_DIR/cloudflare_dns.py" status 2>/dev/null || echo "DNS Cloudflare  : (gagal cek / offline)"
   fi
 }
 
 get_standby_tunnel_uuid() {
   if [[ -f "$CF_CRED" ]]; then
-    python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["TunnelID"])' "$CF_CRED" 2>/dev/null || true
+    python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["TunnelID"])' "$CF_CRED" 2>/dev/null || true
   fi
 }
 
 dns_status() {
-  python3 "$SCRIPT_DIR/cloudflare_dns.py" status
+  python3 -B "$SCRIPT_DIR/cloudflare_dns.py" status
 }
 
 restore_dns() {
   local only_if_tunnel="${1:-}"
   if [[ -n "$only_if_tunnel" ]]; then
-    python3 "$SCRIPT_DIR/cloudflare_dns.py" restore-vps --if-tunnel-uuid "$only_if_tunnel"
+    python3 -B "$SCRIPT_DIR/cloudflare_dns.py" restore-vps --if-tunnel-uuid "$only_if_tunnel"
   else
-    python3 "$SCRIPT_DIR/cloudflare_dns.py" restore-vps
+    python3 -B "$SCRIPT_DIR/cloudflare_dns.py" restore-vps
   fi
 }
 
@@ -291,8 +291,20 @@ EOF
   fi
 
   echo "[4/4] Menyalakan kembali siakad-backend & siakad-frontend di VPS..."
-  ssh -o BatchMode=yes -o ConnectTimeout=10 "$VPS_SSH_TARGET" "pm2 restart ecosystem.config.cjs >/dev/null 2>&1 || pm2 start ecosystem.config.cjs"
-  echo "OK: Database laptop berhasil disinkronkan ke VPS db_siakad!"
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$VPS_SSH_TARGET" "bash -s" <<'EOF'
+set -euo pipefail
+cd /var/www/siakad-nawawi-be-fe-terbaru
+pm2 restart ecosystem.config.cjs >/dev/null 2>&1 || pm2 start ecosystem.config.cjs
+for _ in $(seq 1 25); do
+  if curl -fsS -o /dev/null http://127.0.0.1:8080/api/system/status && curl -fsS -o /dev/null http://127.0.0.1:3000/login; then
+    exit 0
+  fi
+  sleep 1
+done
+echo "ERROR: Service VPS belum merespons dalam 25 detik." >&2
+exit 1
+EOF
+  echo "OK: Database laptop berhasil disinkronkan dan VPS siap menerima trafik!"
 }
 
 case "${1:-status}" in
