@@ -1,6 +1,11 @@
 # Panduan Praktis Backup & Server Darurat (Dari Buka Sampai Tutup Laptop)
 
-> **Catatan copy-paste:** Jika membuka file ini dengan teks editor biasa, cukup copy **baris perintahnya saja** (jangan ikut copy tulisan pembatas ```` ```bash ```` dan ```` ``` ````).
+> **Cara pakai semua perintah di bawah selalu sama:**
+> 1. Buka Terminal (`Ctrl + Alt + T`)
+> 2. Masuk dulu ke folder script:
+>    `cd ~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops`
+> 3. Jalankan perintah `bash ...` sesuai langkah di bawah.
+> *(Jangan ikut meng-copy garis pembatas ` ```bash ` atau ` ``` ` jika membuka file ini di editor teks biasa.)*
 
 Pilih bagian sesuai kondisi Anda:
 * **Kondisi A:** Hari-hari biasa saat website sekolah normal -> **ikuti Bagian 1 saja**.
@@ -15,28 +20,27 @@ Pilih bagian sesuai kondisi Anda:
 2. **Tidak perlu membuka aplikasi apa pun.** Backup berjalan otomatis diam-diam tiap **5 menit** hanya ketika ada guru yang menginput/mengubah nilai Tahfiz, Tasmi, atau Tahsin.
 
 ### 2. Jika ingin mengecek apakah backup berjalan
-1. Buka **Terminal** (`Ctrl + Alt + T`).
-2. Masuk ke folder script:
+1. Buka **Terminal** (`Ctrl + Alt + T`), lalu masuk ke folder script:
    ```bash
    cd ~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops
    ```
-3. Cek status:
+2. Cek status database & snapshot terbaru:
    ```bash
    bash failover_laptop.sh status
    ```
-4. Pastikan tertulis:
+   Pastikan tertulis:
    * `Latest snapshot`: ada file tanggal hari ini.
    * `siakad_mysql    : running` dan `tables=56`.
-   * `Process backend / frontend / cloudflared : STOPPED` *(ini memang normal saat VPS masih sehat)*.
-5. Jika ingin melihat riwayat log kapan laptop menarik atau melewati backup:
+   * `Process backend / frontend / cloudflared : STOPPED` *(normal saat VPS masih sehat)*.
+3. Cek riwayat log kapan saja backup menarik atau melewati proses:
    ```bash
-   tail -n 10 ~/siakad-backups/logs/pull-backup.log
+   bash failover_laptop.sh logs
    ```
-   *(Tulisan `[SKIP]` artinya tidak ada input baru Tahfiz/Tahsin -> kuota aman. Tulisan `[PULL]` dan `[RESTORE] OK` artinya data baru berhasil ditarik.)*
+   *(Tulisan `[SKIP]` = tidak ada input baru Tahfiz/Tahsin, kuota aman. Tulisan `[PULL]` dan `[RESTORE] OK` = data baru berhasil ditarik.)*
 
 ### 3. Sebelum menutup / mematikan laptop
 1. **Jika hari itu hanya ada input Tahfiz / Tasmi / Tahsin:** langsung tutup Terminal dan matikan laptop (**Shut Down**). Tidak ada yang perlu dimatikan manual.
-2. **Jika baru saja ada input Diniyah, Keseharian, atau ubah konfigurasi** dan Anda ingin datanya langsung ikut tersimpan ke laptop sebelum laptop dimatikan, di Terminal jalankan:
+2. **Jika baru saja ada input Diniyah, Keseharian, atau ubah konfigurasi** dan Anda ingin datanya langsung tersimpan ke laptop sebelum laptop dimatikan:
    ```bash
    cd ~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops
    bash pull_backup_if_quran_active.sh --force
@@ -83,25 +87,29 @@ Tunggu beberapa detik sampai muncul tulisan **`OK: Mode failover laptop AKTIF!`*
 
 Jika VPS utama (`210.79.190.11`) sudah hidup normal kembali, atau mode darurat sudah selesai dipakai:
 
-### Langkah 1 — Amankan data inputan selama mode darurat (jika tadi ada guru yang input saat VPS mati)
-```bash
-docker exec siakad_mysql mariadb-dump -uroot -ppassword --single-transaction --quick siakad | gzip -9 > ~/siakad-backups/archive/data_selama_darurat_$(date +%Y%m%d_%H%M%S).sql.gz
-```
-*(Pulihkan file `.sql.gz` tersebut ke database VPS jika tadi ada guru yang sempat menyimpan nilai saat VPS masih mati.)*
-
-### Langkah 2 — Matikan aplikasi SIAKAD cadangan di laptop
+### Langkah 1 — Masuk ke folder script
 ```bash
 cd ~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops
+```
+
+### Langkah 2 — Simpan data inputan selama mode darurat (jika tadi ada guru yang input saat VPS mati)
+```bash
+bash failover_laptop.sh dump-darurat
+```
+*(Catat lokasi file `.sql.gz` yang muncul, lalu pulihkan ke database VPS jika tadi ada guru yang sempat menyimpan nilai saat VPS mati.)*
+
+### Langkah 3 — Matikan aplikasi SIAKAD cadangan di laptop
+```bash
 bash failover_laptop.sh stop
 ```
 Pastikan muncul tulisan **`OK: Proses failover laptop dihentikan.`**
 
-### Langkah 3 — Kembalikan DNS Cloudflare ke VPS utama
+### Langkah 4 — Kembalikan DNS Cloudflare ke VPS utama
 1. Buka dashboard **Cloudflare** di browser -> pilih domain `islamimamnawawi.sch.id` -> buka menu **DNS**.
 2. Ubah record `web` dan `api` kembali menjadi record **`A`** mengarah ke IP VPS: **`210.79.190.11`**.
 
-### Langkah 4 — Selesai
-Tutup browser, tutup Terminal (`exit`), lalu matikan laptop seperti biasa.
+### Langkah 5 — Selesai
+Tutup browser, tutup Terminal, lalu matikan laptop seperti biasa.
 
 ---
 

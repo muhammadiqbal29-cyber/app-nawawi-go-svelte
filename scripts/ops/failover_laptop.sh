@@ -200,6 +200,25 @@ show_status() {
   done
 }
 
+show_logs() {
+  local lf="$LOG_DIR/pull-backup.log"
+  if [[ -f "$lf" ]]; then
+    tail -n 15 "$lf"
+  else
+    echo "Belum ada file log di $lf"
+  fi
+}
+
+dump_darurat() {
+  mkdir -p "$BACKUP_ROOT/archive"
+  local ts out_file
+  ts="$(date '+%Y%m%d_%H%M%S')"
+  out_file="$BACKUP_ROOT/archive/data_selama_darurat_${ts}.sql.gz"
+  docker exec siakad_mysql mariadb-dump -uroot -ppassword --single-transaction --quick siakad | gzip -9 > "$out_file"
+  gzip -t "$out_file"
+  echo "OK: Data darurat tersimpan di $out_file ($(wc -c < "$out_file") bytes)"
+}
+
 case "${1:-status}" in
   prepare)
     prepare_env
@@ -212,6 +231,12 @@ case "${1:-status}" in
   status)
     show_status
     ;;
+  logs)
+    show_logs
+    ;;
+  dump-darurat)
+    dump_darurat
+    ;;
   start)
     start_failover "${2:-}"
     ;;
@@ -222,7 +247,7 @@ case "${1:-status}" in
     echo "OK: Proses failover laptop dihentikan. Jika tadi memakai --switch-dns, kembalikan DNS Cloudflare web & api ke A record 210.79.190.11 saat VPS pulih."
     ;;
   *)
-    echo "Usage: $0 {prepare|status|start [--switch-dns]|stop}" >&2
+    echo "Usage: $0 {prepare|status|logs|dump-darurat|start [--switch-dns]|stop}" >&2
     exit 2
     ;;
 esac
