@@ -1,4 +1,4 @@
-# Panduan Praktis Backup & Server Darurat (Dari Buka Sampai Tutup Laptop)
+# Panduan Praktis Backup & Server Darurat (100% Dari Laptop)
 
 > **Cara pakai semua perintah di bawah selalu sama:**
 > 1. Buka Terminal (`Ctrl + Alt + T`)
@@ -24,7 +24,7 @@ Pilih bagian sesuai kondisi Anda:
    ```bash
    cd ~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops
    ```
-2. Cek status database & snapshot terbaru:
+2. Cek status backup, database lokal, & arah DNS domain sekolah:
    ```bash
    bash failover_laptop.sh status
    ```
@@ -32,6 +32,7 @@ Pilih bagian sesuai kondisi Anda:
    * `Latest snapshot`: ada file tanggal hari ini.
    * `siakad_mysql    : running` dan `tables=56`.
    * `Process backend / frontend / cloudflared : STOPPED` *(normal saat VPS masih sehat)*.
+   * `web.islamimamnawawi.sch.id: A -> 210.79.190.11` *(mengalir ke VPS)*.
 3. Cek riwayat log kapan saja backup menarik atau melewati proses:
    ```bash
    bash failover_laptop.sh logs
@@ -40,7 +41,7 @@ Pilih bagian sesuai kondisi Anda:
 
 ### 3. Sebelum menutup / mematikan laptop
 1. **Jika hari itu hanya ada input Tahfiz / Tasmi / Tahsin:** langsung tutup Terminal dan matikan laptop (**Shut Down**). Tidak ada yang perlu dimatikan manual.
-2. **Jika baru saja ada input Diniyah, Keseharian, atau ubah konfigurasi** dan Anda ingin datanya langsung tersimpan ke laptop sebelum laptop dimatikan:
+2. **Jika baru saja ada input Diniyah, Keseharian, atau ubah konfigurasi** dan Anda ingin datanya langsung ikut tersimpan ke laptop sebelum laptop dimatikan:
    ```bash
    cd ~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops
    bash pull_backup_if_quran_active.sh --force
@@ -72,7 +73,7 @@ cd ~/projek/siakad-nawawi-be-fe-terbaru/scripts/ops
    ```
    *(Jika laptop lebih baru, lewati langkah 3 ini.)*
 
-### Langkah 3 — Nyalakan aplikasi SIAKAD dari laptop
+### Langkah 3 — Nyalakan aplikasi SIAKAD dari laptop (otomatis mengalihkan DNS ke laptop)
 ```bash
 bash failover_laptop.sh start --switch-dns
 ```
@@ -83,7 +84,7 @@ Tunggu beberapa detik sampai muncul tulisan **`OK: Mode failover laptop AKTIF!`*
 
 ---
 
-## Bagian 3: Menutup Mode Darurat & Mematikan Laptop Setelah Selesai
+## Bagian 3: Menutup Mode Darurat & Mematikan Laptop Setelah Selesai (Tanpa Buka Browser)
 
 Jika VPS utama (`210.79.190.11`) sudah hidup normal kembali, atau mode darurat sudah selesai dipakai:
 
@@ -98,18 +99,22 @@ bash failover_laptop.sh dump-darurat
 ```
 *(Catat lokasi file `.sql.gz` yang muncul, lalu pulihkan ke database VPS jika tadi ada guru yang sempat menyimpan nilai saat VPS mati.)*
 
-### Langkah 3 — Matikan aplikasi SIAKAD cadangan di laptop
+### Langkah 3 — Matikan aplikasi cadangan & kembalikan DNS otomatis ke VPS
 ```bash
 bash failover_laptop.sh stop
 ```
-Pastikan muncul tulisan **`OK: Proses failover laptop dihentikan.`**
+Perintah ini otomatis:
+1. Mematikan server backend/frontend/tunnel darurat di laptop, dan
+2. Menghapus CNAME tunnel lalu mengembalikan DNS `web.islamimamnawawi.sch.id` & `api.islamimamnawawi.sch.id` ke **`A -> 210.79.190.11`** langsung dari laptop (tidak perlu buka dashboard Cloudflare).
 
-### Langkah 4 — Kembalikan DNS Cloudflare ke VPS utama
-1. Buka dashboard **Cloudflare** di browser -> pilih domain `islamimamnawawi.sch.id` -> buka menu **DNS**.
-2. Ubah record `web` dan `api` kembali menjadi record **`A`** mengarah ke IP VPS: **`210.79.190.11`**.
+Untuk memastikan 100%, cek arah DNS dengan:
+```bash
+bash failover_laptop.sh dns-status
+```
+Pastikan keduanya tertulis `A -> 210.79.190.11 (proxied=True)`.
 
-### Langkah 5 — Selesai
-Tutup browser, tutup Terminal, lalu matikan laptop seperti biasa.
+### Langkah 4 — Selesai
+Tutup Terminal (`exit`), lalu matikan laptop seperti biasa.
 
 ---
 

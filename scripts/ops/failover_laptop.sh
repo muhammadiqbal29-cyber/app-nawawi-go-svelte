@@ -198,6 +198,28 @@ show_status() {
       echo "Process $p : STOPPED"
     fi
   done
+  if [[ -f "$CF_DIR/cert.pem" ]]; then
+    python3 "$SCRIPT_DIR/cloudflare_dns.py" status 2>/dev/null || echo "DNS Cloudflare  : (gagal cek / offline)"
+  fi
+}
+
+get_standby_tunnel_uuid() {
+  if [[ -f "$CF_CRED" ]]; then
+    python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["TunnelID"])' "$CF_CRED" 2>/dev/null || true
+  fi
+}
+
+dns_status() {
+  python3 "$SCRIPT_DIR/cloudflare_dns.py" status
+}
+
+restore_dns() {
+  local only_if_tunnel="${1:-}"
+  if [[ -n "$only_if_tunnel" ]]; then
+    python3 "$SCRIPT_DIR/cloudflare_dns.py" restore-vps --if-tunnel-uuid "$only_if_tunnel"
+  else
+    python3 "$SCRIPT_DIR/cloudflare_dns.py" restore-vps
+  fi
 }
 
 show_logs() {
@@ -231,6 +253,12 @@ case "${1:-status}" in
   status)
     show_status
     ;;
+  dns-status)
+    dns_status
+    ;;
+  restore-dns)
+    restore_dns
+    ;;
   logs)
     show_logs
     ;;
@@ -244,10 +272,14 @@ case "${1:-status}" in
     stop_proc "cloudflared"
     stop_proc "frontend"
     stop_proc "backend"
-    echo "OK: Proses failover laptop dihentikan. Jika tadi memakai --switch-dns, kembalikan DNS Cloudflare web & api ke A record 210.79.190.11 saat VPS pulih."
+    local_tid="$(get_standby_tunnel_uuid)"
+    if [[ -n "$local_tid" && -f "$CF_DIR/cert.pem" ]]; then
+      restore_dns "$local_tid" || echo "WARN: Gagal memulihkan DNS otomatis; jalankan 'bash failover_laptop.sh restore-dns' saat internet normal."
+    fi
+    echo "OK: Proses failover laptop dihentikan."
     ;;
   *)
-    echo "Usage: $0 {prepare|status|logs|dump-darurat|start [--switch-dns]|stop}" >&2
+    echo "Usage: $0 {prepare|status|dns-status|restore-dns|logs|dump-darurat|start [--switch-dns]|stop}" >&2
     exit 2
     ;;
 esac
