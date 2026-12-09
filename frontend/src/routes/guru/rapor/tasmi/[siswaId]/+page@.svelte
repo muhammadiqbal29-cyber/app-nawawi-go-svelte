@@ -34,15 +34,9 @@
 
   let siswaId = $derived($page.params.siswaId);
   let selectedKelasId = $derived($page.url.searchParams.get('selectedKelasId') || '');
-  let customTanggalRapor = $state(
-    new Date().toLocaleDateString('id-ID', {
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric'
-    })
-  );
-  let customKota = $state('Palangka Raya');
-  let customGuruPembimbing = $state('Ust. Muhammad Rasyid, S.Pd.I');
+  let customTanggalRapor = $state('');
+  let customKota = $state('');
+  let customGuruPembimbing = $state('');
   let customSubJudul = $state("Laporan Pencapaian Hafalan Al-Qur'an");
   let tahap = $state(1);
 
@@ -370,19 +364,19 @@
       style="display: flex; flex-direction: column; font-size: 0.85rem; font-weight: 600; color: #475569; gap: 0.25rem;"
     >
       Kota:
-      <input type="text" class="form-input" bind:value={customKota} />
+      <input type="text" class="form-input" bind:value={customKota} placeholder="Contoh: Palangka Raya" />
     </label>
     <label
       style="display: flex; flex-direction: column; font-size: 0.85rem; font-weight: 600; color: #475569; gap: 0.25rem;"
     >
-      Tanggal Rapor (contoh: 21 Juni 2026):
-      <input type="text" class="form-input" bind:value={customTanggalRapor} />
+      Tanggal Rapor:
+      <input type="text" class="form-input" bind:value={customTanggalRapor} placeholder="Contoh: 21 Juni 2026" />
     </label>
     <label
       style="display: flex; flex-direction: column; font-size: 0.85rem; font-weight: 600; color: #475569; gap: 0.25rem;"
     >
       Guru Pembimbing Tasmi':
-      <input type="text" class="form-input" bind:value={customGuruPembimbing} />
+      <input type="text" class="form-input" bind:value={customGuruPembimbing} placeholder="Nama Guru Pembimbing" />
     </label>
     <label
       style="display: flex; flex-direction: column; font-size: 0.85rem; font-weight: 600; color: #475569; gap: 0.25rem;"

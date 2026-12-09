@@ -30,16 +30,10 @@
   let raporList = $state([]);
   let periodFallback = $state({ semesterLabel: '', tahunAjaranLabel: '' });
 
-  let currentDate = new Date().toLocaleDateString('id-ID', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric'
-  });
-
   // Dynamic Print Settings
-  let customKota = $state('Palangka Raya');
-  let customTanggalRapor = $state(currentDate);
-  let customKepalaAsrama = $state('AJI SYAFAAT');
+  let customKota = $state('');
+  let customTanggalRapor = $state('');
+  let customKepalaAsrama = $state('');
   let customMusyrif = $state('');
 
   let kopConfig = $state(extractSekolahKopConfig(null));
@@ -172,33 +166,12 @@
           catatan: catMap[r.siswa.id] || ''
         }));
       }
-
-      customTanggalRapor = formatTanggal();
     } catch (err) {
       error = err.message;
     } finally {
       loading = false;
     }
   });
-
-  function formatTanggal() {
-    const months = [
-      'Januari',
-      'Februari',
-      'Maret',
-      'April',
-      'Mei',
-      'Juni',
-      'Juli',
-      'Agustus',
-      'September',
-      'Oktober',
-      'November',
-      'Desember'
-    ];
-    const now = new Date();
-    return `${now.getDate()} ${months[now.getMonth()]} ${now.getFullYear()}`;
-  }
 
   function getNilaiForIndikator(raporData, indId) {
     if (!raporData || !raporData.rekaps) return 100;
@@ -359,15 +332,15 @@
       <div class="settings-grid">
         <label>
           Kota:
-          <input type="text" class="form-input" bind:value={customKota} />
+          <input type="text" class="form-input" bind:value={customKota} placeholder="Contoh: Palangka Raya" />
         </label>
         <label>
           Tanggal Rapor:
-          <input type="text" class="form-input" bind:value={customTanggalRapor} />
+          <input type="text" class="form-input" bind:value={customTanggalRapor} placeholder="Contoh: 21 Juni 2026" />
         </label>
         <label>
           Kepala Asrama:
-          <input type="text" class="form-input" bind:value={customKepalaAsrama} />
+          <input type="text" class="form-input" bind:value={customKepalaAsrama} placeholder="Nama Kepala Asrama" />
         </label>
         <label>
           Musyrif/Musyrifah:

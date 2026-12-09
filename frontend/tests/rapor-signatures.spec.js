@@ -417,6 +417,20 @@ test.describe('Rapor Signature Alignment & Centering', () => {
       await page.goto(c.url, { waitUntil: 'networkidle' });
       await page.locator(`${c.container} .rapor-sig`).first().waitFor({ state: 'visible', timeout: 10000 });
 
+      const settingLabels = page.locator('.settings-box.no-print label');
+      const labelCount = await settingLabels.count();
+      for (let i = 0; i < labelCount; i++) {
+        const lbl = settingLabels.nth(i);
+        const textInput = lbl.locator('input[type="text"]');
+        if ((await textInput.count()) === 0) continue;
+        const labelText = await lbl.innerText();
+        if (/Keterangan Evaluasi|Sub-Judul/i.test(labelText)) {
+          await expect(textInput.first()).not.toHaveValue('');
+        } else {
+          await expect(textInput.first()).toHaveValue('');
+        }
+      }
+
       const initial = await measureSignatureGeometry(page, c.container);
       assertSignatureAlignment(initial, { variant: c.variant });
 

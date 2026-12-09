@@ -75,10 +75,10 @@
   let periodFallback = $state({ semesterLabel: '', tahunAjaranLabel: '' });
 
   // Dynamic Print Settings
-  let customKota = $state('Palangka Raya');
+  let customKota = $state('');
   let customTanggalRapor = $state('');
-  let customKoordinator = $state('AJI SYAFAAT');
-  let customKepalaSekolah = $state('M. HUSAINI, S.Pd.I.');
+  let customKoordinator = $state('');
+  let customKepalaSekolah = $state('');
 
   let kopConfig = $state(extractSekolahKopConfig(null));
 
@@ -164,12 +164,6 @@
       
       const mSize = localStorage.getItem('ttdMusyrifSize_global');
       if (mSize) ttdMusyrifSize = parseInt(mSize) || 100;
-
-      // Set default print settings based on first data if available
-      customTanggalRapor = formatTanggal();
-      if (raporList.length > 0 && raporList[0].sekolah?.kepala_sekolah) {
-        customKepalaSekolah = raporList[0].sekolah.kepala_sekolah;
-      }
     } catch (err) {
       error = err.message;
     } finally {
@@ -300,25 +294,6 @@
       '12': 'Dua Belas'
     };
     return map[tingkat] || tingkat;
-  }
-
-  function formatTanggal() {
-    const months = [
-      'Januari',
-      'Februari',
-      'Maret',
-      'April',
-      'Mei',
-      'Juni',
-      'Juli',
-      'Agustus',
-      'September',
-      'Oktober',
-      'November',
-      'Desember'
-    ];
-    const now = new Date();
-    return `${now.getDate()} ${months[now.getMonth()]} ${now.getFullYear()}`;
   }
 
   // Group mapel by kategori
@@ -466,19 +441,19 @@
       <div class="settings-grid">
         <label>
           Kota:
-          <input type="text" class="form-input" bind:value={customKota} />
+          <input type="text" class="form-input" bind:value={customKota} placeholder="Contoh: Palangka Raya" />
         </label>
         <label>
           Tanggal Rapor:
-          <input type="text" class="form-input" bind:value={customTanggalRapor} />
+          <input type="text" class="form-input" bind:value={customTanggalRapor} placeholder="Contoh: 21 Juni 2026" />
         </label>
         <label>
           Koordinator Diniyah:
-          <input type="text" class="form-input" bind:value={customKoordinator} />
+          <input type="text" class="form-input" bind:value={customKoordinator} placeholder="Nama Koordinator Diniyah" />
         </label>
         <label>
           Kepala Sekolah:
-          <input type="text" class="form-input" bind:value={customKepalaSekolah} />
+          <input type="text" class="form-input" bind:value={customKepalaSekolah} placeholder="Nama Kepala Sekolah" />
         </label>
         <label>
           Ttd Kepala (Kanan):
@@ -644,7 +619,7 @@
           rightKota={customKota}
           rightTanggal={customTanggalRapor}
           rightTitle="Kepala Sekolah"
-          rightName={customKepalaSekolah || 'M. HUSAINI, S.Pd.I.'}
+          rightName={customKepalaSekolah || '____________________'}
           rightTtd={ttdKepala}
           rightTtdAlt="Ttd Kepala"
           rightTtdSize={ttdKepalaSize}

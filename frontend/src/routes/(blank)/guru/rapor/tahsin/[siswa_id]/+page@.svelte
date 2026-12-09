@@ -39,16 +39,10 @@
   let catatan = $state('');
   let periodFallback = $state({ semesterLabel: '', tahunAjaranLabel: '' });
 
-  let currentDate = new Date().toLocaleDateString('id-ID', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric'
-  });
-
   // Dynamic Print Settings
-  let customKota = $state('Palangka Raya');
-  let customTanggalRapor = $state(currentDate);
-  let customKepalaSekolah = $state('M. HUSAINI, S.Pd.I.');
+  let customKota = $state('');
+  let customTanggalRapor = $state('');
+  let customKepalaSekolah = $state('');
   let customGuruPenguji = $state('');
 
   // Kop & Logo
@@ -149,9 +143,6 @@
 
       // Setup Kop & Logo dari Sekolah
       if (sekolah) {
-        if (sekolah.kepala_sekolah) {
-          customKepalaSekolah = sekolah.kepala_sekolah;
-        }
         kopConfig = extractSekolahKopConfig(sekolah, [
           {
             text: sekolah.nama_sekolah || 'SMP ISLAM IMAM NAWAWI',
@@ -261,15 +252,15 @@
       <div class="settings-grid">
         <label>
           Kota:
-          <input type="text" class="form-input" bind:value={customKota} />
+          <input type="text" class="form-input" bind:value={customKota} placeholder="Contoh: Palangka Raya" />
         </label>
         <label>
           Tanggal Rapor:
-          <input type="text" class="form-input" bind:value={customTanggalRapor} />
+          <input type="text" class="form-input" bind:value={customTanggalRapor} placeholder="Contoh: 21 Juni 2026" />
         </label>
         <label>
           Kepala Sekolah:
-          <input type="text" class="form-input" bind:value={customKepalaSekolah} />
+          <input type="text" class="form-input" bind:value={customKepalaSekolah} placeholder="Nama Kepala Sekolah" />
         </label>
         <label>
           Guru Penguji / Pembimbing:
@@ -405,7 +396,7 @@
         rightTanggal={customTanggalRapor}
         rightPreTitle="Mengetahui,"
         rightTitle="Kepala Sekolah,"
-        rightName={customKepalaSekolah || 'M. HUSAINI, S.Pd.I.'}
+        rightName={customKepalaSekolah || '____________________'}
         rightTtd={ttdKepala}
         rightTtdAlt="Ttd Kepala Sekolah"
         rightTtdSize={ttdKepalaSize}
