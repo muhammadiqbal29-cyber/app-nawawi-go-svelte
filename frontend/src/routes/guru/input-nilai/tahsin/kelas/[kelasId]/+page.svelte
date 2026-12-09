@@ -49,9 +49,26 @@
   onMount(loadSiswa);
 
   async function loadSiswa() {
+    const cacheKey = `siakad_offline_tahsin_kelas_${kelasId}_${rombel}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
     siswaList = [];
     loading = true;
     error = '';
+
+    if (typeof window !== 'undefined') {
+      const cached = localStorage.getItem(cacheKey);
+      if (cached) {
+        try {
+          const data = JSON.parse(cached);
+          if (Array.isArray(data) && data.length > 0) {
+            siswaList = data;
+            loading = false;
+          }
+        } catch {
+          // Abaikan cache korup
+        }
+      }
+    }
+
     try {
       const params = new SvelteURLSearchParams({
         mata_pelajaran: 'Tahsin',
@@ -103,6 +120,9 @@
       }
 
       siswaList = fetchedList;
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(cacheKey, JSON.stringify(siswaList));
+      }
     } catch (err) {
       if (siswaList.length === 0) {
         error = err.message || 'Gagal memuat data siswa.';

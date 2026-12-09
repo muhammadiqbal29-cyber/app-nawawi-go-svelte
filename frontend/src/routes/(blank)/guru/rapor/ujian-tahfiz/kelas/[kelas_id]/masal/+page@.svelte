@@ -27,7 +27,7 @@
 
   let kelasId = $derived($page.params.kelas_id);
   let rombel = $derived($page.url.searchParams.get('rombel') || '');
-  let sekolahId = $derived($page.url.searchParams.get('sekolah_id') || '1');
+  let sekolahId = $derived($page.url.searchParams.get('sekolah_id') || '');
   let paramTaId = $derived($page.url.searchParams.get('tahun_ajaran_id') || '');
   let paramSemId = $derived($page.url.searchParams.get('semester_id') || '');
   let jenisPenilaian = $derived($page.url.searchParams.get('jenis_penilaian') || 'semester');
@@ -99,7 +99,7 @@
       customSubJudul = 'Evaluasi Ujian Kelulusan Tahfiz';
     }
     try {
-      await Promise.all([loadKonfigurasiTahfiz(), loadDataMasal()]);
+      await loadDataMasal();
     } catch (err) {
       error = err.message;
     } finally {
@@ -107,10 +107,11 @@
     }
   });
 
-  async function loadKonfigurasiTahfiz() {
+  async function loadKonfigurasiTahfiz(resolvedSekolahId) {
+    if (!resolvedSekolahId) return;
     try {
       const taQuery = paramTaId ? `?tahun_ajaran_id=${paramTaId}` : '';
-      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/konfigurasi-nilai-tahfiz${taQuery}`, {
+      const res = await fetch(`${apiUrl}/api/guru/sekolah/${resolvedSekolahId}/konfigurasi-nilai-tahfiz${taQuery}`, {
         credentials: 'include'
       });
       if (res.ok) {
@@ -145,10 +146,12 @@
     if (!res.ok) throw new Error('Gagal memuat rapor tahfiz masal.');
     const data = await res.json();
     let list = data || [];
+    const resolvedSekolahId = sekolahId || list[0]?.sekolah_id || list[0]?.sekolah?.id;
+    await loadKonfigurasiTahfiz(resolvedSekolahId);
 
     const jenisRapor = jenisPenilaian === 'kelulusan' ? 'kelulusan' : 'tahfiz';
     const paramsCatatan = new URLSearchParams({ jenis_rapor: jenisRapor });
-    if (sekolahId) paramsCatatan.append('sekolah_id', sekolahId);
+    if (resolvedSekolahId) paramsCatatan.append('sekolah_id', resolvedSekolahId);
     if (rombel && rombel !== '__kosong__') paramsCatatan.append('rombel', rombel);
     if (paramTaId) paramsCatatan.append('tahun_ajaran_id', paramTaId);
     if (paramSemId) paramsCatatan.append('semester_id', paramSemId);
@@ -171,7 +174,7 @@
 
     if (jenisPenilaian === 'kelulusan') {
       try {
-        const mUrl = `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz?jenis_penilaian=kelulusan${paramTaId ? `&tahun_ajaran_id=${paramTaId}` : ''}`;
+        const mUrl = `${apiUrl}/api/guru/sekolah/${resolvedSekolahId}/materi-tahfiz?jenis_penilaian=kelulusan${paramTaId ? `&tahun_ajaran_id=${paramTaId}` : ''}`;
         const mRes = await fetch(mUrl, {
           credentials: 'include'
         });
@@ -214,6 +217,21 @@
     });
 
     raporList = list;
+    const raporSekolahId = resolvedSekolahId;
+    if (raporSekolahId) {
+      try {
+        const sekolahRes = await fetch(`${apiUrl}/api/guru/sekolah/${raporSekolahId}`, { credentials: 'include' });
+        if (sekolahRes.ok) {
+          const sekolahDetail = await sekolahRes.json();
+          raporList = raporList.map((item) => ({
+            ...item,
+            sekolah: { ...(item.sekolah || {}), ...sekolahDetail }
+          }));
+        }
+      } catch (err) {
+        console.error('Gagal mengambil detail sekolah untuk kop rapor', err);
+      }
+    }
     if (
       list.some(
         (r) => !r?.tahun_ajaran?.nama_tahun || !(r?.semester?.nama_semester || r?.semester?.tipe_semester)

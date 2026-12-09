@@ -73,6 +73,7 @@ func GetRaporKeseharianMasalHandler(w http.ResponseWriter, r *http.Request) {
 
 		var sekolah models.Sekolah
 		database.DB.First(&sekolah, riwayat.SekolahID)
+		sekolah = sekolah.WithoutLogoBase64()
 
 		var kelas models.Kelas
 		database.DB.First(&kelas, kelasID)
@@ -100,12 +101,12 @@ func GetRaporKeseharianMasalHandler(w http.ResponseWriter, r *http.Request) {
 		database.DB.Raw(queryIqob, siswa.ID, taID, semID).Scan(&riwayatIqob)
 
 		results = append(results, map[string]interface{}{
-			"siswa":       siswa,
-			"riwayat":     riwayat,
-			"indikators":  indikators,
-			"rekaps":      rekaps,
-			"pelanggaran": riwayatPelanggaran,
-			"iqob":        riwayatIqob,
+			"siswa":        siswa,
+			"riwayat":      riwayat,
+			"indikators":   indikators,
+			"rekaps":       rekaps,
+			"pelanggaran":  riwayatPelanggaran,
+			"iqob":         riwayatIqob,
 			"sekolah":      sekolah,
 			"kelas":        kelas,
 			"semester":     semester,

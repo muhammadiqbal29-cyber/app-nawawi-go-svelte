@@ -11,6 +11,8 @@ class GuruState {
   activeTahunName = $state('');
   tahunList = $state([]);
   showTahunModal = $state(false);
+  lastSyncedAt = $state(0);
+  lastSyncedUserKey = $state('');
 
   reset() {
     this.activeSekolahId = null;
@@ -23,6 +25,8 @@ class GuruState {
     this.activeTahunName = '';
     this.tahunList = [];
     this.showTahunModal = false;
+    this.lastSyncedAt = 0;
+    this.lastSyncedUserKey = '';
   }
 }
 
@@ -41,18 +45,11 @@ export function clearGuruSessionStorage() {
   ].forEach((k) => localStorage.removeItem(k));
   for (let i = localStorage.length - 1; i >= 0; i--) {
     const key = localStorage.key(i);
-    if (key && key.startsWith('siakad_offline_')) {
+    if (key && (key.startsWith('siakad_offline_') || key.startsWith('siakad_precache_done_'))) {
       localStorage.removeItem(key);
     }
   }
-  if (window.sessionStorage) {
-    for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
-      const key = window.sessionStorage.key(i);
-      if (key && key.startsWith('siakad_precache_done_')) {
-        window.sessionStorage.removeItem(key);
-      }
-    }
-  }
+  guruState.reset();
 }
 
 export const guruState = new GuruState();

@@ -199,9 +199,22 @@
 
   $effect(() => {
     const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
+    // Read the display identity without subscribing to the profile update made
+    // by loadGuruData; this prevents a second fetch while the first is in flight.
+    const currentRole = auth.role;
+    const currentUserKey = `${currentRole}:${untrack(() => auth.loggedInUser || '')}`;
+    const cacheFresh = untrack(
+      () =>
+        guruState.sekolahList.length > 0 &&
+        guruState.tahunList.length > 0 &&
+        guruState.lastSyncedUserKey === currentUserKey &&
+        Date.now() - guruState.lastSyncedAt < 10 * 60 * 1000
+    );
+    if (cacheFresh) return;
 
+    let schoolLoadPromise;
     if (auth.role === 'admin') {
-      fetch(`${apiUrl}/api/sekolah?limit=100`, { credentials: 'include' })
+      schoolLoadPromise = fetch(`${apiUrl}/api/sekolah?limit=100`, { credentials: 'include' })
         .then((res) => {
           if (!res.ok) throw new Error('HTTP ' + res.status);
           return res.json();
@@ -344,10 +357,10 @@
           }
         }
       }
-      loadGuruData();
+      schoolLoadPromise = loadGuruData();
     }
 
-    fetch(`${apiUrl}/api/guru/tahun-ajaran`, { credentials: 'include' })
+    const tahunLoadPromise = fetch(`${apiUrl}/api/guru/tahun-ajaran`, { credentials: 'include' })
       .then((res) => {
         if (!res.ok) throw new Error('HTTP ' + res.status);
         return res.json();
@@ -409,6 +422,13 @@
           }
         }
       });
+
+    Promise.allSettled([schoolLoadPromise, tahunLoadPromise]).then(() => {
+      if (guruState.sekolahList.length > 0 && guruState.tahunList.length > 0) {
+        guruState.lastSyncedUserKey = `${auth.role}:${untrack(() => auth.loggedInUser || '')}`;
+        guruState.lastSyncedAt = Date.now();
+      }
+    });
   });
 
   function toggleSidebar() {

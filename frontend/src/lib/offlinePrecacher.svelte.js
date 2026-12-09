@@ -10,7 +10,7 @@ import {
 } from './components/guru/alquranSheetUtils.js';
 
 const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
-const PRECACHE_COOLDOWN_MS = 10 * 60 * 1000;
+const PRECACHE_COOLDOWN_MS = 60 * 60 * 1000;
 
 export const precacheState = $state({
   isPrecaching: false,
@@ -29,9 +29,9 @@ function getPrecacheSessionStorageKey(sessionKey) {
 
 function hasRecentPrecache(sessionKey) {
   if (precachedSet.has(sessionKey)) return true;
-  if (typeof window === 'undefined' || !window.sessionStorage) return false;
+  if (typeof window === 'undefined' || !window.localStorage) return false;
   try {
-    const raw = window.sessionStorage.getItem(getPrecacheSessionStorageKey(sessionKey));
+    const raw = localStorage.getItem(getPrecacheSessionStorageKey(sessionKey));
     if (!raw) return false;
     const ts = Number(raw);
     if (!Number.isFinite(ts)) return false;
@@ -47,22 +47,22 @@ function hasRecentPrecache(sessionKey) {
 
 function markPrecacheComplete(sessionKey) {
   precachedSet.add(sessionKey);
-  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.sessionStorage.setItem(getPrecacheSessionStorageKey(sessionKey), String(Date.now()));
+    localStorage.setItem(getPrecacheSessionStorageKey(sessionKey), String(Date.now()));
   } catch {
-    // Abaikan jika sessionStorage tidak tersedia
+    // Abaikan jika localStorage tidak tersedia
   }
 }
 
 export function clearPrecacheMemory() {
   precachedSet.clear();
-  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
-      const k = window.sessionStorage.key(i);
+    for (let i = window.localStorage.length - 1; i >= 0; i--) {
+      const k = window.localStorage.key(i);
       if (k && k.startsWith('siakad_precache_done_')) {
-        window.sessionStorage.removeItem(k);
+        window.localStorage.removeItem(k);
       }
     }
   } catch {
@@ -265,9 +265,9 @@ export async function startPrecache() {
               if (guruState.activeSekolahId !== sekolahId || hadAuthError) return;
               const params = new SvelteURLSearchParams({
                 rombel: rombelKey,
-                mata_pelajaran_id: String(mapel.id),
                 tahun_ajaran_id: String(taId),
-                semester_id: String(semId)
+                semester_id: String(semId),
+                mapel_diniyah_id: String(mapel.id)
               });
               const dataSiswaRes = await safeFetch(
                 `${apiUrl}/api/guru/kelas/${kls.id}/nilai-diniyah?${params.toString()}`

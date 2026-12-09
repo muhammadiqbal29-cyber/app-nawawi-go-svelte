@@ -223,7 +223,8 @@ test.describe('Mobile Viewport Isolation pada 6 Halaman Cetak Rapor & Navigasi B
     await expect(page.locator('.sheet-wrap.desktop-only')).toBeHidden();
 
     await page.locator('.mobile-app-header .back-btn').click();
-    await expect(page).toHaveURL(/\/guru\/input-nilai\/tahfiz-v2\/kelas\/10/);
+    // The Tahfiz V2 route redirects to the unified V1 class list.
+    await expect(page).toHaveURL(/\/guru\/input-nilai\/tahfiz\/kelas\/10/);
     await assertMobileViewportClean(page);
     await expect(page.locator('.bottom-nav')).toBeVisible();
     await expect(page.locator('aside.sidebar')).toHaveClass(/closed/);

@@ -44,6 +44,7 @@ const CUSTOM_KOP_OBJECT = JSON.stringify({
 test.describe('Konfigurasi Kop Surat: Spasi Atas/Bawah & Italic', () => {
   test('Konfigurasi Kop menyimpan dan mempratinjau spasi atas/bawah serta italic', async ({ page }) => {
     let savedPayload = null;
+    let detailFetchCount = 0;
 
     await page.addInitScript(() => {
       localStorage.setItem('siakad_role', 'admin');
@@ -76,6 +77,29 @@ test.describe('Konfigurasi Kop Surat: Spasi Atas/Bawah & Italic', () => {
           ]
         });
       }
+      if (url.endsWith('/api/guru/sekolah/1')) {
+        detailFetchCount += 1;
+        return json({
+          id: 1,
+          nama_sekolah: 'SMP ISLAM IMAM NAWAWI',
+          jenjang: 'SMP',
+          alamat: 'Jl. Tjilik Riwut KM 8',
+          logo_base64: 'data:image/png;base64,dGVzdA==',
+          logo_x: 600,
+          logo_y: 20,
+          logo_size: 80,
+          divider_thickness: 3,
+          kop_surat: LEGACY_KOP_ARRAY
+        });
+      }
+      if (url.includes('/materi-tahfiz/all') || url.includes('/mapel-diniyah/all')) return json([]);
+      if (url.includes('/konfigurasi-nilai-tahfiz')) return json({ kriteria_penilaian: [] });
+      if (url.includes('/konfigurasi-nilai-diniyah')) return json({ kriteria_penilaian: [] });
+      if (url.includes('/keseharian/indikator')) return json({ data: [] });
+      if (url.includes('/pelanggaran/jenis') || url.includes('/iqob/jenis')) return json({ data: [] });
+      if (url.includes('/api/guru/tahun-ajaran')) {
+        return json([{ id: 1, nama_tahun: '2026/2027', status: 'Active', semesters: [{ id: 1, tipe_semester: 'Ganjil', status_aktif: true }] }]);
+      }
       if (url.includes('/api/guru/sekolah/1/rapor-logo') && req.method() === 'PUT') {
         savedPayload = JSON.parse(req.postData() || '{}');
         return json({ id: 1, ...savedPayload });
@@ -89,6 +113,11 @@ test.describe('Konfigurasi Kop Surat: Spasi Atas/Bawah & Italic', () => {
     const tabKop = page.getByRole('tab', { name: /Kop & Logo Rapor/i });
     await tabKop.waitFor({ state: 'visible', timeout: 10000 });
     await tabKop.click();
+    await expect.poll(() => detailFetchCount).toBe(1);
+    await expect(page.locator('.a4-preview-scroll img[alt="Logo"]')).toHaveAttribute(
+      'src',
+      'data:image/png;base64,dGVzdA=='
+    );
 
     await expect(page.locator('#kop-spacing-top')).toHaveValue('0');
     await expect(page.locator('#kop-spacing-bottom')).toHaveValue('16');
@@ -137,11 +166,14 @@ test.describe('Konfigurasi Kop Surat: Spasi Atas/Bawah & Italic', () => {
 
   const reportUrls = [
     '/guru/rapor/diniyah/1?sekolah_id=1',
+    '/guru/rapor/diniyah/kelas/1/masal?sekolah_id=1',
     '/guru/rapor/keseharian/1?sekolah_id=1',
     '/guru/rapor/keseharian/kelas/1/masal?sekolah_id=1',
     '/guru/rapor/tahsin/kelas/1/masal?sekolah_id=1',
     '/guru/rapor/kelulusan/1?sekolah_id=1',
-    '/guru/rapor/ujian-tahfiz/1?sekolah_id=1'
+    '/guru/rapor/ujian-tahfiz/1?sekolah_id=1',
+    '/guru/rapor/ujian-tahfiz/kelas/1/masal?sekolah_id=1',
+    '/guru/rapor/ujian-tahfiz/kelas/1/masal?jenis_penilaian=kelulusan'
   ];
 
   for (const rUrl of reportUrls) {
@@ -158,16 +190,18 @@ test.describe('Konfigurasi Kop Surat: Spasi Atas/Bawah & Italic', () => {
           nama_sekolah: 'SMP ISLAM IMAM NAWAWI',
           alamat: 'Jl. Tjilik Riwut KM 8',
           kepala_sekolah: 'M. HUSAINI, S.Pd.I.',
+          logo_base64: 'data:image/png;base64,dGVzdA==',
           logo_x: 600,
           logo_y: 20,
           logo_size: 80,
           divider_thickness: 3,
           kop_surat: CUSTOM_KOP_OBJECT
         };
+        const sekolahWithoutLogo = { ...sekolahWithCustomKop, logo_base64: '' };
 
         if (url.includes('/api/system/status')) return json({ maintenance_mode: false });
         if (url.includes('/api/me')) return json({ id: 1, role: 'guru', nama: 'Ust. Ahmad' });
-        if (url.includes('/api/guru/sekolah/1')) return json(sekolahWithCustomKop);
+        if (url.endsWith('/api/guru/sekolah/1')) return json(sekolahWithCustomKop);
         if (url.includes('/konfigurasi-nilai')) return json({ kriteria_penilaian: [] });
         if (url.includes('/materi-tahfiz')) return json([]);
         if (url.includes('/catatan-rapor')) {
@@ -175,6 +209,19 @@ test.describe('Konfigurasi Kop Surat: Spasi Atas/Bawah & Italic', () => {
           return json({ catatan: 'Baik' });
         }
 
+        if (url.includes('/rapor-diniyah-masal')) {
+          return json([
+            {
+              siswa: { id: 1, nama_lengkap: 'Ahmad Fauzan', nisn: '123456' },
+              sekolah: sekolahWithoutLogo,
+              kelas: { id: 1, nama_kelas: 'VIII A' },
+              riwayat: { id: 1, kelas_id: 1, rombel: 'A' },
+              semester: { id: 3, tipe_semester: 'Ganjil' },
+              tahun_ajaran: { id: 2, nama_tahun: '2026/2027' },
+              mapel_nilai: []
+            }
+          ]);
+        }
         if (url.includes('/rapor-diniyah')) {
           return json({
             siswa: { id: 1, nama_lengkap: 'Ahmad Fauzan', nisn: '123456' },
@@ -188,7 +235,7 @@ test.describe('Konfigurasi Kop Surat: Spasi Atas/Bawah & Italic', () => {
           return json([
             {
               siswa: { id: 1, nama_lengkap: 'Ahmad Fauzan', jenis_kelamin: 'L' },
-              sekolah: sekolahWithCustomKop,
+              sekolah: sekolahWithoutLogo,
               kelas: { id: 1, nama_kelas: 'VIII', tingkat: 'SMP' },
               riwayat: { id: 1, kelas_id: 1, rombel: 'A' },
               indikators: [],
@@ -216,13 +263,27 @@ test.describe('Konfigurasi Kop Surat: Spasi Atas/Bawah & Italic', () => {
           return json([
             {
               siswa: { id: 1, nama_lengkap: 'Ahmad Fauzan', nisn: '123456' },
-              sekolah: sekolahWithCustomKop,
+              sekolah: sekolahWithoutLogo,
               kelas: { id: 1, nama_kelas: 'VIII A' },
               semester: { id: 3, tipe_semester: 'Ganjil' },
               nilai: { id: 1, jilid: 4, nilai_akhir: 90 },
               details: [{ id: 1, indikator_id: 1, nilai: 90 }],
               indikator_list: [{ id: 1, nama_indikator: 'Makhraj', jilid: 4 }],
               jilid_list: []
+            }
+          ]);
+        }
+        if (url.includes('/tahfiz-masal')) {
+          return json([
+            {
+              siswa: { id: 1, nama_lengkap: 'Ahmad Fauzan', nisn: '123456' },
+              sekolah: sekolahWithoutLogo,
+              kelas: { id: 1, nama_kelas: 'VIII A' },
+              riwayat: { id: 1, kelas_id: 1, rombel: 'A' },
+              semester: { id: 3, tipe_semester: 'Ganjil' },
+              tahun_ajaran: { id: 2, nama_tahun: '2026/2027' },
+              nilai: { juz_yang_diujikan: '30', nilai_akhir: 90 },
+              details: []
             }
           ]);
         }
@@ -234,6 +295,10 @@ test.describe('Konfigurasi Kop Surat: Spasi Atas/Bawah & Italic', () => {
 
       const header = page.locator('.header-section').first();
       await header.waitFor({ state: 'visible', timeout: 10000 });
+      await expect(header.locator('img[alt="Logo"]')).toHaveAttribute(
+        'src',
+        'data:image/png;base64,dGVzdA=='
+      );
       await expect(header).toHaveCSS('margin-top', '-8px');
       await expect(header).toHaveCSS('margin-bottom', '-4px');
 
@@ -281,6 +346,28 @@ test.describe('Konfigurasi Kop Surat: Spasi Atas/Bawah & Italic', () => {
             }
           ]
         });
+      }
+      if (url.endsWith('/api/guru/sekolah/1')) {
+        return json({
+          id: 1,
+          nama_sekolah: 'SMP ISLAM IMAM NAWAWI',
+          jenjang: 'SMP',
+          alamat: 'Jl. Tjilik Riwut KM 8',
+          logo_base64: 'data:image/png;base64,dGVzdA==',
+          logo_x: 600,
+          logo_y: 20,
+          logo_size: 80,
+          divider_thickness: 3,
+          kop_surat: LEGACY_KOP_ARRAY
+        });
+      }
+      if (url.includes('/materi-tahfiz/all') || url.includes('/mapel-diniyah/all')) return json([]);
+      if (url.includes('/konfigurasi-nilai-tahfiz')) return json({ kriteria_penilaian: [] });
+      if (url.includes('/konfigurasi-nilai-diniyah')) return json({ kriteria_penilaian: [] });
+      if (url.includes('/keseharian/indikator')) return json({ data: [] });
+      if (url.includes('/pelanggaran/jenis') || url.includes('/iqob/jenis')) return json({ data: [] });
+      if (url.includes('/api/guru/tahun-ajaran')) {
+        return json([{ id: 1, nama_tahun: '2026/2027', status: 'Active', semesters: [{ id: 1, tipe_semester: 'Ganjil', status_aktif: true }] }]);
       }
       if (url.includes('/api/guru/sekolah/1/rapor-logo') && req.method() === 'PUT') {
         savedPayload = JSON.parse(req.postData() || '{}');

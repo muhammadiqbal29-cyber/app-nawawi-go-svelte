@@ -992,3 +992,20 @@ type SystemConfig struct {
 	Key   string `gorm:"primaryKey;type:varchar(50)" json:"key"`
 	Value string `gorm:"type:text" json:"value"`
 }
+
+// WithoutLogoBase64 returns a value copy suitable for list and massal responses.
+func (s Sekolah) WithoutLogoBase64() Sekolah {
+	s.LogoBase64 = ""
+	return s
+}
+
+func SekolahListWithoutLogoBase64(list []Sekolah) []Sekolah {
+	if list == nil {
+		return []Sekolah{}
+	}
+	result := make([]Sekolah, len(list))
+	for i := range list {
+		result[i] = list[i].WithoutLogoBase64()
+	}
+	return result
+}

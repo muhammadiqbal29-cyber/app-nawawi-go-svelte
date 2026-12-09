@@ -397,9 +397,12 @@ func GetMeProfileHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func writeGuruSekolahListResponse(w http.ResponseWriter, list []models.Sekolah) {
+func writeGuruSekolahListResponse(w http.ResponseWriter, list []models.Sekolah, includeLogo bool) {
 	if list == nil {
 		list = []models.Sekolah{}
+	}
+	if !includeLogo {
+		list = models.SekolahListWithoutLogoBase64(list)
 	}
 	totalPages := 0
 	if len(list) > 0 {
@@ -420,12 +423,19 @@ func writeGuruSekolahListResponse(w http.ResponseWriter, list []models.Sekolah) 
 	}
 }
 
+func shouldIncludeSekolahLogo(r *http.Request) bool {
+	value := r.URL.Query().Get("include_logo")
+	return value == "1" || value == "true"
+}
+
 func GetSekolahForGuruHandler(w http.ResponseWriter, r *http.Request) {
 	guruObj, err := GetGuruFromContext(r)
 	if err != nil {
 		http.Error(w, "Guru not found", http.StatusUnauthorized)
 		return
 	}
+
+	includeLogo := shouldIncludeSekolahLogo(r)
 
 	filterFitur := r.URL.Query().Get("fitur")
 	if filterFitur == "" {
@@ -442,7 +452,7 @@ func GetSekolahForGuruHandler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Gagal mengambil data sekolah", http.StatusInternalServerError)
 			return
 		}
-		writeGuruSekolahListResponse(w, list)
+		writeGuruSekolahListResponse(w, list, includeLogo)
 		return
 	}
 
@@ -479,10 +489,10 @@ func GetSekolahForGuruHandler(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "Gagal mengambil data sekolah", http.StatusInternalServerError)
 				return
 			}
-			writeGuruSekolahListResponse(w, list)
+			writeGuruSekolahListResponse(w, list, includeLogo)
 			return
 		}
-		writeGuruSekolahListResponse(w, []models.Sekolah{})
+		writeGuruSekolahListResponse(w, []models.Sekolah{}, includeLogo)
 		return
 	}
 
@@ -492,7 +502,7 @@ func GetSekolahForGuruHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeGuruSekolahListResponse(w, list)
+	writeGuruSekolahListResponse(w, list, includeLogo)
 }
 
 // Haversine formula

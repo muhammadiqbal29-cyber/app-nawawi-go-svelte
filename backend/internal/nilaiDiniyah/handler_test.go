@@ -191,7 +191,7 @@ func TestUpsertNilaiDiniyahHandler(t *testing.T) {
 
 func TestGetRaporDiniyahHandler(t *testing.T) {
 	setupTestDB()
-	
+
 	// Seed data
 	sekolah := models.Sekolah{NamaSekolah: "SMP Test"}
 	database.DB.Create(&sekolah)
@@ -199,7 +199,7 @@ func TestGetRaporDiniyahHandler(t *testing.T) {
 	database.DB.Create(&kelas)
 	siswa := models.Siswa{NamaLengkap: "Budi", NISN: "1234567890"}
 	database.DB.Create(&siswa)
-	
+
 	riwayat := models.RiwayatKelas{
 		SiswaID:       int(siswa.ID),
 		KelasID:       func(i int) *int { return &i }(int(kelas.ID)),
@@ -209,7 +209,7 @@ func TestGetRaporDiniyahHandler(t *testing.T) {
 		CreatedAt:     time.Now(),
 	}
 	database.DB.Create(&riwayat)
-	
+
 	database.DB.Create(&models.MapelDiniyah{SekolahID: int(sekolah.ID), NamaMapel: "Fikih", Aktif: true})
 	database.DB.Create(&models.NilaiDiniyah{
 		SiswaID:        int(siswa.ID),
@@ -246,7 +246,7 @@ func TestGetRaporDiniyahHandler(t *testing.T) {
 			t.Errorf("Expected status Bad Request, got %v", rr.Code)
 		}
 	})
-	
+
 	t.Run("Siswa Not Found", func(t *testing.T) {
 		req, _ := http.NewRequest("GET", "/api/rapor-diniyah/999", nil)
 		req = mux.SetURLVars(req, map[string]string{"siswa_id": "999"})
@@ -279,7 +279,7 @@ func TestGetRaporDiniyahMasalHandler(t *testing.T) {
 	setupTestDB()
 
 	// Seed data (we have from earlier, wait, each test calls setupTestDB() but we don't clear? SetupTestDB creates a new random memory db).
-	sekolah := models.Sekolah{NamaSekolah: "SMP Test"}
+	sekolah := models.Sekolah{NamaSekolah: "SMP Test", LogoBase64: "large-logo-payload"}
 	database.DB.Create(&sekolah)
 	kelas := models.Kelas{SekolahID: int(sekolah.ID), NamaKelas: "7A"}
 	database.DB.Create(&kelas)
@@ -294,7 +294,7 @@ func TestGetRaporDiniyahMasalHandler(t *testing.T) {
 		CreatedAt:     time.Now(),
 	}
 	database.DB.Create(&riwayat)
-	
+
 	t.Run("Success Get Rapor Masal", func(t *testing.T) {
 		req, _ := http.NewRequest("GET", "/api/rapor-diniyah/masal/1?rombel=__kosong__", nil)
 		req = mux.SetURLVars(req, map[string]string{"kelas_id": "1"})
@@ -306,8 +306,19 @@ func TestGetRaporDiniyahMasalHandler(t *testing.T) {
 		if rr.Code != http.StatusOK {
 			t.Errorf("Expected status OK, got %v", rr.Code)
 		}
+		var results []map[string]interface{}
+		if err := json.Unmarshal(rr.Body.Bytes(), &results); err != nil {
+			t.Fatalf("gagal decode respons rapor diniyah masal: %v", err)
+		}
+		if len(results) != 1 {
+			t.Fatalf("expected one rapor, got %d", len(results))
+		}
+		sekolahResp, ok := results[0]["sekolah"].(map[string]interface{})
+		if !ok || sekolahResp["logo_base64"] != "" {
+			t.Fatalf("logo harus kosong pada rapor diniyah masal: %+v", results[0]["sekolah"])
+		}
 	})
-	
+
 	t.Run("Success Get Rapor Masal with rombel", func(t *testing.T) {
 		req, _ := http.NewRequest("GET", "/api/rapor-diniyah/masal/1?rombel=A", nil)
 		req = mux.SetURLVars(req, map[string]string{"kelas_id": "1"})
@@ -370,12 +381,12 @@ func TestDownloadTemplateNilaiDiniyahHandler(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Errorf("Expected status OK, got %v", rr.Code)
 	}
-	
+
 	reqInvalid, _ := http.NewRequest("GET", "/api/nilai-diniyah/template/abc", nil)
 	reqInvalid = mux.SetURLVars(reqInvalid, map[string]string{"kelas_id": "abc"})
 	rrInvalid := httptest.NewRecorder()
 	handler.ServeHTTP(rrInvalid, reqInvalid)
-	
+
 	if rrInvalid.Code != http.StatusBadRequest {
 		t.Errorf("Expected status Bad Request, got %v", rrInvalid.Code)
 	}

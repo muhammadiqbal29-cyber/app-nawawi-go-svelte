@@ -7,10 +7,10 @@ import (
 
 	"strconv"
 
+	"siakad-nawawi-be/internal/cache"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/models"
 	"siakad-nawawi-be/internal/response"
-	"siakad-nawawi-be/internal/cache"
 
 	"github.com/gorilla/mux"
 	"gorm.io/gorm"
@@ -20,6 +20,8 @@ func GetSekolahHandler(w http.ResponseWriter, r *http.Request) {
 	pageStr := r.URL.Query().Get("page")
 	limitStr := r.URL.Query().Get("limit")
 	search := r.URL.Query().Get("search")
+	includeLogoValue := r.URL.Query().Get("include_logo")
+	includeLogo := includeLogoValue == "1" || includeLogoValue == "true"
 
 	page := 1
 	limit := 10
@@ -54,6 +56,12 @@ func GetSekolahHandler(w http.ResponseWriter, r *http.Request) {
 	totalPages := int(total) / limit
 	if int(total)%limit != 0 {
 		totalPages++
+	}
+
+	if !includeLogo {
+		for i := range list {
+			list[i].LogoBase64 = ""
+		}
 	}
 
 	res := response.PaginatedPayload{

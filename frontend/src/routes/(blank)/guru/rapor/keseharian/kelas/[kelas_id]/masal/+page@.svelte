@@ -123,6 +123,21 @@
         return nameA.localeCompare(nameB);
       });
       raporList = sortedData;
+      const raporSekolahId = sekolahId || sortedData[0]?.sekolah_id || sortedData[0]?.sekolah?.id;
+      if (raporSekolahId) {
+        try {
+          const sekolahRes = await fetch(`${apiUrl}/api/guru/sekolah/${raporSekolahId}`, { credentials: 'include' });
+          if (sekolahRes.ok) {
+            const sekolahDetail = await sekolahRes.json();
+            raporList = raporList.map((item) => ({
+              ...item,
+              sekolah: { ...(item.sekolah || {}), ...sekolahDetail }
+            }));
+          }
+        } catch (err) {
+          console.error('Gagal mengambil detail sekolah untuk kop rapor', err);
+        }
+      }
       if (
         sortedData.some(
           (r) => !r?.tahun_ajaran?.nama_tahun || !(r?.semester?.nama_semester || r?.semester?.tipe_semester)

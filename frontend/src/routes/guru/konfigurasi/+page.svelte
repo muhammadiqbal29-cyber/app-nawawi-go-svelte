@@ -242,6 +242,7 @@
 
   let kopLines = $state([]);
   let lastLoadedKey = '';
+  const sekolahDetailLogoCache = new SvelteMap();
 
   function resetTransientState() {
     surahSearch = '';
@@ -327,18 +328,39 @@
       loadIqob();
       loadKonfigurasiKeseharian();
     }
-    loadKopLogoData();
   });
 
-  function loadKopLogoData() {
-    if (!selectedSekolah) return;
-    customLogoUrl = selectedSekolah.logo_base64 || '';
-    logoX = selectedSekolah.logo_x ?? 600;
-    logoY = selectedSekolah.logo_y ?? 20;
-    logoSize = selectedSekolah.logo_size || 80;
-    dividerThickness = selectedSekolah.divider_thickness || 3;
+  $effect(() => {
+    if (activeTab === 'kop_logo' && selectedSekolah?.id) {
+      loadKopLogoData();
+    }
+  });
 
-    const kopConfig = parseKopConfig(selectedSekolah.kop_surat, getDefaultKopLines(selectedSekolah));
+  async function loadKopLogoData() {
+    if (!selectedSekolah || activeTab !== 'kop_logo') return;
+
+    const sekolahId = selectedSekolah.id;
+    const selectedSchool = selectedSekolah;
+    let detail = sekolahDetailLogoCache.get(sekolahId);
+    if (!detail) {
+      try {
+        const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}`, { credentials: 'include' });
+        if (res.ok) detail = await res.json();
+      } catch (err) {
+        console.error('Gagal mengambil detail sekolah untuk kop/logo', err);
+      }
+      if (detail) sekolahDetailLogoCache.set(sekolahId, detail);
+    }
+    if (selectedSekolah?.id !== sekolahId || activeTab !== 'kop_logo') return;
+
+    const source = detail || selectedSchool;
+    customLogoUrl = source.logo_base64 || '';
+    logoX = source.logo_x ?? 600;
+    logoY = source.logo_y ?? 20;
+    logoSize = source.logo_size || 80;
+    dividerThickness = source.divider_thickness || 3;
+
+    const kopConfig = parseKopConfig(source.kop_surat, getDefaultKopLines(source));
     kopLines = kopConfig.lines;
     kopSpacingTop = kopConfig.spacing_top;
     kopSpacingBottom = kopConfig.spacing_bottom;
@@ -428,6 +450,17 @@
       });
       if (!res.ok) throw new Error('Gagal menyimpan pengaturan rapor');
       toastStore.show('Pengaturan Kop dan Logo Rapor berhasil disimpan', 'success');
+
+      const cachedDetail = sekolahDetailLogoCache.get(selectedSekolah.id);
+      sekolahDetailLogoCache.set(selectedSekolah.id, {
+        ...(cachedDetail || selectedSekolah),
+        logo_base64: customLogoUrl,
+        logo_x: logoX,
+        logo_y: logoY,
+        logo_size: logoSize,
+        kop_surat: payload.kop_surat,
+        divider_thickness: dividerThickness
+      });
 
       // Update local state directly so it persists if we don't refetch sekolah list immediately
       guruState.sekolahList = guruState.sekolahList.map((s) => {

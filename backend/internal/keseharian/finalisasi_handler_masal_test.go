@@ -13,25 +13,25 @@ import (
 
 func TestGetRaporKeseharianMasalHandler(t *testing.T) {
 	database.SetupTestDB()
-	
+
 	// Create required models
 	ta := models.TahunAjaran{NamaTahun: "2026/2027", TahunAwal: 2026, TahunAkhir: 2027, Status: "Active"}
 	database.DB.Create(&ta)
 	sem := models.Semester{TipeSemester: "Ganjil", StatusAktif: true, TahunAjaranID: ta.ID}
 	database.DB.Create(&sem)
-	
-	sekolah := models.Sekolah{NamaSekolah: "Test"}
+
+	sekolah := models.Sekolah{NamaSekolah: "Test", LogoBase64: "large-logo-payload"}
 	database.DB.Create(&sekolah)
-	
+
 	kelas := models.Kelas{SekolahID: sekolah.ID, NamaKelas: "1A"}
 	database.DB.Create(&kelas)
-	
+
 	siswa := models.Siswa{NamaLengkap: "Siswa 1", SekolahID: sekolah.ID}
 	database.DB.Create(&siswa)
-	
+
 	riwayat := models.RiwayatKelas{SiswaID: siswa.ID, SekolahID: sekolah.ID, KelasID: &kelas.ID, TahunAjaranID: ta.ID, Rombel: "A"}
 	database.DB.Create(&riwayat)
-	
+
 	req, _ := http.NewRequest("GET", "/api/rapor-masal/1?rombel=A", nil)
 	req = mux.SetURLVars(req, map[string]string{"kelas_id": "1"})
 	rr := httptest.NewRecorder()
@@ -44,6 +44,7 @@ func TestGetRaporKeseharianMasalHandler(t *testing.T) {
 	}
 
 	var results []struct {
+		Sekolah     models.Sekolah      `json:"sekolah"`
 		Kelas       models.Kelas        `json:"kelas"`
 		Riwayat     models.RiwayatKelas `json:"riwayat"`
 		Semester    models.Semester     `json:"semester"`
@@ -58,6 +59,9 @@ func TestGetRaporKeseharianMasalHandler(t *testing.T) {
 	if results[0].Kelas.NamaKelas != "1A" {
 		t.Errorf("kelas.nama_kelas: mendapat %q, diharapkan '1A'", results[0].Kelas.NamaKelas)
 	}
+	if results[0].Sekolah.LogoBase64 != "" {
+		t.Errorf("logo_base64 pada rapor masal harus kosong, mendapat %q", results[0].Sekolah.LogoBase64)
+	}
 	if results[0].Riwayat.Rombel != "A" {
 		t.Errorf("riwayat.rombel: mendapat %q, diharapkan 'A'", results[0].Riwayat.Rombel)
 	}
@@ -71,7 +75,7 @@ func TestGetRaporKeseharianMasalHandler(t *testing.T) {
 
 func TestGetRaporKeseharianMasalHandler_InvalidKelasID(t *testing.T) {
 	database.SetupTestDB()
-	
+
 	req, _ := http.NewRequest("GET", "/api/rapor-masal/abc", nil)
 	req = mux.SetURLVars(req, map[string]string{"kelas_id": "abc"})
 	rr := httptest.NewRecorder()
@@ -87,7 +91,7 @@ func TestGetRaporKeseharianMasalHandler_InvalidKelasID(t *testing.T) {
 func TestGetRaporKeseharianMasalHandler_NoActiveTA(t *testing.T) {
 	db := database.SetupTestDB()
 	db.Where("status = ?", "Active").Delete(&models.TahunAjaran{})
-	
+
 	req, _ := http.NewRequest("GET", "/api/rapor-masal/1", nil)
 	req = mux.SetURLVars(req, map[string]string{"kelas_id": "1"})
 	rr := httptest.NewRecorder()

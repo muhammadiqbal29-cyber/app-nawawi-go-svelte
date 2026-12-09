@@ -158,6 +158,21 @@
           catatan: catMap[item.siswa?.id] || item.catatan || item.nilai?.catatan || ''
         };
       });
+      const raporSekolahId = sekolahId || raporList[0]?.sekolah_id || raporList[0]?.sekolah?.id;
+      if (raporSekolahId) {
+        try {
+          const sekolahRes = await fetch(`${apiUrl}/api/guru/sekolah/${raporSekolahId}`, { credentials: 'include' });
+          if (sekolahRes.ok) {
+            const sekolahDetail = await sekolahRes.json();
+            raporList = raporList.map((item) => ({
+              ...item,
+              sekolah: { ...(item.sekolah || {}), ...sekolahDetail }
+            }));
+          }
+        } catch (err) {
+          console.error('Gagal mengambil detail sekolah untuk kop rapor', err);
+        }
+      }
       if (
         raporList.some(
           (r) => !r?.tahun_ajaran?.nama_tahun || !(r?.semester?.nama_semester || r?.semester?.tipe_semester)

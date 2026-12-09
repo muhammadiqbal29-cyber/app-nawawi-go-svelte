@@ -111,7 +111,8 @@
     try {
       const params = new SvelteURLSearchParams({
         mata_pelajaran: 'Tahsin',
-        jenis_penilaian: 'semester'
+        jenis_penilaian: 'semester',
+        include_logo: '1'
       });
       if (sekolahId) params.append('sekolah_id', sekolahId);
       if (paramTaId) params.append('tahun_ajaran_id', paramTaId);

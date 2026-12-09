@@ -19,7 +19,7 @@ import (
 func setupTahsinTestDB() (models.Sekolah, models.TahunAjaran, models.Semester, models.Kelas, models.Siswa) {
 	database.SetupTestDB()
 
-	sekolah := models.Sekolah{NamaSekolah: "SMP Islam Imam Nawawi"}
+	sekolah := models.Sekolah{NamaSekolah: "SMP Islam Imam Nawawi", LogoBase64: "large-logo-payload"}
 	database.DB.Create(&sekolah)
 
 	ta := models.TahunAjaran{NamaTahun: "2026/2027", TahunAwal: 2026, TahunAkhir: 2027, Status: "Active"}
@@ -81,7 +81,24 @@ func TestGetNilaiTahsinBySiswaHandler(t *testing.T) {
 	if !ok || len(jilids) != 6 {
 		t.Errorf("Diharapkan 6 jilid, didapat %v", len(jilids))
 	}
-	_ = sekolah
+	sekolahResp, ok := res["sekolah"].(map[string]interface{})
+	if !ok || sekolahResp["logo_base64"] != "" {
+		t.Fatalf("logo sekolah harus kosong tanpa opt-in: %+v", res["sekolah"])
+	}
+
+	includeReq, _ := http.NewRequest("GET", url+"&include_logo=1", nil)
+	includeReq = mux.SetURLVars(includeReq, map[string]string{"siswa_id": strconv.Itoa(siswa.ID)})
+	includeReq = withAdminContextTahsin(includeReq)
+	includeRR := httptest.NewRecorder()
+	handler.ServeHTTP(includeRR, includeReq)
+	var includeResp map[string]interface{}
+	if err := json.Unmarshal(includeRR.Body.Bytes(), &includeResp); err != nil {
+		t.Fatalf("Gagal unmarshal response include_logo: %v", err)
+	}
+	includeSchool, ok := includeResp["sekolah"].(map[string]interface{})
+	if !ok || includeSchool["logo_base64"] != sekolah.LogoBase64 {
+		t.Fatalf("include_logo harus mengembalikan logo sekolah: %+v", includeResp["sekolah"])
+	}
 }
 
 func TestAutosaveNilaiTahsinDetailHandler_V1(t *testing.T) {

@@ -315,6 +315,10 @@ func GetNilaiTahsinBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 
 	var sekolah models.Sekolah
 	_ = database.DB.First(&sekolah, scope.SekolahID)
+	includeLogoValue := r.URL.Query().Get("include_logo")
+	if includeLogoValue != "1" && includeLogoValue != "true" {
+		sekolah = sekolah.WithoutLogoBase64()
+	}
 
 	var riwayat models.RiwayatKelas
 	_ = database.DB.Where("siswa_id = ? AND tahun_ajaran_id = ?", siswaID, scope.TahunAjaranID).First(&riwayat)

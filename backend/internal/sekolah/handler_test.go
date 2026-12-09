@@ -145,6 +145,50 @@ func TestGetSekolahHandler(t *testing.T) {
 	}
 }
 
+func TestGetSekolahHandlerLogoPayload(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		query    string
+		wantLogo string
+	}{
+		{name: "default strips logo"},
+		{name: "include_logo opt in", query: "?include_logo=true", wantLogo: "large-logo-payload"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock, cleanup := setupMockDB(t)
+			defer cleanup()
+			mock.ExpectQuery("SELECT count\\(\\*\\) FROM `sekolahs`").
+				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+			mock.ExpectQuery("SELECT \\* FROM `sekolahs`").
+				WillReturnRows(sqlmock.NewRows([]string{"id", "nama_sekolah", "logo_base64"}).
+					AddRow(1, "SMP Test", "large-logo-payload"))
+
+			req := httptest.NewRequest(http.MethodGet, "/api/sekolah"+tc.query, nil)
+			rr := httptest.NewRecorder()
+			GetSekolahHandler(rr, req)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status code %d: %s", rr.Code, rr.Body.String())
+			}
+			var result struct {
+				Data []models.Sekolah `json:"data"`
+			}
+			if err := json.NewDecoder(rr.Body).Decode(&result); err != nil {
+				t.Fatalf("gagal decode respons: %v", err)
+			}
+			actualLogo := ""
+			if len(result.Data) == 1 {
+				actualLogo = result.Data[0].LogoBase64
+			}
+			if len(result.Data) != 1 || actualLogo != tc.wantLogo {
+				t.Fatalf("logo response = %q, want %q (items %d)", actualLogo, tc.wantLogo, len(result.Data))
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatalf("mock expectation tidak terpenuhi: %v", err)
+			}
+		})
+	}
+}
+
 // ======================== Test CreateSekolahHandler ========================
 
 func TestCreateSekolahHandler(t *testing.T) {

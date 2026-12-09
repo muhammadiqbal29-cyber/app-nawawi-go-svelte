@@ -139,7 +139,12 @@ func loadMasalContextWithDefaultMapel(w http.ResponseWriter, r *http.Request, de
 		response.Error(w, http.StatusInternalServerError, "Gagal mengambil data sekolah masal", err)
 		return nil, false
 	}
+	includeLogoValue := r.URL.Query().Get("include_logo")
+	includeLogo := includeLogoValue == "1" || includeLogoValue == "true"
 	for _, s := range sekolahs {
+		if !includeLogo {
+			s = s.WithoutLogoBase64()
+		}
 		ctx.sekolahByID[s.ID] = s
 	}
 

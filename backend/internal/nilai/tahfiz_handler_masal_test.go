@@ -1,6 +1,7 @@
 package nilai
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -18,7 +19,7 @@ func TestGetNilaiTahfizMasalHandler(t *testing.T) {
 	sem := models.Semester{TipeSemester: "Ganjil", StatusAktif: true, TahunAjaranID: ta.ID}
 	database.DB.Create(&sem)
 
-	sekolah := models.Sekolah{NamaSekolah: "Test"}
+	sekolah := models.Sekolah{NamaSekolah: "Test", LogoBase64: "large-logo-payload"}
 	database.DB.Create(&sekolah)
 
 	kelas := models.Kelas{SekolahID: sekolah.ID, NamaKelas: "1A"}
@@ -39,6 +40,17 @@ func TestGetNilaiTahfizMasalHandler(t *testing.T) {
 
 	if rr.Code != http.StatusOK {
 		t.Errorf("status code: mendapat %d, diharapkan %d", rr.Code, http.StatusOK)
+	}
+	var results []map[string]interface{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &results); err != nil {
+		t.Fatalf("gagal decode respons tahfiz masal: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("expected one massal result, got %d", len(results))
+	}
+	sekolahResp, ok := results[0]["sekolah"].(map[string]interface{})
+	if !ok || sekolahResp["logo_base64"] != "" {
+		t.Fatalf("logo harus kosong pada tahfiz masal: %+v", results[0]["sekolah"])
 	}
 }
 

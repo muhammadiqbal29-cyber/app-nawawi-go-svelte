@@ -21,15 +21,15 @@ import (
 )
 
 type nilaiDiniyahPayload struct {
-	SiswaID        int   `json:"siswa_id" validate:"required"`
-	SekolahID      int   `json:"sekolah_id" validate:"required"`
-	TahunAjaranID  int   `json:"tahun_ajaran_id"`
-	SemesterID     int   `json:"semester_id"`
-	MapelDiniyahID int   `json:"mapel_diniyah_id" validate:"required"`
-	UhScores       []int `json:"uh_scores"`
-	MurniPts       *int  `json:"murni_pts" validate:"omitempty,gte=0,lte=100"`
-	RemidiPts      *int  `json:"remidi_pts"`
-	Pas            *int  `json:"pas" validate:"omitempty,gte=0,lte=100"`
+	SiswaID        int    `json:"siswa_id" validate:"required"`
+	SekolahID      int    `json:"sekolah_id" validate:"required"`
+	TahunAjaranID  int    `json:"tahun_ajaran_id"`
+	SemesterID     int    `json:"semester_id"`
+	MapelDiniyahID int    `json:"mapel_diniyah_id" validate:"required"`
+	UhScores       []int  `json:"uh_scores"`
+	MurniPts       *int   `json:"murni_pts" validate:"omitempty,gte=0,lte=100"`
+	RemidiPts      *int   `json:"remidi_pts"`
+	Pas            *int   `json:"pas" validate:"omitempty,gte=0,lte=100"`
 	KelasID        int    `json:"kelas_id"`
 	Rombel         string `json:"rombel"`
 
@@ -138,7 +138,6 @@ func GetNilaiDiniyahByKelasHandler(w http.ResponseWriter, r *http.Request) {
 		nilaiResp = append(nilaiResp, toResponse(n))
 	}
 
-
 	response.JSON(w, http.StatusOK, map[string]interface{}{
 		"siswa":           siswaList,
 		"nilai":           nilaiResp,
@@ -246,11 +245,11 @@ func UpsertNilaiDiniyahHandler(w http.ResponseWriter, r *http.Request) {
 				existing.MurniPts = 0
 			}
 		}
-		
+
 		if payload.UpdateRemidi {
 			existing.RemidiPts = payload.RemidiPts
 		}
-		
+
 		if payload.UpdatePas {
 			if payload.Pas != nil {
 				existing.Pas = *payload.Pas
@@ -423,7 +422,6 @@ func GetRaporDiniyahHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-
 	response.JSON(w, http.StatusOK, data)
 }
 
@@ -460,6 +458,7 @@ func GetRaporDiniyahMasalHandler(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, http.StatusNotFound, "Data sekolah tidak ditemukan", err)
 		return
 	}
+	sekolah = sekolah.WithoutLogoBase64()
 
 	// Get Semester
 	var semester models.Semester
@@ -501,7 +500,6 @@ func GetRaporDiniyahMasalHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-
 
 	response.JSON(w, http.StatusOK, results)
 }

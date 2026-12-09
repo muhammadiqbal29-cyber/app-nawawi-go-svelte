@@ -101,7 +101,7 @@ func TestGetGuruHandler(t *testing.T) {
 	if rrNotFound.Code != http.StatusNotFound {
 		t.Errorf("not found status code: mendapat %d, diharapkan %d", rrNotFound.Code, http.StatusNotFound)
 	}
-	
+
 	_ = guruID
 }
 
@@ -161,9 +161,9 @@ func TestUpdateGuruHandler(t *testing.T) {
 	_, guruID := seedGuruData()
 
 	body := map[string]interface{}{
-		"email":         "budi_updated@test.com",
-		"nama_lengkap":  "Budi Updated",
-		"status_aktif":  true,
+		"email":        "budi_updated@test.com",
+		"nama_lengkap": "Budi Updated",
+		"status_aktif": true,
 	}
 	bodyBytes, _ := json.Marshal(body)
 
@@ -227,7 +227,7 @@ func TestDeleteGuruHandler(t *testing.T) {
 	if rrInvalidID.Code != http.StatusBadRequest {
 		t.Errorf("invalid id status code: mendapat %d, diharapkan %d", rrInvalidID.Code, http.StatusBadRequest)
 	}
-	
+
 	reqNotFound, _ := http.NewRequest("DELETE", "/api/guru/999", nil)
 	reqNotFound = mux.SetURLVars(reqNotFound, map[string]string{"id": "999"})
 	rrNotFound := httptest.NewRecorder()
@@ -304,7 +304,7 @@ func TestPresensiMasukHandler_LuarRadius(t *testing.T) {
 func TestPresensiPulangHandler(t *testing.T) {
 	setupTestDB()
 	userID, guruID := seedGuruData()
-	
+
 	_ = userID
 
 	database.DB.Create(&models.KonfigurasiPresensi{
@@ -319,11 +319,11 @@ func TestPresensiPulangHandler(t *testing.T) {
 	waktuMasuk := "07:00"
 	lokasiMasuk := "-6.200000,106.816666"
 	database.DB.Create(&models.PresensiGuru{
-		GuruID:       int(guruID),
-		Tanggal:      time.Now().Format("2006-01-02"),
-		WaktuMasuk:   &waktuMasuk,
-		Status:       "Hadir",
-		LokasiMasuk:  lokasiMasuk,
+		GuruID:      int(guruID),
+		Tanggal:     time.Now().Format("2006-01-02"),
+		WaktuMasuk:  &waktuMasuk,
+		Status:      "Hadir",
+		LokasiMasuk: lokasiMasuk,
 	})
 
 	body := map[string]interface{}{
@@ -378,7 +378,7 @@ func TestPresensiPulangHandler(t *testing.T) {
 func TestGetPresensiHistoryHandler(t *testing.T) {
 	setupTestDB()
 	userID, guruID := seedGuruData()
-	
+
 	_ = userID
 	_ = guruID
 
@@ -408,6 +408,7 @@ func TestGetSekolahForGuruHandler(t *testing.T) {
 
 	database.DB.Create(&models.Sekolah{
 		NamaSekolah: "Sekolah Test",
+		LogoBase64:  "large-logo-payload",
 	})
 
 	req, _ := http.NewRequest("GET", "/api/guru/me/sekolah", nil)
@@ -419,6 +420,29 @@ func TestGetSekolahForGuruHandler(t *testing.T) {
 
 	if rr.Code != http.StatusOK {
 		t.Errorf("status code: mendapat %d, diharapkan %d, body: %s", rr.Code, http.StatusOK, rr.Body.String())
+	}
+	var defaultList struct {
+		Data []models.Sekolah `json:"data"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&defaultList); err != nil {
+		t.Fatalf("gagal decode respons daftar sekolah: %v", err)
+	}
+	if len(defaultList.Data) != 1 || defaultList.Data[0].LogoBase64 != "" {
+		t.Fatalf("logo harus dikosongkan pada daftar default: %+v", defaultList.Data)
+	}
+
+	reqWithLogo, _ := http.NewRequest("GET", "/api/guru/me/sekolah?include_logo=1", nil)
+	reqWithLogo = setGuruContext(reqWithLogo, "budi@test.com")
+	rrWithLogo := httptest.NewRecorder()
+	handler.ServeHTTP(rrWithLogo, reqWithLogo)
+	var optInList struct {
+		Data []models.Sekolah `json:"data"`
+	}
+	if err := json.NewDecoder(rrWithLogo.Body).Decode(&optInList); err != nil {
+		t.Fatalf("gagal decode respons include_logo: %v", err)
+	}
+	if len(optInList.Data) != 1 || optInList.Data[0].LogoBase64 != "large-logo-payload" {
+		t.Fatalf("include_logo harus mengembalikan logo: %+v", optInList.Data)
 	}
 
 	// Test with filter match
@@ -456,14 +480,14 @@ func TestGetDashboardTahfizHandler(t *testing.T) {
 		NamaSekolah: "Sekolah Test",
 	})
 	database.DB.Create(&models.TahunAjaran{
-		ID: 1,
+		ID:     1,
 		Status: "Active",
 	})
 	database.DB.Create(&models.Semester{
 		TahunAjaranID: 1,
 		StatusAktif:   true,
 	})
-	
+
 	req, _ := http.NewRequest("GET", "/api/guru/me/dashboard/tahfiz/1", nil)
 	req = mux.SetURLVars(req, map[string]string{"sekolah_id": "1"})
 	req = setGuruContext(req, "budi@test.com")
@@ -494,14 +518,14 @@ func TestGetDashboardDiniyahHandler(t *testing.T) {
 		NamaSekolah: "Sekolah Test",
 	})
 	database.DB.Create(&models.TahunAjaran{
-		ID: 1,
+		ID:     1,
 		Status: "Active",
 	})
 	database.DB.Create(&models.Semester{
 		TahunAjaranID: 1,
 		StatusAktif:   true,
 	})
-	
+
 	req, _ := http.NewRequest("GET", "/api/guru/me/dashboard/diniyah/1", nil)
 	req = mux.SetURLVars(req, map[string]string{"sekolah_id": "1"})
 	req = setGuruContext(req, "budi@test.com")
@@ -685,7 +709,7 @@ func TestImportGuruExcelHandler_Success(t *testing.T) {
 	f := excelize.NewFile()
 	sheetName := "Data Guru"
 	_ = f.SetSheetName("Sheet1", sheetName)
-	
+
 	// Headers
 	headers := []string{"Nama Lengkap", "Email", "Password", "NIK", "No HP", "Jam Masuk (HH:MM)", "Jam Pulang (HH:MM)", "Status Aktif (Ya/Tidak)"}
 	for i, header := range headers {
@@ -699,7 +723,7 @@ func TestImportGuruExcelHandler_Success(t *testing.T) {
 		cell, _ := excelize.CoordinatesToCellName(i+1, 2)
 		_ = f.SetCellValue(sheetName, cell, val)
 	}
-	
+
 	var buf bytes.Buffer
 	_ = f.Write(&buf)
 
