@@ -21,6 +21,23 @@ async function setupGuruMock(page, handlers = {}) {
         'siakad_offline_aksesMap',
         JSON.stringify({ '1': ['input_tahfiz', 'input_tahfiz_v2'] })
       );
+      if (new URLSearchParams(location.search).has('__quota_test')) {
+        const nativeSetItem = Storage.prototype.setItem;
+        localStorage.setItem('siakad_offline_kelas_1_2_3', 'x'.repeat(4000));
+        localStorage.setItem('siakad_offline_tahfiz_detail_999_semester_2_3', 'draft-lokal');
+        window.__quotaErrors = 0;
+        Storage.prototype.setItem = function (key, value) {
+          if (
+            key.startsWith('siakad_offline_materi_tahfiz_') &&
+            this.getItem('siakad_offline_kelas_1_2_3')
+          ) {
+            window.__quotaErrors++;
+            const error = new DOMException('Storage quota exceeded', 'QuotaExceededError');
+            throw error;
+          }
+          return nativeSetItem.call(this, key, value);
+        };
+      }
       sessionStorage.setItem('__hardening_init', '1');
     }
   });
@@ -82,6 +99,21 @@ async function setupGuruMock(page, handlers = {}) {
 }
 
 test.describe('Hardening Hari-H: Draft Status, Flush Kembali, dan Badge Kelas', () => {
+  test('kuota localStorage penuh tidak menghalangi input dan tidak menghapus draft offline', async ({ page }) => {
+    await setupGuruMock(page);
+    await page.goto(
+      '/guru/input-nilai/10?__quota_test=1&nama=Mahya&kelas=1%20-%20A&sekolah_id=1&kelas_id=1&rombel=A&kelas_label=Kelas%201&jenis_penilaian=semester&tahun_ajaran_id=2&semester_id=3'
+    );
+
+    await expect(page.locator('[data-cell="0-0"]')).toBeVisible();
+    const storageState = await page.evaluate(() => ({
+      quotaErrors: window.__quotaErrors,
+      savedDraft: localStorage.getItem('siakad_offline_tahfiz_detail_999_semester_2_3')
+    }));
+    expect(storageState.quotaErrors).toBeGreaterThan(0);
+    expect(storageState.savedDraft).toBe('draft-lokal');
+  });
+
   test('input sebagian tampil Draft, input penuh tampil Tersimpan, dan Kembali flush debounce', async ({
     page
   }) => {

@@ -6,6 +6,7 @@
   import Icon from '$lib/components/ui/Icon.svelte';
   import SyncIndicator from '$lib/components/ui/SyncIndicator.svelte';
   import { syncManager } from '$lib/syncManager.svelte.js';
+  import { safeSetOfflineCache } from '$lib/offlineCacheStorage.js';
   import { modalStore } from '$lib/modal.svelte.js';
   import {
     flushAndLeaveSheet,
@@ -196,7 +197,7 @@
   $effect(() => {
     if (typeof window !== 'undefined' && allRows.length > 0) {
       const cacheKey = `siakad_offline_tahfiz_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`;
-      localStorage.setItem(
+      safeSetOfflineCache(
         cacheKey,
         JSON.stringify({
           allRows,
@@ -303,7 +304,7 @@
         if (Array.isArray(indData?.indikator) && indData.indikator.length > 0) {
           indikators = indData.indikator;
           if (typeof window !== 'undefined') {
-            localStorage.setItem(`siakad_offline_indikator_tahfiz_${cacheScope}`, JSON.stringify(indikators));
+            safeSetOfflineCache(`siakad_offline_indikator_tahfiz_${cacheScope}`, JSON.stringify(indikators));
           }
         }
         if (indData?.aktif_sambung_ayat != null) {
@@ -317,7 +318,7 @@
       }
 
       if (typeof window !== 'undefined' && !isKelulusan) {
-        localStorage.setItem(`siakad_offline_materi_tahfiz_${cacheScope}`, JSON.stringify(materiData));
+        safeSetOfflineCache(`siakad_offline_materi_tahfiz_${cacheScope}`, JSON.stringify(materiData));
       }
 
       const juzSet = new SvelteSet();
@@ -348,7 +349,9 @@
           try {
             const parsedInd = JSON.parse(cachedInd);
             if (Array.isArray(parsedInd)) indikators = parsedInd;
-          } catch {}
+          } catch {
+            // Abaikan cache indikator yang rusak; halaman tetap memakai data jaringan.
+          }
         }
         const cached = localStorage.getItem(`siakad_offline_materi_tahfiz_${cacheScope}`);
         if (cached && allRows.length === 0) {
@@ -398,7 +401,7 @@
       const body = await res.json();
 
       if (typeof window !== 'undefined') {
-        localStorage.setItem(`siakad_offline_nilai_tahfiz_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`, JSON.stringify(body));
+        safeSetOfflineCache(`siakad_offline_nilai_tahfiz_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}`, JSON.stringify(body));
       }
 
       applyNilaiTahfiz(body);

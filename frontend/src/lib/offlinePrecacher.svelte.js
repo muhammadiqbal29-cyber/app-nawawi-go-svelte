@@ -2,6 +2,7 @@ import { guruState } from './guruState.svelte.js';
 import { SvelteMap, SvelteSet, SvelteURLSearchParams } from 'svelte/reactivity';
 import { hasScoredSambungAyat } from './components/rapor/raporUtils.js';
 import { getTahfizStudentStatus } from './components/guru/tahfizSyncHelpers.js';
+import { safeSetOfflineCache } from './offlineCacheStorage.js';
 import {
   buildEmptySurahRow,
   mapDetailToSurahRow,
@@ -79,62 +80,11 @@ function safeParseJson(raw, fallback = null) {
   }
 }
 
-function purgeOldDetailCaches(keepTaId, keepSemId) {
-  if (typeof window === 'undefined') return 0;
-  let removed = 0;
-  const studentPrefixes = [
-    'siakad_offline_nilai_tahfiz_',
-    'siakad_offline_tahfiz_v2_detail_',
-    'siakad_offline_tasmi_v1_detail_',
-    'siakad_offline_tasmi_v2_detail_',
-    'siakad_offline_diniyah_kelas_'
-  ];
-  const currentPeriodSuffix = `_${keepTaId}_${keepSemId}`;
-  for (let i = localStorage.length - 1; i >= 0; i--) {
-    const key = localStorage.key(i);
-    if (!key) continue;
-    if (studentPrefixes.some((p) => key.startsWith(p))) {
-      // Hapus key lama tanpa suffix periode aktif atau data detail berlebih saat ruang hampir penuh
-      if (!key.includes(currentPeriodSuffix) || removed > 10) {
-        localStorage.removeItem(key);
-        removed++;
-      }
-    }
-  }
-  if (removed === 0) {
-    for (let i = localStorage.length - 1; i >= 0; i--) {
-      const key = localStorage.key(i);
-      if (key && studentPrefixes.some((p) => key.startsWith(p))) {
-        localStorage.removeItem(key);
-        removed++;
-      }
-    }
-  }
-  return removed;
-}
-
-function safeSetLocalStorage(key, value, taId, semId) {
+function safeSetLocalStorage(key, value) {
   if (typeof window === 'undefined' || quotaExceededFlag) return false;
-  try {
-    localStorage.setItem(key, value);
-    return true;
-  } catch (err) {
-    if (err && (err.name === 'QuotaExceededError' || err.code === 22 || err.code === 1014)) {
-      const freed = purgeOldDetailCaches(taId, semId);
-      if (freed > 0) {
-        try {
-          localStorage.setItem(key, value);
-          return true;
-        } catch {
-          quotaExceededFlag = true;
-          return false;
-        }
-      }
-      quotaExceededFlag = true;
-      return false;
-    }
-    return false;
-  }
+  const saved = safeSetOfflineCache(key, value);
+  if (!saved) quotaExceededFlag = true;
+  return saved;
 }
 
 async function fetchWithRetry(url, options = {}, retries = 1) {
