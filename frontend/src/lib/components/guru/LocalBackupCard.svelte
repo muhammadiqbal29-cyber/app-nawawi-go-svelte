@@ -3,14 +3,9 @@
   import Icon from '$lib/components/ui/Icon.svelte';
   import { syncManager } from '$lib/syncManager.svelte.js';
   import { toastStore } from '$lib/toast.svelte.js';
-  import { modalStore } from '$lib/modal.svelte.js';
-  import { guruState } from '$lib/guruState.svelte.js';
   import {
     buildLocalBackupSnapshot,
-    buildQueueRequestsFromOfflineCache,
     inspectLocalBackup,
-    parseLocalBackupSnapshot,
-    restoreLocalBackupSnapshot,
     triggerJsonDownload
   } from '$lib/localBackupRecovery.js';
 
@@ -25,8 +20,6 @@
     hasSignatureCache: false,
     modules: []
   });
-  let fileInput = $state(null);
-  let busyAction = $state('');
   let statusNotice = $state('');
 
   function refreshStats() {
@@ -52,7 +45,6 @@
 
   function handleDownloadJson() {
     if (typeof window === 'undefined') return;
-    busyAction = 'download';
     try {
       const snapshot = buildLocalBackupSnapshot(window.localStorage, {
         apiUrl,
@@ -67,77 +59,7 @@
     } catch (err) {
       toastStore.show(err.message || 'Gagal mengunduh cadangan lokal', 'error');
     } finally {
-      busyAction = '';
       refreshStats();
-    }
-  }
-
-  async function handleImportFile(event) {
-    const file = event.target?.files?.[0];
-    if (!file || typeof window === 'undefined') return;
-    busyAction = 'import';
-    try {
-      const rawText = await file.text();
-      const snapshot = parseLocalBackupSnapshot(rawText);
-      const qLen = snapshot.sync_queue?.length || 0;
-      const cacheLen = Object.keys(snapshot.offline_cache || {}).length;
-
-      const confirmed = await modalStore.show({
-        title: 'Pulihkan Cadangan Nilai HP?',
-        message:
-          `Arsip ini berisi ${qLen} antrean kirim dan ${cacheLen} brankas data offline` +
-          (snapshot.exported_at ? ` (dibuat ${new Date(snapshot.exported_at).toLocaleString('id-ID')})` : '') +
-          '.\n\nData antrean yang belum terkirim akan digabungkan ke antrean aktif.',
-        confirmText: 'Ya, Pulihkan Data',
-        cancelText: 'Batal'
-      });
-      if (!confirmed) return;
-
-      const result = restoreLocalBackupSnapshot(window.localStorage, snapshot, { apiUrl });
-      syncManager.reloadFromStorage();
-      refreshStats();
-      statusNotice = `Berhasil memulihkan ${result.restoredOfflineKeys} brankas offline & ${result.mergedQueueItems} antrean kirim.`;
-      toastStore.show('Cadangan nilai berhasil dipulihkan ke perangkat ini', 'success');
-    } catch (err) {
-      toastStore.show(err.message || 'Gagal membaca file cadangan', 'error');
-    } finally {
-      if (fileInput) fileInput.value = '';
-      busyAction = '';
-    }
-  }
-
-  async function handlePushCacheToServer() {
-    if (typeof window === 'undefined') return;
-    busyAction = 'push';
-    try {
-      const requests = buildQueueRequestsFromOfflineCache(window.localStorage, {
-        apiUrl,
-        fallbackSekolahId: guruState.activeSekolahId || 0
-      });
-      if (requests.length === 0) {
-        toastStore.show('Tidak ada nilai terisi di cache offline yang dapat dikirim.', 'info');
-        return;
-      }
-
-      const confirmed = await modalStore.show({
-        title: 'Kirim Ulang Cache Nilai HP ke Server?',
-        message:
-          `Ditemukan ${requests.length} permintaan pembaruan nilai dari cache perangkat ini.\n\n` +
-          'PERINGATAN: Gunakan tombol ini HANYA saat darurat jika server cadangan tertinggal dari input terakhir Anda, agar perubahan guru lain/admin tidak tertimpa.',
-        confirmText: `Kirim ${requests.length} Data Sekarang`,
-        cancelText: 'Batal',
-        variant: 'danger'
-      });
-      if (!confirmed) return;
-
-      const added = syncManager.enqueueBatch(requests);
-      refreshStats();
-      statusNotice = `${added} pembaruan nilai dari cache lokal dimasukkan ke antrean pengiriman.`;
-      toastStore.show(`${added} pembaruan nilai dimasukkan ke antrean sync`, 'success');
-    } catch (err) {
-      toastStore.show(err.message || 'Gagal menyiapkan pengiriman ulang cache', 'error');
-    } finally {
-      busyAction = '';
     }
   }
 </script>
@@ -150,7 +72,7 @@
     <div>
       <h2>Brankas Data HP (Darurat Server Mati)</h2>
       <p>
-        Simpan atau tarik seluruh antrean nilai & cache lokal dari browser/HP ini agar data aman meski VPS mendadak bermasalah.
+        Unduh salinan antrean nilai dan cache lokal dari browser/HP ini sebagai cadangan jika server bermasalah.
       </p>
     </div>
   </div>
@@ -189,41 +111,12 @@
       type="button"
       class="btn-backup primary"
       onclick={handleDownloadJson}
-      disabled={busyAction !== ''}
     >
       <Icon name="download" size={16} />
       <span>Unduh Cadangan Nilai HP (.json)</span>
     </button>
 
-    <button
-      type="button"
-      class="btn-backup secondary"
-      onclick={() => fileInput?.click()}
-      disabled={busyAction !== ''}
-    >
-      <Icon name="upload" size={16} />
-      <span>Pulihkan dari File (.json)</span>
-    </button>
-
-    <button
-      type="button"
-      class="btn-backup danger-outline"
-      onclick={handlePushCacheToServer}
-      disabled={busyAction !== '' || summary.filledEntriesCount === 0}
-      title="Gunakan hanya saat darurat setelah server dipulihkan dari backup yang lebih lama"
-    >
-      <Icon name="uploadCloud" size={16} />
-      <span>Dorong Ulang Cache HP ke Server</span>
-    </button>
   </div>
-
-  <input
-    bind:this={fileInput}
-    type="file"
-    accept="application/json,.json"
-    onchange={handleImportFile}
-    hidden
-  />
 </section>
 
 <style>
