@@ -7,6 +7,7 @@
   import RaporSignatures from '$lib/components/rapor/RaporSignatures.svelte';
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
+  import { calculateSisaPoinPelanggaran } from '$lib/poinPelanggaran.js';
   import {
     extractSekolahKopConfig,
     fetchPeriodLabels,
@@ -481,7 +482,7 @@
                   0
                 )}
                 {@const tIqob = (raporData.iqob || []).reduce((acc, p) => acc + (p.poin || 0), 0)}
-                {@const tSisa = tPlg > tIqob ? tPlg - tIqob : 0}
+                {@const tSisa = calculateSisaPoinPelanggaran(tPlg, tIqob)}
                 {#if riwayat.length > 0}
                   {#each riwayat as r, i (i)}
                     <tr style="color: black;">

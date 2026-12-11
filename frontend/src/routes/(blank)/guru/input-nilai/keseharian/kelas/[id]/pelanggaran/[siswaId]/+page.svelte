@@ -6,6 +6,7 @@
   import { toastStore } from '$lib/toast.svelte.js';
   import { onMount } from 'svelte';
   import { syncManager } from '$lib/syncManager.svelte.js';
+  import { calculateSisaPoinPelanggaran } from '$lib/poinPelanggaran.js';
   
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
   
@@ -73,7 +74,7 @@
   let totalPoinIqob = $derived(
     iqobCatatan.reduce((sum, item) => sum + item.poin, 0)
   );
-  let poinAkhir = $derived(totalPoinPelanggaran - totalPoinIqob);
+  let poinAkhir = $derived(calculateSisaPoinPelanggaran(totalPoinPelanggaran, totalPoinIqob));
   
   let recommendedIqob = $derived.by(() => {
     if (!jenisIqobList.length) return null;

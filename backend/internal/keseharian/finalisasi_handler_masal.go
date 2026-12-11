@@ -66,10 +66,10 @@ func GetRaporKeseharianMasalHandler(w http.ResponseWriter, r *http.Request) {
 			SELECT cp.tanggal, jp.nama as pelanggaran, cp.poin, cp.iqob, cp.pemutihan
 			FROM catatan_pelanggarans cp
 			JOIN jenis_pelanggarans jp ON cp.jenis_pelanggaran_id = jp.id
-			WHERE cp.siswa_id = ? AND cp.tahun_ajaran_id = ? AND cp.semester_id = ?
+			WHERE cp.siswa_id = ? AND cp.sekolah_id = ? AND cp.tahun_ajaran_id = ? AND cp.semester_id = ?
 			ORDER BY cp.tanggal ASC
 		`
-		database.DB.Raw(queryPelanggaran, siswa.ID, taID, semID).Scan(&riwayatPelanggaran)
+		database.DB.Raw(queryPelanggaran, siswa.ID, riwayat.SekolahID, taID, semID).Scan(&riwayatPelanggaran)
 
 		var sekolah models.Sekolah
 		database.DB.First(&sekolah, riwayat.SekolahID)
@@ -95,10 +95,10 @@ func GetRaporKeseharianMasalHandler(w http.ResponseWriter, r *http.Request) {
 			SELECT ci.tanggal, ji.nama as nama_iqob, ci.poin, ci.keterangan
 			FROM catatan_iqobs ci
 			JOIN jenis_iqobs ji ON ci.jenis_iqob_id = ji.id
-			WHERE ci.siswa_id = ? AND ci.tahun_ajaran_id = ? AND ci.semester_id = ?
+			WHERE ci.siswa_id = ? AND ci.sekolah_id = ? AND ci.tahun_ajaran_id = ? AND ci.semester_id = ?
 			ORDER BY ci.tanggal ASC
 		`
-		database.DB.Raw(queryIqob, siswa.ID, taID, semID).Scan(&riwayatIqob)
+		database.DB.Raw(queryIqob, siswa.ID, riwayat.SekolahID, taID, semID).Scan(&riwayatIqob)
 
 		results = append(results, map[string]interface{}{
 			"siswa":        siswa,

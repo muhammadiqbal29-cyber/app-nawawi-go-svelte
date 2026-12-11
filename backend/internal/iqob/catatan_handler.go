@@ -2,11 +2,13 @@ package iqob
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/gorilla/mux"
+	"gorm.io/gorm"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/logger"
 	"siakad-nawawi-be/internal/middleware"
@@ -19,12 +21,12 @@ import (
 // ===== CATATAN PELANGGARAN HANDLER (Input iqob per siswa) =====
 
 type CatatanIqobPayload struct {
-	SiswaID            int     `json:"siswa_id" validate:"required"`
-	SekolahID          int     `json:"sekolah_id" validate:"required"`
+	SiswaID     int     `json:"siswa_id" validate:"required"`
+	SekolahID   int     `json:"sekolah_id" validate:"required"`
 	JenisIqobID int     `json:"jenis_iqob_id" validate:"required"`
-	Tanggal            string  `json:"tanggal" validate:"required"` // YYYY-MM-DD
-	Poin               float64 `json:"poin"`
-	Keterangan         string  `json:"keterangan"`
+	Tanggal     string  `json:"tanggal" validate:"required"` // YYYY-MM-DD
+	Poin        float64 `json:"poin"`
+	Keterangan  string  `json:"keterangan"`
 }
 
 // GetCatatanIqobSiswaHandler mengambil catatan iqob untuk 1 siswa
@@ -45,13 +47,13 @@ func GetCatatanIqobSiswaHandler(w http.ResponseWriter, r *http.Request) {
 	sekolahIDStr := r.URL.Query().Get("sekolah_id")
 
 	type CatatanView struct {
-		ID                 int       `json:"id"`
-		SiswaID            int       `json:"siswa_id"`
+		ID          int       `json:"id"`
+		SiswaID     int       `json:"siswa_id"`
 		JenisIqobID int       `json:"jenis_iqob_id"`
-		Tanggal            time.Time `json:"tanggal"`
+		Tanggal     time.Time `json:"tanggal"`
 		NamaIqob    string    `json:"nama_iqob"`
-		Poin               float64   `json:"poin"`
-		Keterangan         string    `json:"keterangan"`
+		Poin        float64   `json:"poin"`
+		Keterangan  string    `json:"keterangan"`
 	}
 	var catatanList []CatatanView
 
@@ -134,12 +136,12 @@ func GetCatatanIqobKelasHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type CatatanView struct {
-		ID              int       `json:"id"`
-		SiswaID         int       `json:"siswa_id"`
-		Tanggal         time.Time `json:"tanggal"`
-		NamaIqob string    `json:"nama_iqob"`
-		Poin            float64   `json:"poin"`
-		Keterangan      string    `json:"keterangan"`
+		ID         int       `json:"id"`
+		SiswaID    int       `json:"siswa_id"`
+		Tanggal    time.Time `json:"tanggal"`
+		NamaIqob   string    `json:"nama_iqob"`
+		Poin       float64   `json:"poin"`
+		Keterangan string    `json:"keterangan"`
 	}
 	var catatanList []CatatanView
 
@@ -214,18 +216,23 @@ func CreateCatatanIqobHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	catatan := models.CatatanIqob{
-		SiswaID:            req.SiswaID,
-		SekolahID:          req.SekolahID,
-		TahunAjaranID:      taID,
-		SemesterID:         semID,
-		JenisIqobID: req.JenisIqobID,
-		Tanggal:            tgl,
-		Poin:               req.Poin,
-		Keterangan:         req.Keterangan,
-		GuruID:             guruID,
+		SiswaID:       req.SiswaID,
+		SekolahID:     req.SekolahID,
+		TahunAjaranID: taID,
+		SemesterID:    semID,
+		JenisIqobID:   req.JenisIqobID,
+		Tanggal:       tgl,
+		Poin:          req.Poin,
+		Keterangan:    req.Keterangan,
+		GuruID:        guruID,
 	}
 
-	if err := database.DB.Create(&catatan).Error; err != nil {
+	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := database.LockSiswaForUpdate(tx, req.SiswaID); err != nil {
+			return err
+		}
+		return tx.Create(&catatan).Error
+	}); err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal menambahkan catatan iqob", err)
 		return
 	}
@@ -257,7 +264,12 @@ func DeleteCatatanIqobHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := database.DB.Delete(&catatan).Error; err != nil {
+	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := database.LockSiswaForUpdate(tx, catatan.SiswaID); err != nil {
+			return err
+		}
+		return tx.Delete(&catatan).Error
+	}); err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal menghapus catatan iqob", err)
 		return
 	}
@@ -308,62 +320,75 @@ func PemutihanIqobHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 1. Hitung total poin pelanggaran
-	var totalPelanggaran float64
-	queryPelanggaran := `
-		SELECT COALESCE(SUM(poin), 0)
-		FROM catatan_pelanggarans
-		WHERE siswa_id = ? AND tahun_ajaran_id = ? AND semester_id = ?
-	`
-	database.DB.Raw(queryPelanggaran, req.SiswaID, taID, semID).Scan(&totalPelanggaran)
+	var catatan models.CatatanIqob
+	noRemainingPoints := false
+	err = database.DB.Transaction(func(tx *gorm.DB) error {
+		// Lock the student row so simultaneous ledger changes recalculate after
+		// the preceding transaction has committed.
+		if err := database.LockSiswaForUpdate(tx, req.SiswaID); err != nil {
+			return err
+		}
 
-	// 2. Hitung total poin iqob saat ini
-	var totalIqob float64
-	queryIqob := `
-		SELECT COALESCE(SUM(poin), 0)
-		FROM catatan_iqobs
-		WHERE siswa_id = ? AND tahun_ajaran_id = ? AND semester_id = ?
-	`
-	database.DB.Raw(queryIqob, req.SiswaID, taID, semID).Scan(&totalIqob)
+		var totalPelanggaran, totalIqob float64
+		if err := tx.Model(&models.CatatanPelanggaran{}).
+			Select("COALESCE(SUM(poin), 0)").
+			Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", req.SiswaID, req.SekolahID, taID, semID).
+			Scan(&totalPelanggaran).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&models.CatatanIqob{}).
+			Select("COALESCE(SUM(poin), 0)").
+			Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", req.SiswaID, req.SekolahID, taID, semID).
+			Scan(&totalIqob).Error; err != nil {
+			return err
+		}
 
-	sisaPoin := totalPelanggaran - totalIqob
+		sisaPoin := totalPelanggaran - totalIqob
+		if sisaPoin <= 0 {
+			noRemainingPoints = true
+			return nil
+		}
 
-	if sisaPoin <= 0 {
-		response.Error(w, http.StatusBadRequest, "Sisa poin pelanggaran sudah 0 atau kurang, tidak perlu pemutihan", nil)
+		var jenis models.JenisIqob
+		findErr := tx.Where("sekolah_id = ? AND LOWER(nama) LIKE ?", req.SekolahID, "%pemutihan%").First(&jenis).Error
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			jenis = models.JenisIqob{
+				SekolahID:  req.SekolahID,
+				Nama:       "Pemutihan",
+				Poin:       0,
+				Keterangan: "Sistem Pemutihan Iqob",
+				Aktif:      true,
+			}
+			if err := tx.Create(&jenis).Error; err != nil {
+				return err
+			}
+		} else if findErr != nil {
+			return findErr
+		}
+
+		catatan = models.CatatanIqob{
+			SiswaID:       req.SiswaID,
+			SekolahID:     req.SekolahID,
+			TahunAjaranID: taID,
+			SemesterID:    semID,
+			JenisIqobID:   jenis.ID,
+			Tanggal:       tgl,
+			Poin:          sisaPoin,
+			Keterangan:    req.Keterangan,
+			GuruID:        guruID,
+		}
+		return tx.Create(&catatan).Error
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		response.Error(w, http.StatusNotFound, "Siswa tidak ditemukan", err)
 		return
 	}
-
-	// 3. Cari atau buat Jenis Iqob "Pemutihan"
-	var jenis models.JenisIqob
-	if err := database.DB.Where("sekolah_id = ? AND LOWER(nama) LIKE ?", req.SekolahID, "%pemutihan%").First(&jenis).Error; err != nil {
-		jenis = models.JenisIqob{
-			SekolahID:  req.SekolahID,
-			Nama:       "Pemutihan",
-			Poin:       0,
-			Keterangan: "Sistem Pemutihan Iqob",
-			Aktif:      true,
-		}
-		if err := database.DB.Create(&jenis).Error; err != nil {
-			response.Error(w, http.StatusInternalServerError, "Gagal membuat jenis iqob pemutihan", err)
-			return
-		}
-	}
-
-	// 4. Insert CatatanIqob dengan nilai poin = sisaPoin (positif)
-	catatan := models.CatatanIqob{
-		SiswaID:       req.SiswaID,
-		SekolahID:     req.SekolahID,
-		TahunAjaranID: taID,
-		SemesterID:    semID,
-		JenisIqobID:   jenis.ID,
-		Tanggal:       tgl,
-		Poin:          sisaPoin,
-		Keterangan:    req.Keterangan,
-		GuruID:        guruID,
-	}
-
-	if err := database.DB.Create(&catatan).Error; err != nil {
+	if err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal menambahkan catatan iqob pemutihan", err)
+		return
+	}
+	if noRemainingPoints {
+		response.Error(w, http.StatusBadRequest, "Sisa poin pelanggaran sudah 0 atau kurang, tidak perlu pemutihan", nil)
 		return
 	}
 

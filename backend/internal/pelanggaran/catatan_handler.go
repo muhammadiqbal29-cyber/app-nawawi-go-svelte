@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"gorm.io/gorm"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/logger"
 	"siakad-nawawi-be/internal/middleware"
@@ -229,7 +230,12 @@ func CreateCatatanPelanggaranHandler(w http.ResponseWriter, r *http.Request) {
 		GuruID:             guruID,
 	}
 
-	if err := database.DB.Create(&catatan).Error; err != nil {
+	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := database.LockSiswaForUpdate(tx, req.SiswaID); err != nil {
+			return err
+		}
+		return tx.Create(&catatan).Error
+	}); err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal menambahkan catatan pelanggaran", err)
 		return
 	}
@@ -261,7 +267,12 @@ func DeleteCatatanPelanggaranHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := database.DB.Delete(&catatan).Error; err != nil {
+	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := database.LockSiswaForUpdate(tx, catatan.SiswaID); err != nil {
+			return err
+		}
+		return tx.Delete(&catatan).Error
+	}); err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal menghapus catatan pelanggaran", err)
 		return
 	}
