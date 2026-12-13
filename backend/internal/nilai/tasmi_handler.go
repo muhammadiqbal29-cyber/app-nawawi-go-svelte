@@ -9,6 +9,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/models"
 	"siakad-nawawi-be/internal/response"
@@ -23,6 +24,32 @@ type tasmiScope struct {
 	JenisPenilaian string
 	MataPelajaran  string
 	Tahap          int
+}
+
+const tasmiScopeWhere = "siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ? AND tahap = ?"
+
+var tasmiHeaderConflictCols = []clause.Column{
+	{Name: "siswa_id"},
+	{Name: "sekolah_id"},
+	{Name: "tahun_ajaran_id"},
+	{Name: "semester_id"},
+	{Name: "jenis_penilaian"},
+	{Name: "mata_pelajaran"},
+	{Name: "tahap"},
+}
+
+func runTasmiTx(scope tasmiScope, fn func(tx *gorm.DB) error) error {
+	return runScopedTx(
+		fn,
+		"tasmi",
+		strconv.Itoa(scope.SiswaID),
+		strconv.Itoa(scope.SekolahID),
+		strconv.Itoa(scope.TahunAjaranID),
+		strconv.Itoa(scope.SemesterID),
+		scope.JenisPenilaian,
+		scope.MataPelajaran,
+		strconv.Itoa(scope.Tahap),
+	)
 }
 
 type tasmiDetailPayload struct {
@@ -97,7 +124,7 @@ func SetJuzTasmiHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var header models.NilaiTasmi
-	err := database.DB.Transaction(func(tx *gorm.DB) error {
+	err := runTasmiTx(scope, func(tx *gorm.DB) error {
 		h, err := getOrCreateNilaiTasmiHeader(tx, scope, true)
 		if err != nil {
 			return err
@@ -264,7 +291,7 @@ func AutosaveNilaiTasmiDetailHandler(w http.ResponseWriter, r *http.Request) {
 	var savedDetail *models.NilaiTasmiDetail
 	var header models.NilaiTasmi
 
-	err = database.DB.Transaction(func(tx *gorm.DB) error {
+	err = runTasmiTx(scope, func(tx *gorm.DB) error {
 		header, err = getOrCreateNilaiTasmiHeader(tx, scope, !isEmpty)
 		if err != nil {
 			return err
@@ -278,6 +305,9 @@ func AutosaveNilaiTasmiDetailHandler(w http.ResponseWriter, r *http.Request) {
 			"nilai_tasmi_id = ? AND nama_materi = ?",
 			header.ID, detailInput.NamaMateri,
 		).First(&existing).Error
+		if findErr == nil {
+			findErr = applyRowLockIfMySQL(tx).Where("id = ?", existing.ID).First(&existing).Error
+		}
 
 		if isEmpty {
 			if findErr == nil {
@@ -311,11 +341,12 @@ func AutosaveNilaiTasmiDetailHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				savedDetail = &existing
 			} else if errors.Is(findErr, gorm.ErrRecordNotFound) {
-				detailInput.NilaiTasmiID = header.ID
-				if err := tx.Create(&detailInput).Error; err != nil {
+				detailToSave := detailInput
+				detailToSave.NilaiTasmiID = header.ID
+				if err := tx.Create(&detailToSave).Error; err != nil {
 					return err
 				}
-				savedDetail = &detailInput
+				savedDetail = &detailToSave
 			} else {
 				return findErr
 			}
@@ -432,10 +463,13 @@ func resolveTasmiScope(r *http.Request, siswaID, payloadTaID, payloadSemID int, 
 func getOrCreateNilaiTasmiHeader(tx *gorm.DB, scope tasmiScope, createIfMissing bool) (models.NilaiTasmi, error) {
 	var header models.NilaiTasmi
 	err := tx.Where(
-		"siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ? AND tahap = ?",
+		tasmiScopeWhere,
 		scope.SiswaID, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, scope.JenisPenilaian, scope.MataPelajaran, scope.Tahap,
 	).First(&header).Error
 	if err == nil {
+		if lockErr := applyRowLockIfMySQL(tx).Where("id = ?", header.ID).First(&header).Error; lockErr != nil {
+			return header, lockErr
+		}
 		return header, nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -471,10 +505,21 @@ func getOrCreateNilaiTasmiHeader(tx *gorm.DB, scope tasmiScope, createIfMissing 
 			}
 		}
 	}
-	if err := tx.Create(&header).Error; err != nil {
+	if err := tx.Clauses(clause.OnConflict{
+		Columns:   tasmiHeaderConflictCols,
+		DoNothing: true,
+	}).Create(&header).Error; err != nil {
 		return header, err
 	}
-	return header, nil
+
+	var lockedHeader models.NilaiTasmi
+	if err := applyRowLockIfMySQL(tx).Where(
+		tasmiScopeWhere,
+		scope.SiswaID, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, scope.JenisPenilaian, scope.MataPelajaran, scope.Tahap,
+	).First(&lockedHeader).Error; err != nil {
+		return lockedHeader, err
+	}
+	return lockedHeader, nil
 }
 
 func recalculateAndSaveNilaiTasmiHeader(tx *gorm.DB, header *models.NilaiTasmi) error {

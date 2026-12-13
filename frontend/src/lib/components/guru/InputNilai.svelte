@@ -1,6 +1,7 @@
 <script>
   import Icon from '$lib/components/ui/Icon.svelte';
   import { guruState } from '$lib/guruState.svelte.js';
+  import { safeSetOfflineCache } from '$lib/offlineCacheStorage.js';
   import { replaceState } from '$app/navigation';
   import { page } from '$app/stores';
   import { untrack, onMount } from 'svelte';
@@ -38,7 +39,7 @@
   $effect(() => {
     if (typeof window !== 'undefined' && kelasList.length > 0 && sekolahId) {
       const cacheKey = `siakad_offline_kelas_${sekolahId}_${guruState.activeTahunId}_${guruState.activeSemesterId}_${currentTab}`;
-      localStorage.setItem(cacheKey, JSON.stringify(kelasList));
+      safeSetOfflineCache(cacheKey, JSON.stringify(kelasList));
     }
   });
 

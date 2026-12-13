@@ -251,4 +251,137 @@ test.describe('Hardening Hari-H: Draft Status, Flush Kembali, dan Badge Kelas', 
     await expect(page.locator('.student-row', { hasText: 'Siswa Draft Dinamis' })).toContainText('Draft (Belum Lengkap)');
     await expect(page.locator('.student-row', { hasText: 'Siswa Kosong Dinamis' })).toContainText('Belum Dinilai');
   });
+
+  test('pindah antar siswa berturut-turut tidak refetch materi dan indikator berulang kali', async ({ page }) => {
+    const counts = { materi: 0, indikator: 0 };
+
+    await page.addInitScript(() => {
+      if (!sessionStorage.getItem('__seq_init')) {
+        localStorage.clear();
+        localStorage.setItem('siakad_role', 'guru');
+        localStorage.setItem('siakad_active_sekolah_id', '1');
+        localStorage.setItem('siakad_active_ta_id', '2');
+        localStorage.setItem('siakad_active_sem_id', '3');
+        sessionStorage.setItem('__seq_init', '1');
+      }
+    });
+
+    await page.route('http://localhost:8080/api/**', async (route) => {
+      const url = route.request().url();
+      const json = (data, status = 200) =>
+        route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
+
+      if (url.includes('/api/system/status')) return json({ maintenance_mode: false });
+      if (url.includes('/api/me')) {
+        return json({ id: 1, role: 'guru', nama_lengkap: 'Ustadz Uji' });
+      }
+      if (url.includes('/api/guru/me/profil')) {
+        return json({ nama_lengkap: 'Ustadz Uji', akses_sekolah: '{"1":["input_tahfiz"]}' });
+      }
+      if (url.split('?')[0].endsWith('/api/guru/sekolah')) {
+        return json({ data: [{ id: 1, nama_sekolah: 'SD Nawawi', fitur: '["input_tahfiz"]' }] });
+      }
+      if (url.includes('/api/guru/tahun-ajaran')) {
+        return json([
+          {
+            id: 2,
+            nama_tahun: '2026/2027',
+            status: 'Active',
+            semesters: [{ id: 3, tipe_semester: 'Ganjil', status_aktif: true }]
+          }
+        ]);
+      }
+      if (url.includes('/api/guru/me/presensi/')) return json({});
+      if (url.includes('/tahfiz-masal')) {
+        return json([
+          { siswa: { id: 11, nama_lengkap: 'Siswa Pertama', nisn: '1011' }, nilai: null, details: [] },
+          { siswa: { id: 12, nama_lengkap: 'Siswa Kedua', nisn: '1012' }, nilai: null, details: [] }
+        ]);
+      }
+      if (url.includes('/materi-tahfiz')) {
+        counts.materi += 1;
+        return json(JUZ_30_MATERI);
+      }
+      if (url.includes('/tahfiz/indikator')) {
+        counts.indikator += 1;
+        return json({
+          indikator: [
+            { id: 1, kode: 'hafalan', nama: 'Hafalan', skor_min: 0, skor_maks: 5, urutan: 1, aktif: true },
+            { id: 2, kode: 'kelancaran', nama: 'Kelancaran', skor_min: 0, skor_maks: 5, urutan: 2, aktif: true }
+          ]
+        });
+      }
+      if (url.includes('/nilai-tahfiz')) {
+        return json({ nilai: { juz_yang_diujikan: '30', nilai_akhir: 0 }, details: [] });
+      }
+      return json({});
+    });
+
+    await page.goto(
+      '/guru/input-nilai/tahfiz/kelas/1?kelas=Kelas%201&rombel=A&sekolah_id=1&jenis_penilaian=semester&tahun_ajaran_id=2&semester_id=3'
+    );
+    await page.locator('.student-row', { hasText: 'Siswa Pertama' }).locator('a.btn-action').click();
+    await expect(page.locator('[data-cell="0-0"]')).toBeVisible();
+    expect(counts).toEqual({ materi: 1, indikator: 1 });
+
+    await page.locator('.desktop-only .back-button').click();
+    await expect(page).toHaveURL(/\/guru\/input-nilai\/tahfiz\/kelas\/1/);
+
+    await page.locator('.student-row', { hasText: 'Siswa Kedua' }).locator('a.btn-action').click();
+    await expect(page.locator('[data-cell="0-0"]')).toBeVisible();
+    expect(counts).toEqual({ materi: 1, indikator: 1 });
+  });
+
+  test('antrean sync tetap tersimpan saat kuota penuh dan snapshot siswa tersinkron dibersihkan', async ({ page }) => {
+    await setupGuruMock(page, {
+      onRequest: async (req, _route, json) => {
+        if (req.url().includes('/siswa/777/')) {
+          return json({ message: 'Server busy' }, 500);
+        }
+        return false;
+      }
+    });
+    await page.addInitScript(() => {
+      if (!sessionStorage.getItem('__queue_quota_init')) {
+        localStorage.setItem(
+          'siakad_sync_queue',
+          JSON.stringify([{ id: 'q1', url: 'http://localhost:8080/api/guru/siswa/777/nilai-tahfiz/detail', payload: { siswa_id: 777 } }])
+        );
+        localStorage.setItem('siakad_offline_tahfiz_detail_555_semester_2_3', 'old-synced-snapshot');
+        localStorage.setItem('siakad_offline_tahfiz_detail_777_semester_2_3', 'pending-student-snapshot');
+        sessionStorage.setItem('__queue_quota_init', '1');
+      }
+
+      const nativeSetItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key === 'siakad_sync_queue' && this.getItem('siakad_offline_tahfiz_detail_555_semester_2_3')) {
+          throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+        }
+        return nativeSetItem.call(this, key, value);
+      };
+    });
+
+    await page.goto(
+      '/guru/input-nilai/10?nama=Mahya&kelas=1%20-%20A&sekolah_id=1&kelas_id=1&rombel=A&kelas_label=Kelas%201&jenis_penilaian=semester&tahun_ajaran_id=2&semester_id=3'
+    );
+    await expect(page.locator('[data-cell="0-0"]')).toBeVisible();
+
+    await page.locator('[data-cell="0-0"]').fill('5');
+
+    await expect
+      .poll(async () =>
+        page.evaluate(() => ({
+          syncedSnapshot: localStorage.getItem('siakad_offline_tahfiz_detail_555_semester_2_3'),
+          pendingSnapshot: localStorage.getItem('siakad_offline_tahfiz_detail_777_semester_2_3'),
+          hasQ1: (localStorage.getItem('siakad_sync_queue') || '').includes('"q1"'),
+          hasNewSiswa10: (localStorage.getItem('siakad_sync_queue') || '').includes('An-Naba')
+        }))
+      )
+      .toEqual({
+        syncedSnapshot: null,
+        pendingSnapshot: 'pending-student-snapshot',
+        hasQ1: true,
+        hasNewSiswa10: true
+      });
+  });
 });

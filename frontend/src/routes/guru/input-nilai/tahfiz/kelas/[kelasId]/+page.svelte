@@ -4,6 +4,7 @@
   import Icon from '$lib/components/ui/Icon.svelte';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import { getTahfizStudentStatus } from '$lib/components/guru/tahfizSyncHelpers.js';
+  import { safeSetOfflineCache } from '$lib/offlineCacheStorage.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -149,7 +150,7 @@
       siswaList = fetchedList;
 
       if (typeof window !== 'undefined') {
-        localStorage.setItem(cacheKey, JSON.stringify(siswaList));
+        safeSetOfflineCache(cacheKey, JSON.stringify(siswaList));
       }
     } catch (err) {
       if (siswaList.length === 0) {

@@ -5,6 +5,7 @@
   import Icon from '$lib/components/ui/Icon.svelte';
   import SyncIndicator from '$lib/components/ui/SyncIndicator.svelte';
   import { createTahsinSheetSync } from '$lib/components/guru/tahsinSheetSync.js';
+  import { safeSetOfflineCache } from '$lib/offlineCacheStorage.js';
   import { toastStore } from '$lib/toast.svelte.js';
   import { modalStore } from '$lib/modal.svelte.js';
   import { SvelteMap } from 'svelte/reactivity';
@@ -49,20 +50,19 @@
 
   function saveLocalSnapshot() {
     if (typeof window === 'undefined') return;
-    try {
-      localStorage.setItem(
-        detailCacheKey,
-        JSON.stringify({
-          jilidList,
-          allIndikators,
-          headerData,
-          selectedJilid,
-          scoreMap,
-          skorMin,
-          skorMaks
-        })
-      );
-    } catch {}
+    safeSetOfflineCache(
+      detailCacheKey,
+      JSON.stringify({
+        jilidList,
+        allIndikators,
+        headerData,
+        selectedJilid,
+        scoreMap,
+        skorMin,
+        skorMaks
+      }),
+      { allowDetailEviction: true }
+    );
   }
 
   const sheetSync = createTahsinSheetSync({

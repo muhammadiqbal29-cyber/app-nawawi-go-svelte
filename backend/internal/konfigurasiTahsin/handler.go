@@ -19,7 +19,16 @@ import (
 	"siakad-nawawi-be/internal/utils"
 )
 
-var ensureTahsinMutex sync.Mutex
+type ensureTahsinCacheKey struct {
+	db        *gorm.DB
+	sekolahID int
+	taID      int
+}
+
+var (
+	ensureTahsinMutex  sync.Mutex
+	ensuredTahsinCache sync.Map
+)
 
 type indikatorPayload struct {
 	TahunAjaranID int    `json:"tahun_ajaran_id"`
@@ -61,17 +70,36 @@ func GetDefaultTahsinTemplates() []DefaultJilidData {
 
 // EnsureDefaultTahsinTemplate memeriksa dan menginisialisasi template jilid dan indikator bila sekolah belum punya konfigurasi di tahun ajaran lain.
 func EnsureDefaultTahsinTemplate(sekolahID int, taIDs ...int) error {
-	ensureTahsinMutex.Lock()
-	defer ensureTahsinMutex.Unlock()
+	db := database.DB
+	if db == nil || sekolahID <= 0 {
+		return nil
+	}
 
-	taID := database.ResolveTahunAjaranIDFromRequest(database.DB, 0)
+	taID := database.ResolveTahunAjaranIDFromRequest(db, 0)
 	if len(taIDs) > 0 {
 		taID = taIDs[0]
 	}
-	if database.SchoolHasAlquranConfigInOtherYears(database.DB, sekolahID, taID) {
+
+	cacheKey := ensureTahsinCacheKey{db: db, sekolahID: sekolahID, taID: taID}
+	if _, ok := ensuredTahsinCache.Load(cacheKey); ok {
 		return nil
 	}
-	return database.EnsureDefaultTahsinForYear(database.DB, sekolahID, taID)
+
+	ensureTahsinMutex.Lock()
+	defer ensureTahsinMutex.Unlock()
+
+	if _, ok := ensuredTahsinCache.Load(cacheKey); ok {
+		return nil
+	}
+	if database.SchoolHasAlquranConfigInOtherYears(db, sekolahID, taID) {
+		ensuredTahsinCache.Store(cacheKey, struct{}{})
+		return nil
+	}
+	if err := database.EnsureDefaultTahsinForYear(db, sekolahID, taID); err != nil {
+		return err
+	}
+	ensuredTahsinCache.Store(cacheKey, struct{}{})
+	return nil
 }
 
 // GetIndikatorTahsinHandler mengambil daftar indikator penilaian tahsin
@@ -396,23 +424,27 @@ func ResetTemplateTahsinHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	taID := resolveTaID(r, 0)
+	db := database.DB
+	cacheKey := ensureTahsinCacheKey{db: db, sekolahID: sekolahID, taID: taID}
 	ensureTahsinMutex.Lock()
 	defer ensureTahsinMutex.Unlock()
+	ensuredTahsinCache.Delete(cacheKey)
 
 	// Hapus jilid dan indikator pada tahun ajaran terkait untuk sekolah ini
-	if err := database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, taID).Delete(&models.IndikatorTahsin{}).Error; err != nil {
+	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, taID).Delete(&models.IndikatorTahsin{}).Error; err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal menghapus indikator tahsin", err)
 		return
 	}
-	if err := database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, taID).Delete(&models.JilidTahsin{}).Error; err != nil {
+	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, taID).Delete(&models.JilidTahsin{}).Error; err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal menghapus jilid tahsin", err)
 		return
 	}
 
-	if err := database.EnsureDefaultTahsinForYear(database.DB, sekolahID, taID); err != nil {
+	if err := database.EnsureDefaultTahsinForYear(db, sekolahID, taID); err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal menginisialisasi template tahsin", err)
 		return
 	}
+	ensuredTahsinCache.Store(cacheKey, struct{}{})
 
 	logger.LogGuruAction(r.Context(), sekolahID, "Konfigurasi Tahsin", "Reset Template", "Mengembalikan indikator tahsin ke template standar", r.RemoteAddr, r.UserAgent())
 

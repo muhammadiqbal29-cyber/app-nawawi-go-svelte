@@ -198,12 +198,15 @@ func calculateNilaiTahsinHeader(header *models.NilaiTahsin, details []models.Nil
 
 func getOrCreateNilaiTahsinHeader(tx *gorm.DB, scope tahsinScope, createIfMissing bool) (models.NilaiTahsin, error) {
 	var header models.NilaiTahsin
-	err := applyRowLockIfMySQL(tx).Where(
+	err := tx.Where(
 		tahsinScopeWhere,
 		scope.SiswaID, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, scope.JenisPenilaian, scope.MataPelajaran,
 	).First(&header).Error
 
 	if err == nil {
+		if lockErr := applyRowLockIfMySQL(tx).Where("id = ?", header.ID).First(&header).Error; lockErr != nil {
+			return models.NilaiTahsin{}, lockErr
+		}
 		return header, nil
 	}
 

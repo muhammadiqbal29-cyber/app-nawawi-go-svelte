@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -389,5 +390,64 @@ func TestGuruAuthorization(t *testing.T) {
 	handler.ServeHTTP(rrNoAccess, reqNoAccess)
 	if rrNoAccess.Code != http.StatusForbidden {
 		t.Errorf("Guru tanpa akses seharusnya 403 Forbidden, didapat %d", rrNoAccess.Code)
+	}
+}
+
+func TestConcurrentEnsureDefaultTahsinTemplateAndReset(t *testing.T) {
+	setupTestDB()
+	sekolah := createTestSekolah(t)
+	ta := models.TahunAjaran{NamaTahun: "2026/2027", TahunAwal: 2026, TahunAkhir: 2027, Status: "Active"}
+	if err := database.DB.Create(&ta).Error; err != nil {
+		t.Fatalf("gagal membuat tahun ajaran: %v", err)
+	}
+
+	const workers = 20
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers)
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if err := EnsureDefaultTahsinTemplate(sekolah.ID, ta.ID); err != nil {
+				errCh <- err
+			}
+		}()
+	}
+
+	close(start)
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Fatalf("EnsureDefaultTahsinTemplate konkuren error: %v", err)
+	}
+
+	var jilidCount int64
+	database.DB.Model(&models.JilidTahsin{}).Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolah.ID, ta.ID).Count(&jilidCount)
+	if jilidCount != 6 {
+		t.Fatalf("diharapkan tepat 6 jilid setelah 20 panggilan konkuren, didapat %d", jilidCount)
+	}
+
+	// Hit cache fast-path setelah inisialisasi
+	if err := EnsureDefaultTahsinTemplate(sekolah.ID, ta.ID); err != nil {
+		t.Fatalf("EnsureDefaultTahsinTemplate cached call error: %v", err)
+	}
+
+	// Reset harus tetap mengembalikan 6 jilid standar tanpa terganggu cache
+	req, _ := http.NewRequest("POST", "/api/guru/sekolah/"+strconv.Itoa(sekolah.ID)+"/tahsin/reset?tahun_ajaran_id="+strconv.Itoa(ta.ID), nil)
+	req = mux.SetURLVars(req, map[string]string{"sekolah_id": strconv.Itoa(sekolah.ID)})
+	req = withAdminContext(req)
+	rr := httptest.NewRecorder()
+	ResetTemplateTahsinHandler(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("ResetTemplateTahsinHandler diharapkan 200, didapat %d: %s", rr.Code, rr.Body.String())
+	}
+
+	database.DB.Model(&models.JilidTahsin{}).Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolah.ID, ta.ID).Count(&jilidCount)
+	if jilidCount != 6 {
+		t.Fatalf("diharapkan tepat 6 jilid setelah reset, didapat %d", jilidCount)
 	}
 }

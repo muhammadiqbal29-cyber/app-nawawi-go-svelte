@@ -153,12 +153,13 @@ func GetNilaiByKelasHandler(w http.ResponseWriter, r *http.Request) {
 				return db.Order("juz ASC, id ASC")
 			}).Where("tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND siswa_id IN ?", taID, semID, jenisPenilaian, siswaIDs).
 				Find(&tahfizList).Error; err == nil {
+				kriteriaCache := make(map[kriteriaCacheKey][]models.KriteriaPenilaianItem)
 				for i := range tahfizList {
 					n := &tahfizList[i]
 					if !hasScoredTahfizData(n.Details, n.SambungAyat) {
 						continue
 					}
-					_ = syncSemesterTahfizHeaderIfStale(database.DB, n)
+					_ = syncSemesterTahfizHeaderIfStale(database.DB, n, kriteriaCache)
 					key := strconv.Itoa(n.SiswaID) + "_" + n.MataPelajaran
 					nilaiMap[key] = *n
 					nilaiMap[strconv.Itoa(n.SiswaID)+"_TahfizV1"] = *n

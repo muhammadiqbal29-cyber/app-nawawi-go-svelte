@@ -10,6 +10,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/logger"
 	"siakad-nawawi-be/internal/models"
@@ -24,6 +25,30 @@ type tahfizScope struct {
 	SemesterID     int
 	JenisPenilaian string
 	MataPelajaran  string
+}
+
+const tahfizScopeWhere = "siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?"
+
+var tahfizHeaderConflictCols = []clause.Column{
+	{Name: "siswa_id"},
+	{Name: "sekolah_id"},
+	{Name: "tahun_ajaran_id"},
+	{Name: "semester_id"},
+	{Name: "jenis_penilaian"},
+	{Name: "mata_pelajaran"},
+}
+
+func runTahfizTx(scope tahfizScope, fn func(tx *gorm.DB) error) error {
+	return runScopedTx(
+		fn,
+		"tahfiz",
+		strconv.Itoa(scope.SiswaID),
+		strconv.Itoa(scope.SekolahID),
+		strconv.Itoa(scope.TahunAjaranID),
+		strconv.Itoa(scope.SemesterID),
+		scope.JenisPenilaian,
+		scope.MataPelajaran,
+	)
 }
 
 type tahfizDetailPayload struct {
@@ -146,7 +171,7 @@ func SetJuzTahfizHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var header models.NilaiTahfiz
-	err := database.DB.Transaction(func(tx *gorm.DB) error {
+	err := runTahfizTx(scope, func(tx *gorm.DB) error {
 		h, err := getOrCreateNilaiTahfizHeader(tx, scope, true)
 		if err != nil {
 			return err
@@ -261,7 +286,7 @@ func SaveSambungAyatTahfizHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	savedItems := make([]models.NilaiTahfizSambungAyat, 0, len(normalizedOrder))
-	err = database.DB.Transaction(func(tx *gorm.DB) error {
+	err = runTahfizTx(scope, func(tx *gorm.DB) error {
 		header, err := getOrCreateNilaiTahfizHeader(tx, scope, len(normalizedOrder) > 0)
 		if err != nil {
 			return err
@@ -458,7 +483,7 @@ func AutosaveNilaiTahfizDetailHandler(w http.ResponseWriter, r *http.Request) {
 	var savedDetail *models.NilaiTahfizDetail
 	var header models.NilaiTahfiz
 
-	err = database.DB.Transaction(func(tx *gorm.DB) error {
+	err = runTahfizTx(scope, func(tx *gorm.DB) error {
 		header, err = getOrCreateNilaiTahfizHeader(tx, scope, !isEmpty)
 		if err != nil {
 			return err
@@ -472,6 +497,9 @@ func AutosaveNilaiTahfizDetailHandler(w http.ResponseWriter, r *http.Request) {
 			"nilai_tahfiz_id = ? AND nama_materi = ?",
 			header.ID, detailInput.NamaMateri,
 		).First(&existing).Error
+		if findErr == nil {
+			findErr = applyRowLockIfMySQL(tx).Where("id = ?", existing.ID).First(&existing).Error
+		}
 
 		if isEmpty {
 			if findErr == nil {
@@ -505,11 +533,12 @@ func AutosaveNilaiTahfizDetailHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				savedDetail = &existing
 			} else if errors.Is(findErr, gorm.ErrRecordNotFound) {
-				detailInput.NilaiTahfizID = header.ID
-				if err := tx.Create(&detailInput).Error; err != nil {
+				detailToSave := detailInput
+				detailToSave.NilaiTahfizID = header.ID
+				if err := tx.Create(&detailToSave).Error; err != nil {
 					return err
 				}
-				savedDetail = &detailInput
+				savedDetail = &detailToSave
 			} else {
 				return findErr
 			}
@@ -634,10 +663,13 @@ func resolveTahfizScope(r *http.Request, siswaID int, payload tahfizDetailPayloa
 func getOrCreateNilaiTahfizHeader(tx *gorm.DB, scope tahfizScope, createIfMissing bool) (models.NilaiTahfiz, error) {
 	var header models.NilaiTahfiz
 	err := tx.Where(
-		"siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND mata_pelajaran = ?",
+		tahfizScopeWhere,
 		scope.SiswaID, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, scope.JenisPenilaian, scope.MataPelajaran,
 	).First(&header).Error
 	if err == nil {
+		if lockErr := applyRowLockIfMySQL(tx).Where("id = ?", header.ID).First(&header).Error; lockErr != nil {
+			return header, lockErr
+		}
 		return header, nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -671,10 +703,21 @@ func getOrCreateNilaiTahfizHeader(tx *gorm.DB, scope tahfizScope, createIfMissin
 			}
 		}
 	}
-	if err := tx.Create(&header).Error; err != nil {
+	if err := tx.Clauses(clause.OnConflict{
+		Columns:   tahfizHeaderConflictCols,
+		DoNothing: true,
+	}).Create(&header).Error; err != nil {
 		return header, err
 	}
-	return header, nil
+
+	var lockedHeader models.NilaiTahfiz
+	if err := applyRowLockIfMySQL(tx).Where(
+		tahfizScopeWhere,
+		scope.SiswaID, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, scope.JenisPenilaian, scope.MataPelajaran,
+	).First(&lockedHeader).Error; err != nil {
+		return lockedHeader, err
+	}
+	return lockedHeader, nil
 }
 
 func resolveTahfizJuzAndPembagi(tx *gorm.DB, sekolahID, taID int, jenisPenilaian string, juzYangDiujikan *string, pembagi *int) map[int]bool {
@@ -758,12 +801,16 @@ func recalculateAndSaveNilaiTahfizHeader(tx *gorm.DB, header *models.NilaiTahfiz
 		}).Error
 }
 
-func syncSemesterTahfizHeaderIfStale(db *gorm.DB, header *models.NilaiTahfiz) error {
+func syncSemesterTahfizHeaderIfStale(db *gorm.DB, header *models.NilaiTahfiz, caches ...map[kriteriaCacheKey][]models.KriteriaPenilaianItem) error {
 	if db == nil || header == nil || header.ID == 0 {
 		return nil
 	}
+	var cache map[kriteriaCacheKey][]models.KriteriaPenilaianItem
+	if len(caches) > 0 {
+		cache = caches[0]
+	}
 	if header.JenisPenilaian == JenisPenilaianKelulusan || header.PembaginYangDigunakan <= 0 {
-		syncHeaderPredikat(db, &models.NilaiTahfiz{}, header.ID, header.SekolahID, header.TahunAjaranID, header.JenisPenilaian, header.JumlahMateri, header.NilaiAkhir, &header.Predikat, nil)
+		syncHeaderPredikat(db, &models.NilaiTahfiz{}, header.ID, header.SekolahID, header.TahunAjaranID, header.JenisPenilaian, header.JumlahMateri, header.NilaiAkhir, &header.Predikat, cache)
 		return nil
 	}
 	return db.Transaction(func(tx *gorm.DB) error {

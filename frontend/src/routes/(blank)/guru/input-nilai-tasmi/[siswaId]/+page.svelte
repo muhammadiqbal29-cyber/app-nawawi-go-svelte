@@ -6,6 +6,8 @@
   import Icon from '$lib/components/ui/Icon.svelte';
   import SyncIndicator from '$lib/components/ui/SyncIndicator.svelte';
   import { syncManager } from '$lib/syncManager.svelte.js';
+  import { safeSetOfflineCache } from '$lib/offlineCacheStorage.js';
+  import { fetchTahfizMasterConfig } from '$lib/components/guru/alquranMasterCache.js';
   import { modalStore } from '$lib/modal.svelte.js';
   import {
     flushAndLeaveSheet,
@@ -159,15 +161,19 @@
   $effect(() => {
     if (typeof window !== 'undefined' && allRows.length > 0) {
       const cacheKey = `siakad_offline_tasmi_detail_${siswaId}_${jenisPenilaian}_${tahunAjaranId || ''}_${semesterId || ''}_tahap${tahap}`;
-      localStorage.setItem(cacheKey, JSON.stringify({
-        allRows,
-        rows,
-        selectedJuz,
-        indikators,
-        tahap,
-        lastSavedSummary,
-        showJuzSelection
-      }));
+      safeSetOfflineCache(
+        cacheKey,
+        JSON.stringify({
+          allRows,
+          rows,
+          selectedJuz,
+          indikators,
+          tahap,
+          lastSavedSummary,
+          showJuzSelection
+        }),
+        { allowDetailEviction: true }
+      );
     }
   });
 
@@ -236,20 +242,15 @@
     }
 
     try {
-      // 1. Fetch daftar materi aktif & indikator aktif dari backend (scoped per tahun ajaran)
-      const taQuery = tahunAjaranId ? `&tahun_ajaran_id=${tahunAjaranId}` : '';
-      const [materiRes, indRes] = await Promise.all([
-        fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz${tahunAjaranId ? `?tahun_ajaran_id=${tahunAjaranId}` : ''}`, { credentials: 'include' }),
-        fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahfiz/indikator?aktif=true${taQuery}`, { credentials: 'include' })
-      ]);
-      if (!materiRes.ok) {
-        const body = await materiRes.json().catch(() => ({}));
-        throw new Error(body.message || 'Gagal memuat daftar materi.');
-      }
-      const materiData = await materiRes.json();
+      // 1. Fetch daftar materi aktif & indikator aktif (cache in-memory 5 menit antar siswa di sesi yang sama)
+      const { materiData, materiFromCache, indData, indFromCache } = await fetchTahfizMasterConfig({
+        apiUrl,
+        sekolahId,
+        tahunAjaranId,
+        isKelulusanMateri: false
+      });
       const cacheScope = `${sekolahId}_${tahunAjaranId || 'active'}`;
-      if (indRes.ok) {
-        const indData = await indRes.json().catch(() => ({}));
+      if (indData) {
         if (indData?.is_configured === false) {
           indikators = [];
           materiTidakAda = !materiData || materiData.length === 0;
@@ -258,8 +259,8 @@
         }
         if (Array.isArray(indData?.indikator) && indData.indikator.length > 0) {
           indikators = indData.indikator;
-          if (typeof window !== 'undefined') {
-            localStorage.setItem(`siakad_offline_indikator_tahfiz_${cacheScope}`, JSON.stringify(indikators));
+          if (typeof window !== 'undefined' && !indFromCache) {
+            safeSetOfflineCache(`siakad_offline_indikator_tahfiz_${cacheScope}`, JSON.stringify(indikators));
           }
         }
       }
@@ -267,6 +268,10 @@
       if (!materiData || materiData.length === 0) {
         materiTidakAda = true;
         return;
+      }
+
+      if (typeof window !== 'undefined' && !materiFromCache) {
+        safeSetOfflineCache(`siakad_offline_materi_tahfiz_${cacheScope}`, JSON.stringify(materiData));
       }
 
       // Collect available Juz
@@ -316,7 +321,11 @@
       await loadNilaiTasmi();
 
     } catch (err) {
-      loadError = err.message || 'Gagal memuat halaman.';
+      if (allRows.length > 0) {
+        loadError = '';
+      } else {
+        loadError = err.message || 'Gagal memuat halaman.';
+      }
     } finally {
       loading = false;
     }
@@ -397,6 +406,10 @@
         showJuzSelection = true;
       }
     } catch (err) {
+      if (allRows.length > 0) {
+        loadError = '';
+        return;
+      }
       loadError = err.message || 'Gagal memuat nilai tasmi.';
     }
   }

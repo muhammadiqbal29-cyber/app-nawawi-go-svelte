@@ -3,6 +3,7 @@
   import { page } from '$app/stores';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import { safeSetOfflineCache } from '$lib/offlineCacheStorage.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -84,7 +85,7 @@
       }));
       
       if (typeof window !== 'undefined') {
-        localStorage.setItem(cacheKey, JSON.stringify({ siswaList, nilaiMap }));
+        safeSetOfflineCache(cacheKey, JSON.stringify({ siswaList, nilaiMap }));
       }
     } catch (err) {
       if (siswaList.length === 0) {

@@ -1,4 +1,5 @@
 import { toastStore } from './toast.svelte.js';
+import { ensureSyncQueueStorageSpace, isQuotaError } from './offlineCacheStorage.js';
 import {
   SYNC_FETCH_TIMEOUT_MS,
   computeRetryBackoffMs,
@@ -112,10 +113,18 @@ class SyncManager {
 
   saveQueue() {
     if (typeof window !== 'undefined') {
+      const serialized = JSON.stringify(this.queue);
       try {
-        localStorage.setItem('siakad_sync_queue', JSON.stringify(this.queue));
+        localStorage.setItem('siakad_sync_queue', serialized);
       } catch (err) {
-        if (err.name === 'QuotaExceededError' || err.code === 22) {
+        if (isQuotaError(err)) {
+          ensureSyncQueueStorageSpace('siakad_sync_queue');
+          try {
+            localStorage.setItem('siakad_sync_queue', serialized);
+            return;
+          } catch {
+            // Fall through to user alert if storage stays completely exhausted
+          }
           this.lastError = 'Memori perangkat penuh! Data cadangan lokal gagal disimpan.';
           toastStore.show(
             'Memori penyimpanan perangkat penuh. Harap hapus beberapa file agar nilai offline tidak hilang.',

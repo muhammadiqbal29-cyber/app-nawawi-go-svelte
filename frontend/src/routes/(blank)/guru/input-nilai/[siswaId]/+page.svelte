@@ -7,6 +7,7 @@
   import SyncIndicator from '$lib/components/ui/SyncIndicator.svelte';
   import { syncManager } from '$lib/syncManager.svelte.js';
   import { safeSetOfflineCache } from '$lib/offlineCacheStorage.js';
+  import { fetchTahfizMasterConfig } from '$lib/components/guru/alquranMasterCache.js';
   import { modalStore } from '$lib/modal.svelte.js';
   import {
     flushAndLeaveSheet,
@@ -208,7 +209,8 @@
           sambungAyatList,
           lastSavedSummary,
           showJuzSelection
-        })
+        }),
+        { allowDetailEviction: true }
       );
     }
   });
@@ -278,23 +280,15 @@
     }
 
     try {
-      // 1. Fetch daftar materi & indikator aktif dari backend (scoped per tahun ajaran)
-      const taQuery = tahunAjaranId ? `&tahun_ajaran_id=${tahunAjaranId}` : '';
-      const endpoint = isKelulusan
-        ? `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz?jenis_penilaian=kelulusan${taQuery}`
-        : `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz${tahunAjaranId ? `?tahun_ajaran_id=${tahunAjaranId}` : ''}`;
-      const [materiRes, indRes] = await Promise.all([
-        fetch(endpoint, { credentials: 'include' }),
-        fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahfiz/indikator?aktif=true${taQuery}`, { credentials: 'include' })
-      ]);
-      if (!materiRes.ok) {
-        const body = await materiRes.json().catch(() => ({}));
-        throw new Error(body.message || 'Gagal memuat daftar materi.');
-      }
-      const materiData = await materiRes.json();
+      // 1. Fetch daftar materi & indikator aktif (cache in-memory 5 menit antar siswa di sesi yang sama)
+      const { materiData, materiFromCache, indData, indFromCache } = await fetchTahfizMasterConfig({
+        apiUrl,
+        sekolahId,
+        tahunAjaranId,
+        isKelulusanMateri: isKelulusan
+      });
       const cacheScope = `${sekolahId}_${tahunAjaranId || 'active'}`;
-      if (indRes.ok) {
-        const indData = await indRes.json().catch(() => ({}));
+      if (indData) {
         if (indData?.is_configured === false) {
           indikators = [];
           materiTidakAda = !materiData || materiData.length === 0;
@@ -303,7 +297,7 @@
         }
         if (Array.isArray(indData?.indikator) && indData.indikator.length > 0) {
           indikators = indData.indikator;
-          if (typeof window !== 'undefined') {
+          if (typeof window !== 'undefined' && !indFromCache) {
             safeSetOfflineCache(`siakad_offline_indikator_tahfiz_${cacheScope}`, JSON.stringify(indikators));
           }
         }
@@ -317,7 +311,7 @@
         return;
       }
 
-      if (typeof window !== 'undefined' && !isKelulusan) {
+      if (typeof window !== 'undefined' && !isKelulusan && !materiFromCache) {
         safeSetOfflineCache(`siakad_offline_materi_tahfiz_${cacheScope}`, JSON.stringify(materiData));
       }
 
