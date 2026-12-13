@@ -148,17 +148,33 @@
 
   let showUpdateToast = $state(false);
 
+  let lastVersionCheckAt = 0;
+
   $effect(() => {
-    const interval = setInterval(async () => {
+    const checkVersion = async () => {
+      const now = Date.now();
+      if (now - lastVersionCheckAt < 60 * 1000) return;
+      lastVersionCheckAt = now;
       try {
         const isUpdate = await updated.check();
         if (isUpdate) showUpdateToast = true;
       } catch {
         // Abaikan error pengecekan update berkala
       }
-    }, 15 * 60 * 1000);
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkVersion();
+      }
+    };
+    checkVersion();
+    document.addEventListener('visibilitychange', handleVisibility);
+    const interval = setInterval(checkVersion, 15 * 60 * 1000);
 
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   });
 
   $effect(() => {
@@ -167,7 +183,7 @@
     const semId = guruState.activeSemesterId;
     const akses = sekolahId ? guruState.aksesMap[sekolahId] : null;
     if (sekolahId && taId && semId && Array.isArray(akses) && akses.length > 0) {
-      untrack(() => startPrecache());
+      untrack(() => startPrecache(currentPath));
     }
   });
 

@@ -335,7 +335,7 @@ test.describe('Hardening Hari-H: Draft Status, Flush Kembali, dan Badge Kelas', 
   test('antrean sync tetap tersimpan saat kuota penuh dan snapshot siswa tersinkron dibersihkan', async ({ page }) => {
     await setupGuruMock(page, {
       onRequest: async (req, _route, json) => {
-        if (req.url().includes('/siswa/777/')) {
+        if (req.url().includes('/nilai-tahfiz/detail')) {
           return json({ message: 'Server busy' }, 500);
         }
         return false;
@@ -383,5 +383,120 @@ test.describe('Hardening Hari-H: Draft Status, Flush Kembali, dan Badge Kelas', 
         hasQ1: true,
         hasNewSiswa10: true
       });
+  });
+
+  test('antrean sync siswa yang error 500 tidak memblokir simpan siswa berikutnya', async ({ page }) => {
+    const savedSiswa10 = [];
+    await setupGuruMock(page, {
+      onRequest: async (req, _route, json) => {
+        const url = req.url();
+        if (url.includes('/siswa/777/')) {
+          return json({ message: 'Simulasi server 500 pada siswa 777' }, 500);
+        }
+        if (url.includes('/siswa/10/nilai-tahfiz/detail') && req.method() === 'POST') {
+          savedSiswa10.push(req.postDataJSON());
+          return json({ nilai: { juz_yang_diujikan: '30', nilai_akhir: 100 }, detail: {} });
+        }
+        return false;
+      }
+    });
+
+    await page.addInitScript(() => {
+      if (!sessionStorage.getItem('__lane_isolation_init')) {
+        localStorage.setItem(
+          'siakad_sync_queue',
+          JSON.stringify([
+            {
+              id: 'err-777',
+              url: 'http://localhost:8080/api/guru/siswa/777/nilai-tahfiz/detail',
+              payload: { siswa_id: 777, nama_materi: 'An-Naba' }
+            }
+          ])
+        );
+        sessionStorage.setItem('__lane_isolation_init', '1');
+      }
+    });
+
+    await page.goto(
+      '/guru/input-nilai/10?nama=Mahya&kelas=1%20-%20A&sekolah_id=1&kelas_id=1&rombel=A&kelas_label=Kelas%201&jenis_penilaian=semester&tahun_ajaran_id=2&semester_id=3'
+    );
+    await expect(page.locator('[data-cell="0-0"]')).toBeVisible();
+
+    await page.locator('[data-cell="0-0"]').fill('5');
+
+    await expect.poll(() => savedSiswa10.length, { timeout: 5000 }).toBeGreaterThan(0);
+    const remainingQueue = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem('siakad_sync_queue') || '[]')
+    );
+    expect(remainingQueue.some((q) => q.id === 'err-777')).toBe(true);
+    expect(remainingQueue.some((q) => Number(q?.payload?.siswa_id) === 10)).toBe(false);
+  });
+
+  test('precache di rute Paket Al-Quran tidak mengunduh Diniyah atau Keseharian', async ({ page }) => {
+    const calledUrls = [];
+
+    await page.addInitScript(() => {
+      if (!sessionStorage.getItem('__precache_scope_init')) {
+        localStorage.clear();
+        localStorage.setItem('siakad_role', 'guru');
+        localStorage.setItem('siakad_active_sekolah_id', '1');
+        localStorage.setItem('siakad_active_ta_id', '2');
+        localStorage.setItem('siakad_active_sem_id', '3');
+        sessionStorage.setItem('__precache_scope_init', '1');
+      }
+    });
+
+    await page.route('http://localhost:8080/api/**', async (route) => {
+      const url = route.request().url();
+      calledUrls.push(url);
+      const json = (data) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
+
+      if (url.includes('/api/system/status')) return json({ maintenance_mode: false });
+      if (url.includes('/api/me')) return json({ id: 1, role: 'guru', nama_lengkap: 'Ustadz Uji' });
+      if (url.includes('/api/guru/me/profil')) {
+        return json({
+          nama_lengkap: 'Ustadz Uji',
+          akses_sekolah: '{"1":["input_diniyah","rapor_keseharian","input_tahfiz","input_tahsin"]}'
+        });
+      }
+      if (url.split('?')[0].endsWith('/api/guru/sekolah')) {
+        return json({
+          data: [
+            {
+              id: 1,
+              nama_sekolah: 'SD Nawawi',
+              fitur: '["input_diniyah","rapor_keseharian","input_tahfiz","input_tahsin"]'
+            }
+          ]
+        });
+      }
+      if (url.includes('/api/guru/tahun-ajaran')) {
+        return json([
+          {
+            id: 2,
+            nama_tahun: '2026/2027',
+            status: 'Active',
+            semesters: [{ id: 3, tipe_semester: 'Ganjil', status_aktif: true }]
+          }
+        ]);
+      }
+      if (url.includes('/api/guru/me/presensi/')) return json({});
+      if (url.includes('/api/guru/sekolah/1/kelas')) {
+        return json([{ id: 1, nama_kelas: '1', rombel: 'A', jumlah_siswa: 1 }]);
+      }
+      if (url.includes('/materi-tahfiz')) return json(JUZ_30_MATERI);
+      if (url.includes('/tahfiz/indikator')) return json({ indikator: [] });
+      if (url.includes('/tahfiz-masal')) return json([]);
+      return json([]);
+    });
+
+    await page.goto('/guru/input-nilai/tahfiz', { waitUntil: 'networkidle' });
+    await expect
+      .poll(() => calledUrls.some((u) => u.includes('/tahfiz-masal')), { timeout: 6000 })
+      .toBe(true);
+
+    expect(calledUrls.some((u) => u.includes('/mapel-diniyah') || u.includes('/nilai-diniyah'))).toBe(false);
+    expect(calledUrls.some((u) => u.includes('/keseharian/'))).toBe(false);
   });
 });

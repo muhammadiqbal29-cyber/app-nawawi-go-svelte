@@ -1,9 +1,12 @@
+import { SvelteSet } from 'svelte/reactivity';
 import { toastStore } from './toast.svelte.js';
 import { ensureSyncQueueStorageSpace, isQuotaError } from './offlineCacheStorage.js';
 import {
   SYNC_FETCH_TIMEOUT_MS,
   computeRetryBackoffMs,
   fetchWithTimeout,
+  findNextReadyQueueItem,
+  getQueueLaneKey,
   upsertQueueItem
 } from './syncQueueCore.js';
 
@@ -17,6 +20,7 @@ class SyncManager {
 
   activeItemId = null;
   nextRetryAt = 0;
+  laneBackoff = new Map();
   ackListeners = new Set();
   drainWaiters = new Set();
 
@@ -26,8 +30,7 @@ class SyncManager {
 
       window.addEventListener('online', () => {
         this.isOffline = false;
-        this.nextRetryAt = 0;
-        this.consecutiveErrors = 0;
+        this.resetBackoff();
         this.processQueue();
       });
 
@@ -40,7 +43,7 @@ class SyncManager {
         if (document.visibilityState === 'visible') {
           this.isOffline = typeof navigator !== 'undefined' ? !navigator.onLine : false;
           if (!this.isOffline && !this.isUnauthorized && this.queue.length > 0) {
-            this.nextRetryAt = 0;
+            this.resetBackoff();
             this.processQueue();
           }
         }
@@ -138,6 +141,30 @@ class SyncManager {
     }
   }
 
+  resetBackoff(lane = null) {
+    if (lane) {
+      this.laneBackoff.delete(lane);
+      this.nextRetryAt = this.computeNextLaneRetryAt();
+      if (this.laneBackoff.size === 0) {
+        this.consecutiveErrors = 0;
+      }
+      return;
+    }
+    this.laneBackoff.clear();
+    this.nextRetryAt = 0;
+    this.consecutiveErrors = 0;
+  }
+
+  computeNextLaneRetryAt() {
+    let earliest = 0;
+    for (const entry of this.laneBackoff.values()) {
+      if (entry?.retryAt > 0 && (earliest === 0 || entry.retryAt < earliest)) {
+        earliest = entry.retryAt;
+      }
+    }
+    return earliest;
+  }
+
   enqueue(url, payload, options = {}) {
     const item = {
       id: Date.now() + Math.random().toString(36).substr(2, 9),
@@ -149,6 +176,7 @@ class SyncManager {
 
     this.queue = upsertQueueItem(this.queue, item, this.activeItemId);
     this.saveQueue();
+    this.laneBackoff.delete(getQueueLaneKey(item));
     this.nextRetryAt = 0;
     this.processQueue();
     return item.id;
@@ -167,13 +195,13 @@ class SyncManager {
         timestamp: Date.now()
       };
       this.queue = upsertQueueItem(this.queue, item, this.activeItemId);
+      this.laneBackoff.delete(getQueueLaneKey(item));
       added += 1;
     }
     if (added > 0) {
       this.saveQueue();
       this.isUnauthorized = false;
-      this.nextRetryAt = 0;
-      this.consecutiveErrors = 0;
+      this.resetBackoff();
       this.processQueue();
     }
     return added;
@@ -193,8 +221,7 @@ class SyncManager {
       this.queue = [];
     }
     this.isUnauthorized = false;
-    this.nextRetryAt = 0;
-    this.consecutiveErrors = 0;
+    this.resetBackoff();
     if (this.queue.length > 0 && !this.isOffline) {
       this.processQueue();
     }
@@ -227,8 +254,7 @@ class SyncManager {
   retrySync() {
     this.isUnauthorized = false;
     this.lastError = null;
-    this.nextRetryAt = 0;
-    this.consecutiveErrors = 0;
+    this.resetBackoff();
     if (typeof navigator !== 'undefined') {
       this.isOffline = !navigator.onLine;
     }
@@ -242,7 +268,7 @@ class SyncManager {
     if (this.queue.length === 0) return true;
     if (this.isOffline || this.isUnauthorized) return false;
 
-    this.nextRetryAt = 0;
+    this.resetBackoff();
     this.processQueue();
 
     return new Promise((resolve) => {
@@ -279,11 +305,14 @@ class SyncManager {
 
     this.isSyncing = true;
     this.lastError = null;
+    const blockedLanes = new SvelteSet();
 
     try {
       while (this.queue.length > 0) {
         if (this.isOffline || this.isUnauthorized) break;
-        const item = this.queue[0];
+        const item = findNextReadyQueueItem(this.queue, blockedLanes, this.laneBackoff);
+        if (!item) break;
+        const lane = getQueueLaneKey(item);
         this.activeItemId = item.id;
 
         try {
@@ -337,9 +366,14 @@ class SyncManager {
               data = null;
             }
             this.removeById(item.id);
-            this.consecutiveErrors = 0;
-            this.nextRetryAt = 0;
-            this.lastError = null;
+            this.laneBackoff.delete(lane);
+            if (this.laneBackoff.size === 0) {
+              this.consecutiveErrors = 0;
+              this.nextRetryAt = 0;
+              this.lastError = null;
+            } else {
+              this.nextRetryAt = this.computeNextLaneRetryAt();
+            }
             this.emitAck({
               id: item.id,
               ok: true,
@@ -361,8 +395,9 @@ class SyncManager {
               // ignore non-json body
             }
             this.lastError = serverMsg;
-            this.consecutiveErrors = 0;
-            this.nextRetryAt = 0;
+            this.laneBackoff.delete(lane);
+            this.consecutiveErrors = this.laneBackoff.size === 0 ? 0 : this.consecutiveErrors;
+            this.nextRetryAt = this.computeNextLaneRetryAt();
             toastStore.show(`Gagal sinkronisasi ke server: ${serverMsg}`, 'error', 6000);
             this.removeById(item.id);
             this.emitAck({
@@ -376,8 +411,12 @@ class SyncManager {
               error: serverMsg
             });
           } else {
+            const laneErrors = (this.laneBackoff.get(lane)?.consecutiveErrors || 0) + 1;
+            const retryAt = Date.now() + computeRetryBackoffMs(laneErrors);
+            this.laneBackoff.set(lane, { consecutiveErrors: laneErrors, retryAt });
+            blockedLanes.add(lane);
             this.consecutiveErrors += 1;
-            this.nextRetryAt = Date.now() + computeRetryBackoffMs(this.consecutiveErrors);
+            this.nextRetryAt = this.computeNextLaneRetryAt();
             this.lastError = `Server sibuk (${res.status}). Mencoba ulang otomatis...`;
             this.emitAck({
               id: item.id,
@@ -389,7 +428,7 @@ class SyncManager {
               method: fetchOptions.method,
               error: this.lastError
             });
-            break;
+            continue;
           }
         } catch (err) {
           const browserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -397,8 +436,12 @@ class SyncManager {
           if (browserOffline) {
             this.lastError = 'Perangkat sedang offline. Menunggu koneksi...';
           } else {
+            const laneErrors = (this.laneBackoff.get(lane)?.consecutiveErrors || 0) + 1;
+            const retryAt = Date.now() + computeRetryBackoffMs(laneErrors);
+            this.laneBackoff.set(lane, { consecutiveErrors: laneErrors, retryAt });
+            blockedLanes.add(lane);
             this.consecutiveErrors += 1;
-            this.nextRetryAt = Date.now() + computeRetryBackoffMs(this.consecutiveErrors);
+            this.nextRetryAt = this.computeNextLaneRetryAt();
             this.lastError =
               err?.name === 'AbortError'
                 ? 'Koneksi ke server lambat (timeout). Mencoba ulang otomatis...'
@@ -414,7 +457,8 @@ class SyncManager {
             method: item.options?.method || 'POST',
             error: this.lastError
           });
-          break;
+          if (browserOffline) break;
+          continue;
         } finally {
           this.activeItemId = null;
         }
@@ -423,6 +467,11 @@ class SyncManager {
       }
     } finally {
       this.activeItemId = null;
+      if (this.queue.length === 0) {
+        this.resetBackoff();
+      } else if (this.laneBackoff.size > 0 && this.nextRetryAt === 0) {
+        this.nextRetryAt = this.computeNextLaneRetryAt();
+      }
       this.isSyncing = false;
       this.resolveDrainWaiters();
     }

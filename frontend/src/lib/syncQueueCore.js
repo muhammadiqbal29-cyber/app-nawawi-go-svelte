@@ -20,6 +20,38 @@ export function computeRetryBackoffMs(consecutiveErrors) {
   return Math.min(15000, 3000 * Math.pow(2, errCount - 1));
 }
 
+export function getQueueLaneKey(item) {
+  if (item?.payload?.siswa_id != null && item.payload.siswa_id !== '') {
+    return `siswa:${item.payload.siswa_id}`;
+  }
+  if (typeof item?.url === 'string') {
+    const match = item.url.match(/\/siswa\/(\d+)\b/);
+    if (match?.[1]) return `siswa:${match[1]}`;
+    return `url:${item.url.split('?')[0]}`;
+  }
+  return 'default';
+}
+
+/**
+ * Pick the next queued item eligible to run right now.
+ * Preserves strict FIFO order per student/lane while allowing healthy lanes
+ * to proceed ahead of a temporarily failing/backed-off lane.
+ */
+export function findNextReadyQueueItem(queue, blockedLanes, laneBackoff, now = Date.now()) {
+  if (!Array.isArray(queue) || queue.length === 0) return null;
+  for (const item of queue) {
+    const lane = getQueueLaneKey(item);
+    if (blockedLanes?.has(lane)) continue;
+    const failure = laneBackoff?.get(lane);
+    if (failure && failure.retryAt > now) {
+      blockedLanes?.add(lane);
+      continue;
+    }
+    return item;
+  }
+  return null;
+}
+
 /**
  * Menambahkan atau memperbarui item antrean secara aman.
  * Tidak pernah menimpa item yang sedang aktif dikirim (`activeItemId`)

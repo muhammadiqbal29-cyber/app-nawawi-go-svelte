@@ -95,6 +95,41 @@ export async function fetchTahfizMasterConfig({
   };
 }
 
+export function peekTahfizMasterConfig({
+  apiUrl,
+  sekolahId,
+  tahunAjaranId,
+  isKelulusanMateri = false
+}) {
+  const taScope = tahunAjaranId || 'active';
+  const materiKey = `${apiUrl}|${sekolahId}|${taScope}|${isKelulusanMateri ? 'kelulusan' : 'semester'}`;
+  const indKey = `${apiUrl}|${sekolahId}|${taScope}`;
+  return {
+    materiData: getFreshCached(materiCache, materiKey),
+    indData: getFreshCached(indikatorCache, indKey)
+  };
+}
+
+export function primeTahfizMasterConfig({
+  apiUrl,
+  sekolahId,
+  tahunAjaranId,
+  isKelulusanMateri = false,
+  materiData = null,
+  indData = null
+}) {
+  const taScope = tahunAjaranId || 'active';
+  const now = Date.now();
+  if (Array.isArray(materiData) && materiData.length > 0) {
+    const materiKey = `${apiUrl}|${sekolahId}|${taScope}|${isKelulusanMateri ? 'kelulusan' : 'semester'}`;
+    materiCache.set(materiKey, { data: materiData, ts: now });
+  }
+  if (indData && indData.is_configured !== false && Array.isArray(indData.indikator)) {
+    const indKey = `${apiUrl}|${sekolahId}|${taScope}`;
+    indikatorCache.set(indKey, { data: indData, ts: now });
+  }
+}
+
 export function clearTahfizMasterConfigCache() {
   materiCache.clear();
   indikatorCache.clear();
