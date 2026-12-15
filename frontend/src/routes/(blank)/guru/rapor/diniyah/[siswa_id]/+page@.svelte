@@ -7,12 +7,16 @@
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
   import {
+    angkaTerbilang,
+    angkaTerbilangArab,
     extractSekolahKopConfig,
     fetchPeriodLabels,
     formatKelasLabel,
     formatNisNisn,
     formatSemesterLabel,
-    formatTahunAjaranLabel
+    formatTahunAjaranLabel,
+    groupDiniyahMapel,
+    toArabicNumeral
   } from '$lib/components/rapor/raporUtils.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
@@ -143,146 +147,6 @@
       loading = false;
     }
   });
-
-  // Convert number to Indonesian words
-  function angkaTerbilang(n) {
-    if (n === 0) return 'Nol';
-    const satuan = [
-      '',
-      'Satu',
-      'Dua',
-      'Tiga',
-      'Empat',
-      'Lima',
-      'Enam',
-      'Tujuh',
-      'Delapan',
-      'Sembilan'
-    ];
-    const belasan = [
-      'Sepuluh',
-      'Sebelas',
-      'Dua Belas',
-      'Tiga Belas',
-      'Empat Belas',
-      'Lima Belas',
-      'Enam Belas',
-      'Tujuh Belas',
-      'Delapan Belas',
-      'Sembilan Belas'
-    ];
-    const puluhan = [
-      '',
-      '',
-      'Dua Puluh',
-      'Tiga Puluh',
-      'Empat Puluh',
-      'Lima Puluh',
-      'Enam Puluh',
-      'Tujuh Puluh',
-      'Delapan Puluh',
-      'Sembilan Puluh'
-    ];
-    const num = Math.round(n);
-    if (num < 0) return 'Nol';
-    if (num < 10) return satuan[num];
-    if (num < 20) return belasan[num - 10];
-    if (num < 100)
-      return puluhan[Math.floor(num / 10)] + (num % 10 !== 0 ? ' ' + satuan[num % 10] : '');
-    return String(num);
-  }
-
-  // Convert number to Arabic words (Lafzu)
-  function angkaTerbilangArab(n) {
-    if (n === 0) return 'صفر';
-
-    // Sesuai kaidah grammar untuk mu'annath (misal: darajah/nilai) atau request user
-    // Satuan tanpa ta marbutoh
-    const satuan = ['', 'واحد', 'اثنان', 'ثلاث', 'أربع', 'خمس', 'ست', 'سبع', 'ثمان', 'تسع'];
-    const puluhan = [
-      '',
-      '',
-      'عشرون',
-      'ثلاثون',
-      'أربعون',
-      'خمسون',
-      'ستون',
-      'سبعون',
-      'ثمانون',
-      'تسعون'
-    ];
-
-    const num = Math.round(n);
-    if (num < 0) return 'صفر';
-    if (num < 10) return satuan[num];
-
-    if (num === 10) return 'عشرة';
-    if (num < 20) {
-      if (num === 11) return 'إحدى عشرة';
-      if (num === 12) return 'اثنتا عشرة';
-      return satuan[num - 10] + ' عشرة';
-    }
-
-    if (num < 100) {
-      const p = Math.floor(num / 10);
-      const s = num % 10;
-      if (s === 0) {
-        return puluhan[p];
-      } else {
-        // Misal 95: خمس وتسعون (satuan di depan, tanpa ta marbutoh, wa puluhan)
-        return satuan[s] + ' و' + puluhan[p];
-      }
-    }
-
-    if (num === 100) return 'مائة';
-
-    return String(num);
-  }
-
-  // Convert number to Arabic numerals
-  function toArabicNumeral(n) {
-    const arabicDigits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
-    return String(Math.round(n))
-      .split('')
-      .map((d) => arabicDigits[parseInt(d)] || d)
-      .join('');
-  }
-
-  function kelasRomawi(kelas) {
-    if (!kelas) return '';
-    const tingkat = kelas.tingkat || '';
-    const map = { '7': 'VII', '8': 'VIII', '9': 'IX', '10': 'X', '11': 'XI', '12': 'XII' };
-    return map[tingkat] || tingkat;
-  }
-
-  function kelasTerbilang(kelas) {
-    if (!kelas) return '';
-    const tingkat = kelas.tingkat || '';
-    const map = {
-      '7': 'Tujuh',
-      '8': 'Delapan',
-      '9': 'Sembilan',
-      '10': 'Sepuluh',
-      '11': 'Sebelas',
-      '12': 'Dua Belas'
-    };
-    return map[tingkat] || tingkat;
-  }
-
-  // Group mapel by kategori
-  function groupedMapel(mapelNilai) {
-    if (!mapelNilai) return { tes_tulis: [], tes_lisan: [] };
-    const groups = { tes_tulis: [], tes_lisan: [] };
-    for (const mn of mapelNilai) {
-      const cat = mn.mapel?.kategori || 'tes_tulis';
-      if (groups[cat]) {
-        groups[cat].push(mn);
-      } else {
-        groups.tes_tulis.push(mn);
-      }
-    }
-    return groups;
-  }
 </script>
 
 <svelte:head>
@@ -304,7 +168,7 @@
   {:else if error}
     <div class="error-box">{error}</div>
   {:else if rapor}
-    {@const groups = groupedMapel(rapor.mapel_nilai)}
+    {@const groups = groupDiniyahMapel(rapor.mapel_nilai)}
 
     <!-- Edit Settings -->
     <div class="settings-box no-print">

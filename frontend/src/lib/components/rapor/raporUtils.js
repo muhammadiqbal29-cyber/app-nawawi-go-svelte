@@ -885,3 +885,142 @@ export function matchTasmiHistoryEntry(riwayatList = [], tahap = 1, paramTaId = 
   }
   return riwayatList.find((r) => Number(r?.tahap) === targetTahap) || null;
 }
+
+/**
+ * Ubah angka nilai rapor Diniyah menjadi teks terbilang bahasa Indonesia.
+ *
+ * @param {number | string} n
+ * @returns {string}
+ */
+export function angkaTerbilang(n) {
+  const num = Math.round(Number(n));
+  if (!Number.isFinite(num) || num <= 0) return 'Nol';
+
+  const satuan = [
+    '',
+    'Satu',
+    'Dua',
+    'Tiga',
+    'Empat',
+    'Lima',
+    'Enam',
+    'Tujuh',
+    'Delapan',
+    'Sembilan'
+  ];
+  const belasan = [
+    'Sepuluh',
+    'Sebelas',
+    'Dua Belas',
+    'Tiga Belas',
+    'Empat Belas',
+    'Lima Belas',
+    'Enam Belas',
+    'Tujuh Belas',
+    'Delapan Belas',
+    'Sembilan Belas'
+  ];
+  const puluhan = [
+    '',
+    '',
+    'Dua Puluh',
+    'Tiga Puluh',
+    'Empat Puluh',
+    'Lima Puluh',
+    'Enam Puluh',
+    'Tujuh Puluh',
+    'Delapan Puluh',
+    'Sembilan Puluh'
+  ];
+
+  if (num < 10) return satuan[num];
+  if (num < 20) return belasan[num - 10];
+  if (num < 100) {
+    return puluhan[Math.floor(num / 10)] + (num % 10 !== 0 ? ' ' + satuan[num % 10] : '');
+  }
+  if (num === 100) return 'Seratus';
+  if (num < 200) return `Seratus ${angkaTerbilang(num - 100)}`;
+  if (num < 1000) {
+    const rem = num % 100;
+    return `${satuan[Math.floor(num / 100)]} Ratus${rem !== 0 ? ' ' + angkaTerbilang(rem) : ''}`;
+  }
+  return String(num);
+}
+
+/**
+ * Ubah angka nilai rapor Diniyah (0-100) menjadi lafaz angka bahasa Arab.
+ *
+ * @param {number | string} n
+ * @returns {string}
+ */
+export function angkaTerbilangArab(n) {
+  const num = Math.round(Number(n));
+  if (!Number.isFinite(num) || num <= 0) return 'صفر';
+
+  // Satuan tanpa ta marbutoh sesuai kaidah tampilan lafaz nilai rapor Diniyah
+  const satuan = ['', 'واحد', 'اثنان', 'ثلاث', 'أربع', 'خمس', 'ست', 'سبع', 'ثمان', 'تسع'];
+  const puluhan = [
+    '',
+    '',
+    'عشرون',
+    'ثلاثون',
+    'أربعون',
+    'خمسون',
+    'ستون',
+    'سبعون',
+    'ثمانون',
+    'تسعون'
+  ];
+
+  if (num < 10) return satuan[num];
+  if (num === 10) return 'عشرة';
+  if (num < 20) {
+    if (num === 11) return 'إحدى عشرة';
+    if (num === 12) return 'اثنتا عشرة';
+    return satuan[num - 10] + ' عشرة';
+  }
+  if (num < 100) {
+    const p = Math.floor(num / 10);
+    const s = num % 10;
+    if (s === 0) return puluhan[p];
+    return satuan[s] + ' و' + puluhan[p];
+  }
+  if (num === 100) return 'مائة';
+  return String(num);
+}
+
+/**
+ * Konversi digit angka Latin menjadi digit Arab-Timur (٠-٩).
+ *
+ * @param {number | string} n
+ * @returns {string}
+ */
+export function toArabicNumeral(n) {
+  const arabicDigits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+  const num = Math.round(Number(n));
+  if (!Number.isFinite(num)) return '-';
+  return String(num)
+    .split('')
+    .map((d) => arabicDigits[parseInt(d, 10)] ?? d)
+    .join('');
+}
+
+/**
+ * Kelompokkan daftar mapel & nilai rapor Diniyah ke grup Tes Tulis dan Tes Lisan.
+ *
+ * @param {Array<any>} mapelNilai
+ * @returns {{ tes_tulis: Array<any>, tes_lisan: Array<any> }}
+ */
+export function groupDiniyahMapel(mapelNilai) {
+  if (!Array.isArray(mapelNilai)) return { tes_tulis: [], tes_lisan: [] };
+  const groups = { tes_tulis: [], tes_lisan: [] };
+  for (const mn of mapelNilai) {
+    const cat = mn?.mapel?.kategori || 'tes_tulis';
+    if (groups[cat]) {
+      groups[cat].push(mn);
+    } else {
+      groups.tes_tulis.push(mn);
+    }
+  }
+  return groups;
+}

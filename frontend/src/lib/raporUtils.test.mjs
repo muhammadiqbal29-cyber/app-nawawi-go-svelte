@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  angkaTerbilang,
+  angkaTerbilangArab,
   buildDynamicRaporTable,
   computeTahfizAverageScore,
   computeTahfizTotalPoin,
+  groupDiniyahMapel,
   hasScoredDetailRows,
   isCompleteScoredDetail,
-  isScoredTasmiHistoryItem
+  isScoredTasmiHistoryItem,
+  toArabicNumeral
 } from './components/rapor/raporUtils.js';
 
 test('buildDynamicRaporTable handles SD 0-5 scale snapshots accurately', () => {
@@ -161,4 +165,31 @@ test('detail scoring helpers distinguish draft, zeroed, and completed snapshot r
     true
   );
   assert.equal(isScoredTasmiHistoryItem({ jumlah_materi: 0, nilai_akhir: 0, details: [] }), false);
+});
+
+test('Diniyah rapor helpers format score 100 and boundary numbers into Indonesian and Arabic words', () => {
+  assert.equal(angkaTerbilang(0), 'Nol');
+  assert.equal(angkaTerbilang(0.2), 'Nol');
+  assert.equal(angkaTerbilang(5), 'Lima');
+  assert.equal(angkaTerbilang(11), 'Sebelas');
+  assert.equal(angkaTerbilang(90), 'Sembilan Puluh');
+  assert.equal(angkaTerbilang(95), 'Sembilan Puluh Lima');
+  assert.equal(angkaTerbilang(99.6), 'Seratus');
+  assert.equal(angkaTerbilang(100), 'Seratus');
+  assert.equal(angkaTerbilang(105), 'Seratus Lima');
+
+  assert.equal(angkaTerbilangArab(0), 'صفر');
+  assert.equal(angkaTerbilangArab(11), 'إحدى عشرة');
+  assert.equal(angkaTerbilangArab(95), 'خمس وتسعون');
+  assert.equal(angkaTerbilangArab(100), 'مائة');
+
+  assert.equal(toArabicNumeral(1), '١');
+  assert.equal(toArabicNumeral(100), '١٠٠');
+
+  const grouped = groupDiniyahMapel([
+    { mapel: { nama_mapel: 'Fikih', kategori: 'tes_tulis' }, nilai: { nilai_rapor: 100 } },
+    { mapel: { nama_mapel: 'Muhadatsah', kategori: 'tes_lisan' }, nilai: { nilai_rapor: 95 } }
+  ]);
+  assert.equal(grouped.tes_tulis.length, 1);
+  assert.equal(grouped.tes_lisan.length, 1);
 });
