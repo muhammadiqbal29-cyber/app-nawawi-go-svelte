@@ -32,6 +32,67 @@ export function hasDiniyahFeature(fiturList) {
 }
 
 /**
+ * Mengevaluasi paket dan izin modul Analitik Terpadu yang tersedia bagi guru pada jenjang aktif.
+ */
+export function resolveAnalitikAccess(selectedSekolah, aksesMap, role) {
+  const schoolFitur = selectedSekolah ? parseFiturList(selectedSekolah.fitur) : [];
+  const hasSchoolId = selectedSekolah && selectedSekolah.id != null;
+  const hasKey =
+    !hasSchoolId ||
+    Object.prototype.hasOwnProperty.call(aksesMap || {}, selectedSekolah.id) ||
+    Object.prototype.hasOwnProperty.call(aksesMap || {}, String(selectedSekolah.id));
+
+  if (hasSchoolId && !hasKey) {
+    return {
+      aksesLoaded: false,
+      hasAnyAnalitik: true,
+      allowedModules: ['diniyah', 'tahsin', 'tahfiz', 'keseharian'],
+      moduleSet: { diniyah: true, tahsin: true, tahfiz: true, keseharian: true }
+    };
+  }
+
+  const userFitur = hasSchoolId
+    ? aksesMap?.[selectedSekolah.id] || aksesMap?.[String(selectedSekolah.id)] || []
+    : [];
+
+  const extractSet = (list) => {
+    const set = { diniyah: false, tahsin: false, tahfiz: false, keseharian: false };
+    for (const raw of list) {
+      const f = String(raw || '').toLowerCase().trim();
+      if (f === 'input_diniyah' || f.includes('diniyah')) set.diniyah = true;
+      if (f === 'paket_alquran') {
+        set.tahsin = true;
+        set.tahfiz = true;
+      }
+      if (f === 'input_tahsin' || f === 'input_tahsin_v2') set.tahsin = true;
+      if (f === 'input_tahfiz' || f === 'input_tahfiz_v2' || f === 'input_tasmi' || f === 'input_tasmi_v2') {
+        set.tahfiz = true;
+      }
+      if (f === 'rapor_keseharian' || f.includes('keseharian')) set.keseharian = true;
+    }
+    return set;
+  };
+
+  const schoolSet = hasSchoolId ? extractSet(schoolFitur) : { diniyah: true, tahsin: true, tahfiz: true, keseharian: true };
+  const userSet = role === 'admin' || role === 'superadmin' ? schoolSet : extractSet(userFitur);
+
+  const moduleSet = {
+    diniyah: schoolSet.diniyah && userSet.diniyah,
+    tahsin: schoolSet.tahsin && userSet.tahsin,
+    tahfiz: schoolSet.tahfiz && userSet.tahfiz,
+    keseharian: schoolSet.keseharian && userSet.keseharian
+  };
+  const allowedModules = ['diniyah', 'tahsin', 'tahfiz', 'keseharian'].filter((k) => moduleSet[k]);
+
+  return {
+    aksesLoaded: true,
+    hasAnyAnalitik: allowedModules.length > 0,
+    allowedModules,
+    moduleSet
+  };
+}
+
+/**
  * Mengevaluasi status akses Analitik Diniyah pada jenjang sekolah terpilih.
  */
 export function resolveDiniyahAccess(selectedSekolah, aksesMap, role) {
@@ -82,6 +143,7 @@ export function normalizeDiniyahRow(row) {
     mapel: row?.mapel && String(row.mapel).trim() !== '' ? String(row.mapel).trim() : 'Tanpa Mapel',
     rata_uh: Number(row?.rata_uh) || 0,
     murni_pts: Number(row?.murni_pts) || 0,
+    remidi_pts: row?.remidi_pts != null ? Number(row.remidi_pts) : null,
     na_pts: Number(row?.na_pts) || 0,
     pas: Number(row?.pas) || 0,
     nilai: Number(row?.nilai) || 0

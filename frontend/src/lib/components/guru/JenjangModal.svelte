@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { guruState } from '$lib/guruState.svelte.js';
+  import { hasInputNilaiAccess } from '$lib/inputNilaiRouteUtils.js';
   import { hasDiniyahFeature } from '$lib/diniyahAnalitik.js';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { page } from '$app/stores';
@@ -42,9 +43,15 @@
     const path = currentPage.url.pathname;
     const urlSekolahId = currentPage.url.searchParams.get('sekolah_id');
     
-    if (path.startsWith('/guru/analitik')) {
+    if (path.startsWith('/guru/analitik/angkatan')) {
       const targetFitur = guruState.aksesMap[sekolah.id] || [];
       goto(hasDiniyahFeature(targetFitur) ? '/guru/analitik' : '/guru');
+      return;
+    }
+
+    if (path.startsWith('/guru/analitik')) {
+      const targetFitur = guruState.aksesMap[sekolah.id] || [];
+      goto(hasInputNilaiAccess(targetFitur) ? '/guru/analitik' : '/guru');
       return;
     }
 

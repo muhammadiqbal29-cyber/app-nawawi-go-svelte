@@ -6,6 +6,8 @@ const REGENERABLE_CACHE_PREFIXES = [
   'siakad_offline_tahsin_kelas_',
   'siakad_offline_tasmi_kelas_',
   'siakad_offline_diniyah_mapel_kelas_',
+  'siakad_offline_diniyah_dashboard_',
+  'siakad_offline_analitik_',
   'siakad_offline_keseharian_indikator_',
   'siakad_offline_sekolahList',
   'siakad_offline_aksesMap',

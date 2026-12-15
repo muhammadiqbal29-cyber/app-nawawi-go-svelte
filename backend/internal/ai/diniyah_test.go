@@ -106,14 +106,14 @@ func TestFetchSiswaDiniyahByPeriod_ReadsAcrossMapelSchoolScope(t *testing.T) {
 }
 
 func TestResolveGeminiModelsAndFallback(t *testing.T) {
-	expectedDefault := []string{"gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"}
+	expectedDefault := []string{"gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite"}
 	if got := resolveGeminiModels(""); !reflect.DeepEqual(got, expectedDefault) {
 		t.Errorf("expected default %v, got %v", expectedDefault, got)
 	}
-	if got := resolveGeminiModels("models/gemini-2.0-flash"); !reflect.DeepEqual(got, expectedDefault) {
-		t.Errorf("expected deprecated gemini-2.0-flash mapped to %v, got %v", expectedDefault, got)
+	if got := resolveGeminiModels("models/gemini-2.5-flash"); !reflect.DeepEqual(got, expectedDefault) {
+		t.Errorf("expected deprecated gemini-2.5-flash mapped to %v, got %v", expectedDefault, got)
 	}
-	expectedCustom := []string{"gemini-custom", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"}
+	expectedCustom := []string{"gemini-custom", "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite"}
 	if got := resolveGeminiModels("models/gemini-custom"); !reflect.DeepEqual(got, expectedCustom) {
 		t.Errorf("expected custom model + fallback %v, got %v", expectedCustom, got)
 	}
@@ -155,16 +155,16 @@ func TestResolveGeminiModelsAndFallback(t *testing.T) {
 		}
 		if len(requestedPaths) != 2 ||
 			requestedPaths[0] != "/gemini-old-custom:generateContent" ||
-			requestedPaths[1] != "/gemini-3.8-flash:generateContent" {
+			requestedPaths[1] != "/gemini-3.5-flash-lite:generateContent" {
 			t.Errorf("unexpected requested model paths: %v", requestedPaths)
 		}
 	})
 
-	t.Run("Retries 503 then falls back to flash-lite", func(t *testing.T) {
+	t.Run("Retries 503 then falls back to flash-lite-latest", func(t *testing.T) {
 		var requestedPaths []string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requestedPaths = append(requestedPaths, r.URL.Path)
-			if strings.Contains(r.URL.Path, "gemini-3.8-flash") {
+			if strings.Contains(r.URL.Path, "gemini-3.5-flash-lite") {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = w.Write([]byte(`{"error":{"code":503,"status":"UNAVAILABLE"}}`))
 				return
@@ -189,10 +189,64 @@ func TestResolveGeminiModelsAndFallback(t *testing.T) {
 			t.Errorf("unexpected response text: %s", text)
 		}
 		if len(requestedPaths) != 3 ||
-			requestedPaths[0] != "/gemini-3.8-flash:generateContent" ||
-			requestedPaths[1] != "/gemini-3.8-flash:generateContent" ||
-			requestedPaths[2] != "/gemini-3.5-flash-lite:generateContent" {
-			t.Errorf("expected 2 attempts on 3.8-flash then fallback to 3.5-flash-lite, got %v", requestedPaths)
+			requestedPaths[0] != "/gemini-3.5-flash-lite:generateContent" ||
+			requestedPaths[1] != "/gemini-3.5-flash-lite:generateContent" ||
+			requestedPaths[2] != "/gemini-flash-lite-latest:generateContent" {
+			t.Errorf("expected 2 attempts on 3.5-flash-lite then fallback to flash-lite-latest, got %v", requestedPaths)
+		}
+	})
+
+	t.Run("Falls back cleanly to backup model on timeout error and redacts API key", func(t *testing.T) {
+		var requestedPaths []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requestedPaths = append(requestedPaths, r.URL.Path)
+			if strings.Contains(r.URL.Path, "gemini-3.5-flash-lite") {
+				w.WriteHeader(http.StatusGatewayTimeout)
+				_, _ = w.Write([]byte(`timeout`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"<li><strong>1. Peta:</strong> Cepat</li>"}]}}]}`))
+		}))
+		defer srv.Close()
+
+		geminiAPIBaseURL = srv.URL
+		t.Setenv("GEMINI_API_KEY", "secret-key-123")
+		t.Setenv("GEMINI_API_KEY_1", "secret-key-456")
+		t.Setenv("GEMINI_API_KEY_2", "")
+		t.Setenv("GEMINI_API_KEY_3", "")
+		t.Setenv("GEMINI_MODEL", "")
+
+		text, err := AskGemini("uji")
+		if err != nil {
+			t.Fatalf("expected timeout/504 fallback to succeed, got error: %v", err)
+		}
+		if !strings.Contains(text, "Cepat") {
+			t.Errorf("unexpected text: %s", text)
+		}
+		if redacted := redactKeyInText("Post https://example.com?key=secret-key-123 failed", "secret-key-123"); strings.Contains(redacted, "secret-key-123") {
+			t.Errorf("expected API key redacted, got %s", redacted)
+		}
+	})
+
+	t.Run("Produces non-IT Indonesian error messages", func(t *testing.T) {
+		cases := []struct {
+			err        error
+			wantStatus int
+			forbid     string
+		}{
+			{&AIError{Kind: "quota", HTTPStatus: 429, Detail: "RESOURCE_EXHAUSTED"}, http.StatusTooManyRequests, "RESOURCE_EXHAUSTED"},
+			{&AIError{Kind: "timeout", Detail: "context deadline exceeded"}, http.StatusGatewayTimeout, "deadline"},
+			{&AIError{Kind: "config", HTTPStatus: 404, Detail: "models/x not found"}, http.StatusServiceUnavailable, "404"},
+		}
+		for _, tc := range cases {
+			status, msg := friendlyAIUserMessage(tc.err)
+			if status != tc.wantStatus {
+				t.Errorf("status got %d, want %d", status, tc.wantStatus)
+			}
+			if strings.Contains(msg, tc.forbid) || msg == "" {
+				t.Errorf("message %q should not contain technical term %q", msg, tc.forbid)
+			}
 		}
 	})
 }

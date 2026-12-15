@@ -51,6 +51,11 @@ type detailHeaderInput struct {
 	StatusSetor   string
 }
 
+// ResolveSchoolAlquranConfig mengambil status sambung ayat dan skala nilai Tahsin aktif sekolah.
+func ResolveSchoolAlquranConfig(db *gorm.DB, sekolahID, taID int) (aktifSambungAyat bool, tahsinMin int, tahsinMaks int) {
+	return resolveSchoolAlquranConfig(db, sekolahID, taID)
+}
+
 func resolveSchoolAlquranConfig(db *gorm.DB, sekolahID, taID int) (aktifSambungAyat bool, tahsinMin int, tahsinMaks int) {
 	tahsinMin = 1
 	tahsinMaks = 100

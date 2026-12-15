@@ -281,14 +281,48 @@
       <div class="card-content">
         <div class="card-title-row">
           <Icon name="barChart2" size={20} class="title-icon" />
-          <h2>Pantau Perkembangan: Analitik AI &amp; Log Aktivitas</h2>
+          <h2>Pantau Perkembangan &amp; Raker: Analitik Terpadu &amp; Log Aktivitas</h2>
         </div>
+        <p>
+          Menu <strong>Analitik</strong> otomatis menampilkan tab sesuai paket aktif jenjang (SD/SMP/SMA)
+          dan izin guru. Di dalamnya tersedia tombol <strong>Panduan Raker</strong> dan
+          <strong>Profil OAA</strong> sebagai pegangan langsung saat rapat kerja.
+        </p>
         <div class="mini-grid">
           <div class="mini-box">
-            <h3>Analitik AI (Diniyah)</h3>
+            <h3>Diniyah (KKM 65 &amp; Remidi)</h3>
             <p>
-              Membantu guru melihat ringkasan capaian nilai Diniyah per angkatan, perbandingan antar
-              kelas, hingga identifikasi siswa yang perlu pendampingan khusus.
+              Gunakan switch <em>Evaluasi PTS &amp; Remidi</em> vs <em>PAS &amp; Nilai Rapor</em> untuk
+              memantau gap UH → PTS/PAS dan efektivitas remidi. Klik chip <em>Kelas</em> di atas grafik jika
+              perlu rincian histogram &amp; evaluasi AI per mapel.
+            </p>
+          </div>
+          <div class="mini-box">
+            <h3>Tahsin (Progres &amp; Detail Per Jilid)</h3>
+            <p>
+              Pantau progres penilaian guru (<em>Sudah Dinilai</em> vs <em>Belum Dinilai</em>), lalu klik kartu
+              Jilid 1–6 dan klik batang indikator/predikat untuk melihat rincian kelas yang paling butuh pembinaan.
+            </p>
+          </div>
+          <div class="mini-box">
+            <h3>Tahfiz &amp; Tasmi'</h3>
+            <p>
+              Pilah data antara <em>Tahfiz Semester</em>, <em>Ujian Kelulusan</em>, <em>Sambung Ayat</em>,
+              dan <em>Tasmi' Tahap 1–5</em> untuk menemukan indikator bacaan terlemah sesuai skala jenjang.
+            </p>
+          </div>
+          <div class="mini-box">
+            <h3>Keseharian &amp; Kedisiplinan</h3>
+            <p>
+              Menampilkan rata-rata indikator pembiasaan adab (0–100) serta <strong>jumlah kasus</strong>
+              pelanggaran terbanyak, pelaksanaan iqob, pemutihan, dan daftar santri prioritas pembinaan.
+            </p>
+          </div>
+          <div class="mini-box">
+            <h3>Profil Holistik "OAA" (Tanpa AI)</h3>
+            <p>
+              Klik baris siswa di tabel mana pun atau tombol <em>Profil OAA</em> untuk membedah keseimbangan
+              Al-Qur'an, Diniyah, Adab, dan Disiplin satu santri secara instan tanpa menggunakan kuota AI.
             </p>
           </div>
           <div class="mini-box">

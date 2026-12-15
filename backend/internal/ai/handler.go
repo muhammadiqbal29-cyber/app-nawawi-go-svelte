@@ -2,6 +2,8 @@ package ai
 
 import (
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,18 +13,51 @@ import (
 	"siakad-nawawi-be/internal/tahunajaran"
 )
 
-func respondAIError(w http.ResponseWriter, err error) {
+func friendlyAIUserMessage(err error) (int, string) {
+	if err == nil {
+		return http.StatusOK, ""
+	}
+	var aiErr *AIError
+	if errors.As(err, &aiErr) {
+		switch aiErr.Kind {
+		case "quota":
+			return http.StatusTooManyRequests, "Kuota asisten AI sedang penuh sementara. Silakan tunggu 1–2 menit lalu tekan tombol Evaluasi lagi."
+		case "busy":
+			return http.StatusServiceUnavailable, "Layanan asisten AI sedang sibuk saat ini. Silakan coba tekan tombol Evaluasi beberapa saat lagi."
+		case "timeout", "network":
+			return http.StatusGatewayTimeout, "Koneksi ke layanan asisten AI membutuhkan waktu terlalu lama. Silakan coba beberapa saat lagi atau lihat grafik yang sudah tersedia."
+		case "config":
+			return http.StatusServiceUnavailable, "Layanan asisten AI belum aktif atau pengaturannya perlu diperiksa Admin. Grafik dan rekap nilai tetap bisa digunakan normal."
+		case "empty":
+			return http.StatusBadGateway, "Asisten AI belum menghasilkan ringkasan untuk data ini. Silakan coba lagi sekali lagi."
+		default:
+			return http.StatusServiceUnavailable, "Ringkasan AI belum bisa dimuat saat ini. Data grafik dan rekap nilai tetap dapat dilihat seperti biasa."
+		}
+	}
+
 	msg := err.Error()
 	switch {
 	case msg == "Sekolah tidak melanggan paket Diniyah":
-		response.Error(w, http.StatusForbidden, msg, err)
-	case strings.Contains(msg, "Gemini API Error (503)"):
-		response.Error(w, http.StatusServiceUnavailable, "Layanan Google Gemini sedang padat (503). Silakan klik ulang tombol evaluasi beberapa detik lagi.", err)
-	case strings.Contains(msg, "Gemini API Error (429)"):
-		response.Error(w, http.StatusTooManyRequests, "Batas permintaan Google Gemini sementara tercapai (429). Silakan tunggu sebentar lalu coba lagi.", err)
+		return http.StatusForbidden, "Fitur analisis AI Diniyah belum diaktifkan untuk jenjang sekolah ini."
+	case msg == "Belum ada data nilai diniyah di semester ini":
+		return http.StatusUnprocessableEntity, "Siswa ini belum memiliki nilai Diniyah pada semester aktif untuk dianalisis AI."
+	case msg == "Riwayat kelas (saat ini) tidak ditemukan", msg == "Siswa tidak terdaftar di sekolah Anda":
+		return http.StatusNotFound, "Data siswa pada jenjang dan tahun ajaran aktif tidak ditemukan."
+	case strings.Contains(msg, "Gagal memuat nilai diniyah siswa"):
+		return http.StatusInternalServerError, "Data nilai Diniyah siswa sedang gagal dibaca. Silakan muat ulang halaman."
+	case strings.Contains(msg, "(503)"):
+		return http.StatusServiceUnavailable, "Layanan asisten AI sedang sibuk saat ini. Silakan coba lagi beberapa saat."
+	case strings.Contains(msg, "(429)"):
+		return http.StatusTooManyRequests, "Kuota asisten AI sedang penuh sementara. Silakan tunggu sebentar lalu coba lagi."
 	default:
-		response.Error(w, http.StatusInternalServerError, msg, err)
+		return http.StatusServiceUnavailable, "Analisis AI belum dapat dibuat saat ini. Data nilai dan grafik tetap tampil normal."
 	}
+}
+
+func respondAIError(w http.ResponseWriter, err error) {
+	status, friendlyMsg := friendlyAIUserMessage(err)
+	slog.Warn("AI analytics request failed", "status", status, "detail", err)
+	response.Error(w, status, friendlyMsg, nil)
 }
 
 // AnalitikSiswaDiniyahHandler memproses request HTTP untuk mendapatkan AI Analitik Diniyah Siswa

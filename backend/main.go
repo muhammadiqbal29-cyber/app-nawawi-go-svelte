@@ -509,9 +509,15 @@ func main() {
 	guruRouter.HandleFunc("/siswa/{siswa_id}/iqob", iqob.GetCatatanIqobSiswaHandler).Methods("GET")
 	guruRouter.HandleFunc("/kelas/{kelas_id}/iqob", iqob.GetCatatanIqobKelasHandler).Methods("GET")
 
-	// Rute Dashboard
+	// Rute Dashboard & Analitik Terpadu
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/dashboard/tahfiz", guru.GetDashboardTahfizHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/dashboard/diniyah", guru.GetDashboardDiniyahHandler).Methods("GET")
+	guruRouter.HandleFunc("/sekolah/{sekolah_id}/analitik/meta", guru.GetAnalitikMetaHandler).Methods("GET")
+	guruRouter.HandleFunc("/sekolah/{sekolah_id}/analitik/tahsin", guru.GetAnalitikTahsinHandler).Methods("GET")
+	guruRouter.HandleFunc("/sekolah/{sekolah_id}/analitik/tahfiz", guru.GetAnalitikTahfizHandler).Methods("GET")
+	guruRouter.HandleFunc("/sekolah/{sekolah_id}/analitik/keseharian", guru.GetAnalitikKeseharianHandler).Methods("GET")
+	guruRouter.HandleFunc("/sekolah/{sekolah_id}/analitik/oaa-siswa", guru.GetAnalitikOAAListHandler).Methods("GET")
+	guruRouter.HandleFunc("/sekolah/{sekolah_id}/analitik/oaa-siswa/{siswa_id:[0-9]+}", guru.GetAnalitikOAASiswaHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/rapor-logo", sekolah.UpdateRaporLogoHandler).Methods("PUT")
 
 	// Terapkan CORS dan Gzip Compression

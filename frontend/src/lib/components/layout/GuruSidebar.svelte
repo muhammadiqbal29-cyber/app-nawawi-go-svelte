@@ -23,6 +23,7 @@
   let hasKeseharian = $derived(fiturGuru.includes('rapor_keseharian'));
   let hasLogAktivitas = $derived(fiturGuru.includes('log_aktivitas'));
   let hasPresensiManager = $derived(fiturGuru.includes('presensi_manager'));
+  let hasAnalitik = $derived(hasPaketAlquran || hasDiniyah || hasKeseharian);
   let inputNilaiHref = $derived.by(() => {
     const resolved = resolveDefaultInputNilaiTarget(
       guruState.aksesMap,
@@ -114,17 +115,17 @@
         </li>
       {/if}
 
-      {#if hasDiniyah}
+      {#if hasAnalitik}
         <li class:active={currentPath.startsWith('/guru/analitik')}>
           <button
             type="button"
             class="nav-link"
             onclick={() => navigate('/guru/analitik')}
-            title={!isOpen ? 'Analitik AI' : undefined}
+            title={!isOpen ? 'Analitik Terpadu' : undefined}
             aria-current={currentPath.startsWith('/guru/analitik') ? 'page' : undefined}
           >
             <Icon name="barChart2" size={20} class="icon" />
-            <span class="label" class:hidden={!isOpen}>Analitik AI</span>
+            <span class="label" class:hidden={!isOpen}>Analitik</span>
           </button>
         </li>
       {/if}

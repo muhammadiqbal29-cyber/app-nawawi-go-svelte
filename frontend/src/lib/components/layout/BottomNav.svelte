@@ -10,7 +10,6 @@
   let { currentPath = '/guru', fiturGuru = [] } = $props();
 
   let hasRapor = $derived(fiturGuru.includes('cetak_rapor'));
-  let hasDiniyah = $derived(fiturGuru.includes('input_diniyah'));
   let hasInputNilai = $derived(hasInputNilaiAccess(fiturGuru));
   let inputNilaiHref = $derived.by(() => {
     const resolved = resolveDefaultInputNilaiTarget(
@@ -63,7 +62,7 @@
       </button>
     {/if}
 
-    {#if hasDiniyah}
+    {#if hasInputNilai}
       <button
         type="button"
         class="nav-item"

@@ -1,497 +1,713 @@
 <script>
-  import Icon from '$lib/components/ui/Icon.svelte';
   import { goto } from '$app/navigation';
+  import { untrack } from 'svelte';
+  import { SvelteURLSearchParams } from 'svelte/reactivity';
+  import Icon from '$lib/components/ui/Icon.svelte';
   import { guruState } from '$lib/guruState.svelte.js';
   import { auth } from '$lib/auth.svelte.js';
   import {
     extractApiError,
     normalizeDiniyahRow,
-    normalizeTingkat,
-    resolveDiniyahAccess
+    resolveAnalitikAccess
   } from '$lib/diniyahAnalitik.js';
-  import { untrack } from 'svelte';
-  import { SvelteURLSearchParams } from 'svelte/reactivity';
-  import BarChart from '$lib/components/charts/BarChart.svelte';
+  import { safeSetOfflineCache } from '$lib/offlineCacheStorage.js';
+  import AnalitikDiniyahTab from '$lib/components/analitik/AnalitikDiniyahTab.svelte';
+  import AnalitikTahsinTab from '$lib/components/analitik/AnalitikTahsinTab.svelte';
+  import AnalitikTahfizTab from '$lib/components/analitik/AnalitikTahfizTab.svelte';
+  import AnalitikKeseharianTab from '$lib/components/analitik/AnalitikKeseharianTab.svelte';
+  import AnalitikOAADrawer from '$lib/components/analitik/AnalitikOAADrawer.svelte';
+  import AnalitikPanduanModal from '$lib/components/analitik/AnalitikPanduanModal.svelte';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
-  let allData = $state([]);
-  let loadingData = $state(false);
-  let error = $state('');
+  const tabMetaMap = {
+    diniyah: { key: 'diniyah', label: 'Diniyah', icon: 'book', color: '#4338CA' },
+    tahsin: { key: 'tahsin', label: 'Tahsin', icon: 'bookOpen', color: '#0F766E' },
+    tahfiz: { key: 'tahfiz', label: "Tahfiz & Tasmi'", icon: 'award', color: '#B45309' },
+    keseharian: { key: 'keseharian', label: 'Keseharian', icon: 'smile', color: '#6D28D9' }
+  };
 
   let selectedSekolah = $derived(
     guruState.sekolahList.find((s) => s.id == guruState.activeSekolahId) || null
   );
   let accessStatus = $derived(
-    resolveDiniyahAccess(selectedSekolah, guruState.aksesMap, auth.role)
+    resolveAnalitikAccess(selectedSekolah, guruState.aksesMap, auth.role)
   );
   let aksesLoaded = $derived(accessStatus.aksesLoaded);
-  let hasDiniyahAccess = $derived(accessStatus.hasDiniyahAccess);
+  let hasAnyAnalitik = $derived(accessStatus.hasAnyAnalitik);
 
+  let meta = $state(null);
+  let loadingMeta = $state(false);
+  let selectedRombelKey = $state('all');
+  let activeTab = $state('diniyah');
+
+  // Data per modul (di-cache di memori + localStorage agar pindah tab 0 kuota)
+  let diniyahRows = $state([]);
+  let diniyahLoading = $state(false);
+  let diniyahError = $state('');
+
+  let tahsinData = $state(null);
+  let tahsinLoading = $state(false);
+  let tahsinError = $state('');
+
+  let tahfizSubmodul = $state('semester');
+  let tahfizTahap = $state(0);
+  let tahfizData = $state(null);
+  let tahfizLoading = $state(false);
+  let tahfizError = $state('');
+
+  let keseharianData = $state(null);
+  let keseharianLoading = $state(false);
+  let keseharianError = $state('');
+
+  // Drawer OAA & Panduan Raker
+  let oaaOpen = $state(false);
+  let oaaSiswaId = $state(null);
+  let panduanOpen = $state(false);
+
+  let metaToken = 0;
+  let tabToken = 0;
+  const memCache = Object.create(null);
+
+  let allowedModules = $derived.by(() => {
+    const serverMods = Array.isArray(meta?.allowed_modules) ? meta.allowed_modules : null;
+    if (serverMods && serverMods.length > 0) {
+      return serverMods.filter((m) => accessStatus.moduleSet[m]);
+    }
+    return accessStatus.allowedModules;
+  });
+
+  let rombelFilterParts = $derived.by(() => {
+    if (!selectedRombelKey || selectedRombelKey === 'all') {
+      return { kelasId: 0, rombel: '' };
+    }
+    if (selectedRombelKey.startsWith('kelas:')) {
+      const kId = parseInt(selectedRombelKey.slice(6), 10) || 0;
+      return { kelasId: kId, rombel: '' };
+    }
+    const idx = selectedRombelKey.indexOf(':');
+    if (idx === -1) return { kelasId: 0, rombel: '' };
+    const kId = parseInt(selectedRombelKey.slice(0, idx), 10) || 0;
+    const rb = selectedRombelKey.slice(idx + 1);
+    return { kelasId: kId, rombel: rb || '__kosong__' };
+  });
+
+  // Opsi angkatan/tingkat yang memiliki >1 rombel untuk filter gabungan satu tingkat
+  let angkatanFilterOptions = $derived.by(() => {
+    const map = Object.create(null);
+    for (const rb of meta?.kelas_rombels || []) {
+      const key = String(rb.kelas_id || 0);
+      if (!key || key === '0') continue;
+      if (!map[key]) {
+        map[key] = {
+          key: `kelas:${rb.kelas_id}`,
+          kelas_id: rb.kelas_id,
+          tingkat: rb.tingkat || 'Kelas',
+          tingkat_level: Number(rb.tingkat_level) || 0,
+          total_siswa: 0,
+          rombel_count: 0
+        };
+      }
+      map[key].total_siswa += Number(rb.total_siswa) || 0;
+      map[key].rombel_count++;
+    }
+    return Object.values(map)
+      .filter((a) => a.rombel_count > 1)
+      .sort((a, b) => a.tingkat_level - b.tingkat_level || a.tingkat.localeCompare(b.tingkat));
+  });
+
+  function clearAllTabData() {
+    meta = null;
+    selectedRombelKey = 'all';
+    diniyahRows = [];
+    diniyahError = '';
+    tahsinData = null;
+    tahsinError = '';
+    tahfizData = null;
+    tahfizError = '';
+    keseharianData = null;
+    keseharianError = '';
+  }
+
+  // Pastikan activeTab selalu berada dalam daftar modul yang tersedia.
+  $effect(() => {
+    const mods = allowedModules;
+    if (mods.length > 0 && !mods.includes(activeTab)) {
+      activeTab = mods[0];
+    }
+  });
+
+  // Muat metadata ketika sekolah atau periode berubah.
   $effect(() => {
     const sekolahId = guruState.activeSekolahId;
     const taId = guruState.activeTahunId;
     const semId = guruState.activeSemesterId;
-    const canView = hasDiniyahAccess && aksesLoaded;
+    const canView = hasAnyAnalitik && aksesLoaded;
 
     if (!sekolahId || !canView) {
-      allData = [];
-      error = '';
-      loadingData = false;
+      metaToken++;
+      tabToken++;
+      untrack(() => {
+        clearAllTabData();
+        loadingMeta = false;
+      });
       return;
     }
+
     if (Number(taId) > 0 && Number(semId) > 0) {
-      untrack(() => loadData(sekolahId, taId, semId));
+      untrack(() => {
+        clearAllTabData();
+        loadMeta(sekolahId, taId, semId);
+      });
     }
   });
 
-  async function loadData(
-    sekolahId = guruState.activeSekolahId,
-    taId = guruState.activeTahunId,
-    semId = guruState.activeSemesterId,
-    forceNetwork = false
-  ) {
-    if (!sekolahId) return;
+  // Muat data tab aktif saat tab, periode, atau filter rombel berubah.
+  $effect(() => {
+    const sekolahId = guruState.activeSekolahId;
+    const taId = guruState.activeTahunId;
+    const semId = guruState.activeSemesterId;
+    const tab = activeTab;
+    const rombelKey = selectedRombelKey;
+    const sub = tahfizSubmodul;
+    const thp = tahfizTahap;
+    const mods = allowedModules;
 
-    allData = [];
-    error = '';
-    loadingData = true;
+    if (!sekolahId || !aksesLoaded || !hasAnyAnalitik || Number(taId) <= 0 || Number(semId) <= 0) return;
+    if (!mods.includes(tab)) return;
 
-    const cacheKey = `siakad_offline_diniyah_dashboard_${sekolahId}_${taId}_${semId}`;
-    if (!forceNetwork && typeof window !== 'undefined') {
-      const cached = localStorage.getItem(cacheKey);
-      if (cached) {
-        try {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            allData = parsed.map(normalizeDiniyahRow);
-            loadingData = false;
-          }
-        } catch {
-          localStorage.removeItem(cacheKey);
+    untrack(() => loadActiveTab(sekolahId, taId, semId, tab, rombelKey, sub, thp, false));
+  });
+
+  function readCache(cacheKey) {
+    if (memCache[cacheKey]) return memCache[cacheKey];
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = localStorage.getItem(cacheKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      memCache[cacheKey] = parsed;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeCache(cacheKey, payload) {
+    memCache[cacheKey] = payload;
+    try {
+      safeSetOfflineCache(cacheKey, JSON.stringify(payload));
+    } catch {
+      // Abaikan jika JSON tidak dapat diserialisasi
+    }
+  }
+
+  async function loadMeta(sekolahId, taId, semId, force = false) {
+    const reqToken = ++metaToken;
+    const cacheKey = `siakad_offline_analitik_meta_${sekolahId}_${taId}_${semId}`;
+    if (!force) {
+      const cached = readCache(cacheKey);
+      if (cached) meta = cached;
+    }
+    loadingMeta = !meta;
+
+    try {
+      const params = new SvelteURLSearchParams();
+      params.set('tahun_ajaran_id', String(taId));
+      params.set('semester_id', String(semId));
+      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/analitik/meta?${params.toString()}`, {
+        credentials: 'include'
+      });
+      if (!res.ok) return;
+      const payload = await res.json();
+      if (reqToken !== metaToken) return;
+      meta = payload;
+      writeCache(cacheKey, payload);
+    } catch {
+      // Gunakan fallback cache & akses client jika offline
+    } finally {
+      if (reqToken === metaToken) loadingMeta = false;
+    }
+  }
+
+  async function loadActiveTab(sekolahId, taId, semId, tab, rombelKey, submodul, tahap, force = false) {
+    const reqToken = ++tabToken;
+    const { kelasId, rombel } = rombelFilterParts;
+
+    if (tab === 'diniyah') {
+      const cacheKey = `siakad_offline_diniyah_dashboard_${sekolahId}_${taId}_${semId}`;
+      if (!force) {
+        const cached = readCache(cacheKey);
+        if (Array.isArray(cached) && diniyahRows.length === 0) {
+          diniyahRows = cached;
         }
       }
+      if (!force && diniyahRows.length > 0) return;
+
+      diniyahLoading = true;
+      diniyahError = '';
+      try {
+        const params = new SvelteURLSearchParams();
+        params.set('tahun_ajaran_id', String(taId));
+        params.set('semester_id', String(semId));
+        const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/dashboard/diniyah?${params.toString()}`, {
+          credentials: 'include'
+        });
+        if (!res.ok) {
+          throw new Error(await extractApiError(res, 'Data Diniyah belum berhasil dimuat.'));
+        }
+        const raw = await res.json();
+        if (reqToken !== tabToken) return;
+        const normalized = Array.isArray(raw) ? raw.map(normalizeDiniyahRow) : [];
+        diniyahRows = normalized;
+        writeCache(cacheKey, normalized);
+      } catch (err) {
+        if (reqToken === tabToken && diniyahRows.length === 0) {
+          diniyahError = err?.message || 'Gagal memuat analitik Diniyah.';
+        }
+      } finally {
+        if (reqToken === tabToken) diniyahLoading = false;
+      }
+      return;
+    }
+
+    const querySuffix = `${rombelKey}_${tab === 'tahfiz' ? `${submodul}_${tahap}` : 'base'}`;
+    const cacheKey = `siakad_offline_analitik_${tab}_${sekolahId}_${taId}_${semId}_${querySuffix}`;
+    const cached = !force ? readCache(cacheKey) : null;
+
+    if (tab === 'tahsin') {
+      if (cached) tahsinData = cached;
+      else if (force) tahsinData = null;
+      tahsinLoading = !cached;
+      tahsinError = '';
+    } else if (tab === 'tahfiz') {
+      if (cached) tahfizData = cached;
+      else if (force) tahfizData = null;
+      tahfizLoading = !cached;
+      tahfizError = '';
+    } else if (tab === 'keseharian') {
+      if (cached) keseharianData = cached;
+      else if (force) keseharianData = null;
+      keseharianLoading = !cached;
+      keseharianError = '';
     }
 
     try {
-      let url = `${apiUrl}/api/guru/sekolah/${sekolahId}/dashboard/diniyah`;
       const params = new SvelteURLSearchParams();
-      if (Number(taId) > 0) params.append('tahun_ajaran_id', String(taId));
-      if (Number(semId) > 0) params.append('semester_id', String(semId));
-      if (params.toString()) {
-        url += '?' + params.toString();
+      params.set('tahun_ajaran_id', String(taId));
+      params.set('semester_id', String(semId));
+      if (kelasId > 0) params.set('kelas_id', String(kelasId));
+      if (rombel) params.set('rombel', rombel);
+      if (tab === 'tahfiz') {
+        params.set('submodul', submodul);
+        if (submodul === 'tasmi' && tahap > 0) params.set('tahap', String(tahap));
       }
-      const res = await fetch(url, {
-        credentials: 'include'
-      });
+
+      const endpoint = `${apiUrl}/api/guru/sekolah/${sekolahId}/analitik/${tab}?${params.toString()}`;
+      const res = await fetch(endpoint, { credentials: 'include' });
       if (!res.ok) {
-        throw new Error(await extractApiError(res, 'Gagal memuat data analitik.'));
+        throw new Error(await extractApiError(res, `Data analitik ${tab} belum berhasil dimuat.`));
       }
-      const data = await res.json();
-      if (String(guruState.activeSekolahId) !== String(sekolahId)) return;
-      allData = Array.isArray(data) ? data.map(normalizeDiniyahRow) : [];
+      const payload = await res.json();
+      if (reqToken !== tabToken) return;
 
-      if (typeof window !== 'undefined') {
-        if (allData.length > 0) {
-          localStorage.setItem(cacheKey, JSON.stringify(allData));
-        } else {
-          localStorage.removeItem(cacheKey);
-        }
-      }
+      writeCache(cacheKey, payload);
+      if (tab === 'tahsin') tahsinData = payload;
+      else if (tab === 'tahfiz') tahfizData = payload;
+      else if (tab === 'keseharian') keseharianData = payload;
     } catch (err) {
-      if (String(guruState.activeSekolahId) === String(sekolahId) && allData.length === 0) {
-        error = err.message || 'Gagal memuat data analitik.';
-      }
+      if (reqToken !== tabToken && cached) return;
+      const msg = err?.message || 'Gagal memuat data analitik.';
+      if (tab === 'tahsin' && !tahsinData) tahsinError = msg;
+      else if (tab === 'tahfiz' && !tahfizData) tahfizError = msg;
+      else if (tab === 'keseharian' && !keseharianData) keseharianError = msg;
     } finally {
-      if (String(guruState.activeSekolahId) === String(sekolahId)) {
-        loadingData = false;
+      if (reqToken === tabToken) {
+        tahsinLoading = false;
+        tahfizLoading = false;
+        keseharianLoading = false;
       }
     }
   }
 
-  function getColor(val) {
-    if (val >= 90) return '#4ade80';
-    if (val >= 80) return '#a3e635';
-    if (val >= 70) return '#facc15';
-    if (val >= 60) return '#fb923c';
-    return '#ef4444';
+  function refreshCurrentView() {
+    if (!guruState.activeSekolahId) return;
+    loadMeta(guruState.activeSekolahId, guruState.activeTahunId, guruState.activeSemesterId, true);
+    loadActiveTab(
+      guruState.activeSekolahId,
+      guruState.activeTahunId,
+      guruState.activeSemesterId,
+      activeTab,
+      selectedRombelKey,
+      tahfizSubmodul,
+      tahfizTahap,
+      true
+    );
   }
 
-  const romanOrder = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6, VII: 7, VIII: 8, IX: 9, X: 10, XI: 11, XII: 12 };
-
-  function getTingkatRank(tingkat, rows) {
-    const levelRow = rows.find((r) => Number(r.tingkat_level) > 0);
-    if (levelRow) return Number(levelRow.tingkat_level);
-    const cleaned = String(tingkat || '').trim().toUpperCase();
-    const num = parseInt(cleaned, 10);
-    if (!isNaN(num)) return num;
-    if (romanOrder[cleaned]) return romanOrder[cleaned];
-    return 9999;
+  function handleChangeTahfizSubmodul(nextSub, nextTahap) {
+    tahfizSubmodul = nextSub;
+    tahfizTahap = nextTahap;
   }
 
-  let angkatanCharts = $derived.by(() => {
-    if (!allData || allData.length === 0) return [];
+  function openOAAForStudent(siswaId = null) {
+    oaaSiswaId = siswaId;
+    oaaOpen = true;
+  }
 
-    const groupedByTingkat = {};
-    for (const d of allData) {
-      const t = normalizeTingkat(d.tingkat);
-      if (!groupedByTingkat[t]) groupedByTingkat[t] = [];
-      groupedByTingkat[t].push(d);
-    }
-
-    const sortedKeys = Object.keys(groupedByTingkat).sort((a, b) => {
-      const ra = getTingkatRank(a, groupedByTingkat[a]);
-      const rb = getTingkatRank(b, groupedByTingkat[b]);
-      if (ra !== rb) return ra - rb;
-      return a.localeCompare(b);
-    });
-
-    const result = [];
-    for (const tingkat of sortedKeys) {
-      const siswaData = groupedByTingkat[tingkat];
-
-      const mapelSums = {};
-      const mapelCounts = {};
-      for (const s of siswaData) {
-        const m = s.mapel || 'Tanpa Mapel';
-        if (!mapelSums[m]) {
-          mapelSums[m] = 0;
-          mapelCounts[m] = 0;
-        }
-        mapelSums[m] += s.nilai || 0;
-        mapelCounts[m]++;
-      }
-
-      const chartData = [];
-      for (const m of Object.keys(mapelSums).sort((a, b) => a.localeCompare(b))) {
-        const avg = mapelSums[m] / mapelCounts[m];
-        chartData.push({
-          label: m,
-          value: parseFloat(avg.toFixed(2)),
-          color: getColor(avg)
-        });
-      }
-
-      result.push({
-        tingkat,
-        chartData
-      });
-    }
-    return result;
-  });
+  let isRefreshing = $derived(
+    loadingMeta || diniyahLoading || tahsinLoading || tahfizLoading || keseharianLoading
+  );
 </script>
 
 <svelte:head>
-  <title>Analitik AI - SIAKAD</title>
+  <title>Analitik Terpadu - SIAKAD</title>
 </svelte:head>
 
 {#if !guruState.activeSekolahId}
   <div class="empty-state">
     <Icon name="grid" size={48} />
     <h3>Pilih Jenjang Sekolah</h3>
-    <p>Silakan pilih jenjang sekolah terlebih dahulu untuk melihat analitik nilai.</p>
-    <button
-      type="button"
-      class="btn-detail"
-      style="margin-top: 1rem;"
-      onclick={() => (guruState.showJenjangModal = true)}
-    >
+    <p>Silakan pilih jenjang sekolah terlebih dahulu untuk melihat analitik terpadu.</p>
+    <button type="button" class="btn-primary" onclick={() => (guruState.showJenjangModal = true)}>
       Pilih Jenjang Sekarang
     </button>
   </div>
-{:else if aksesLoaded && !hasDiniyahAccess}
+{:else if aksesLoaded && !hasAnyAnalitik}
   <div class="empty-state">
     <Icon name="shield" size={48} />
-    <h3>Analitik Diniyah Tidak Tersedia</h3>
+    <h3>Analitik Belum Tersedia</h3>
     <p>
-      Jenjang <strong>{selectedSekolah?.nama_sekolah || 'terpilih'}</strong> tidak mengaktifkan modul
-      Diniyah atau akun Anda belum memiliki izin Analitik pada jenjang ini.
+      Jenjang <strong>{selectedSekolah?.nama_sekolah || 'terpilih'}</strong> atau akun Anda belum
+      memiliki modul penilaian yang aktif.
     </p>
-    <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; justify-content: center;">
-      <button type="button" class="btn-detail" onclick={() => (guruState.showJenjangModal = true)}>
+    <div class="empty-actions">
+      <button type="button" class="btn-outline" onclick={() => (guruState.showJenjangModal = true)}>
         Pilih Jenjang Lain
       </button>
-      <button type="button" class="btn-detail" onclick={() => goto('/guru')}>
+      <button type="button" class="btn-primary" onclick={() => goto('/guru')}>
         Kembali ke Beranda
       </button>
     </div>
   </div>
 {:else}
-  {#key guruState.activeSekolahId}
-    <div class="page-container">
-      <div class="header">
-        <div>
-          <h1 class="page-title">Analitik Global Diniyah</h1>
-          <p class="page-subtitle">
-            Komparasi capaian seluruh mata pelajaran Diniyah untuk jenjang
-            <strong>{selectedSekolah?.nama_sekolah || ''}</strong>.
-          </p>
+  <div class="analitik-shell">
+    <header class="terpadu-header">
+      <div>
+        <div class="school-kicker">
+          {selectedSekolah?.nama_sekolah || 'SIAKAD'}
+          {#if meta?.total_siswa_aktif != null}
+            • <strong>{meta.total_siswa_aktif} Siswa Aktif</strong>
+          {/if}
         </div>
-        <div class="filters">
-          <div class="select-input">{guruState.activeTahunName}</div>
+        <h1>Analitik Terpadu SIAKAD</h1>
+        <p class="header-sub">
+          Menampilkan pilar sesuai paket jenjang &amp; izin akun Anda •
+          <button type="button" class="inline-switch" onclick={() => (guruState.showTahunModal = true)}>
+            {guruState.activeTahunName || 'Pilih TA'}
+          </button>
+        </p>
+      </div>
+
+      <div class="header-controls">
+        <select
+          class="ctrl-select"
+          aria-label="Filter rombel"
+          bind:value={selectedRombelKey}
+        >
+          <option value="all">Semua Kelas &amp; Rombel ({meta?.total_siswa_aktif ?? '-'})</option>
+          {#if angkatanFilterOptions.length > 0}
+            <optgroup label="Per Angkatan / Kelas">
+              {#each angkatanFilterOptions as ang (ang.key)}
+                <option value={ang.key}>Kelas {ang.tingkat} — Semua Rombel ({ang.total_siswa} siswa)</option>
+              {/each}
+            </optgroup>
+          {/if}
+          <optgroup label="Per Rombel">
+            {#each meta?.kelas_rombels || [] as rb (rb.key)}
+              <option value={rb.key}>{rb.label} ({rb.total_siswa} siswa)</option>
+            {/each}
+          </optgroup>
+        </select>
+
+        <button type="button" class="btn-panduan" onclick={() => (panduanOpen = true)}>
+          <Icon name="helpCircle" size={16} /> Panduan Raker
+        </button>
+
+        <button type="button" class="btn-oaa" onclick={() => openOAAForStudent(null)}>
+          <Icon name="userCheck" size={16} /> Profil OAA
+        </button>
+
+        <button
+          type="button"
+          class="btn-refresh"
+          onclick={refreshCurrentView}
+          disabled={isRefreshing}
+          aria-label="Muat ulang data analitik"
+        >
+          <Icon name="refreshCw" size={15} class={isRefreshing ? 'spin' : ''} />
+          <span>{isRefreshing ? 'Memuat...' : 'Muat Ulang'}</span>
+        </button>
+      </div>
+    </header>
+
+    <nav class="pillar-tabs" aria-label="Pilar Analitik">
+      {#each allowedModules as modKey (modKey)}
+        {@const cfg = tabMetaMap[modKey]}
+        {#if cfg}
           <button
             type="button"
-            class="btn-detail"
-            onclick={() =>
-              loadData(guruState.activeSekolahId, guruState.activeTahunId, guruState.activeSemesterId, true)}
-            disabled={loadingData}
+            class="pillar-tab"
+            class:active={activeTab === modKey}
+            style="--tab-accent: {cfg.color};"
+            onclick={() => (activeTab = modKey)}
           >
-            <Icon name="refreshCw" size={15} />
-            {loadingData ? 'Memuat...' : 'Muat Ulang'}
+            <span class="tab-dot"></span>
+            <Icon name={cfg.icon} size={16} />
+            <span>{cfg.label}</span>
           </button>
-        </div>
-      </div>
+        {/if}
+      {/each}
+    </nav>
 
-      {#if error}
-        <div class="alert-error">{error}</div>
+    <section class="tab-stage">
+      {#if activeTab === 'diniyah'}
+        <AnalitikDiniyahTab
+          rows={diniyahRows}
+          loading={diniyahLoading}
+          error={diniyahError}
+          {selectedRombelKey}
+          jenjangLabel={selectedSekolah?.jenjang || ''}
+          onRetry={refreshCurrentView}
+        />
+      {:else if activeTab === 'tahsin'}
+        <AnalitikTahsinTab
+          data={tahsinData}
+          loading={tahsinLoading}
+          error={tahsinError}
+          jenjangLabel={selectedSekolah?.jenjang || ''}
+          onOpenOAA={openOAAForStudent}
+          onRetry={refreshCurrentView}
+        />
+      {:else if activeTab === 'tahfiz'}
+        <AnalitikTahfizTab
+          data={tahfizData}
+          loading={tahfizLoading}
+          error={tahfizError}
+          submodul={tahfizSubmodul}
+          tahap={tahfizTahap}
+          jenjangLabel={selectedSekolah?.jenjang || ''}
+          onChangeSubmodul={handleChangeTahfizSubmodul}
+          onOpenOAA={openOAAForStudent}
+          onRetry={refreshCurrentView}
+        />
+      {:else if activeTab === 'keseharian'}
+        <AnalitikKeseharianTab
+          data={keseharianData}
+          loading={keseharianLoading}
+          error={keseharianError}
+          jenjangLabel={selectedSekolah?.jenjang || ''}
+          onOpenOAA={openOAAForStudent}
+          onRetry={refreshCurrentView}
+        />
       {/if}
+    </section>
+  </div>
 
-      <div class="color-legend">
-        <div class="legend-item"><div class="legend-box" style="background: #4ade80"></div> 90-100 (Sangat Baik)</div>
-        <div class="legend-item"><div class="legend-box" style="background: #a3e635"></div> 80-89 (Baik)</div>
-        <div class="legend-item"><div class="legend-box" style="background: #facc15"></div> 70-79 (Cukup)</div>
-        <div class="legend-item"><div class="legend-box" style="background: #fb923c"></div> 60-69 (Kurang)</div>
-        <div class="legend-item"><div class="legend-box" style="background: #ef4444"></div> &lt;60 (Sangat Kurang)</div>
-      </div>
+  <AnalitikOAADrawer
+    open={oaaOpen}
+    onClose={() => (oaaOpen = false)}
+    sekolahId={guruState.activeSekolahId}
+    tahunAjaranId={guruState.activeTahunId}
+    semesterId={guruState.activeSemesterId}
+    kelasId={rombelFilterParts.kelasId}
+    rombel={rombelFilterParts.rombel}
+    initialSiswaId={oaaSiswaId}
+  />
 
-      {#if loadingData && angkatanCharts.length === 0}
-        <div class="kelas-loading">Memuat data analitik...</div>
-      {:else if angkatanCharts.length > 0}
-        {#each angkatanCharts as angkatan (angkatan.tingkat)}
-          <div class="chart-card">
-            <div class="chart-header">
-              <div>
-                <h2 class="chart-title">Rata-Rata Nilai Akhir Seluruh Mata Pelajaran</h2>
-                <p class="chart-subtitle">Angkatan: <b>Kelas {angkatan.tingkat}</b></p>
-              </div>
-              <button
-                type="button"
-                class="btn-detail"
-                onclick={() => goto(`/guru/analitik/angkatan/${encodeURIComponent(angkatan.tingkat)}`)}
-              >
-                Masuk Rincian Kelas {angkatan.tingkat} <Icon name="arrowRight" size={16} />
-              </button>
-            </div>
-            <div style="margin-top: 1.5rem; min-height: 360px;">
-              <BarChart data={angkatan.chartData} max={100} />
-            </div>
-          </div>
-        {/each}
-      {:else}
-        <div class="empty-state">
-          <Icon name="inbox" size={48} />
-          <h3>Belum Ada Data</h3>
-          <p>Belum ada data nilai diniyah pada periode ini di jenjang {selectedSekolah?.nama_sekolah || 'ini'}.</p>
-        </div>
-      {/if}
-    </div>
-  {/key}
+  <AnalitikPanduanModal
+    open={panduanOpen}
+    onClose={() => (panduanOpen = false)}
+    {allowedModules}
+  />
 {/if}
 
 <style>
-  .page-container {
-    display: flex;
-    flex-direction: column;
+  .analitik-shell {
     width: 100%;
-    padding-bottom: 2rem;
+    padding-bottom: 2.5rem;
   }
-
-  .header {
+  .terpadu-header {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: flex-end;
-    margin-bottom: 2rem;
-    padding-bottom: 1rem;
-    border-bottom: 2px solid var(--color-border, #e2e8f0);
     gap: 1rem;
-  }
-
-  .page-title {
-    margin: 0;
-    font-size: 1.8rem;
-    color: var(--color-text-main, #1e293b);
-    font-weight: 700;
-  }
-
-  .page-subtitle {
-    margin: 0.25rem 0 0;
-    font-size: 0.95rem;
-    color: var(--color-text-muted, #64748b);
-  }
-
-  .filters {
-    display: flex;
-    gap: 0.75rem;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-
-  .select-input {
-    padding: 0.6rem 1rem;
-    border: 1px solid var(--color-border, #e2e8f0);
-    border-radius: 0.5rem;
-    background: var(--color-surface, #ffffff);
-    font-weight: 500;
-    color: var(--color-text-main, #1e293b);
-  }
-
-  .color-legend {
-    display: flex;
-    gap: 1.5rem;
-    margin-bottom: 1.5rem;
-    font-size: 0.85rem;
-    color: var(--color-text-muted, #64748b);
-    flex-wrap: wrap;
-    justify-content: flex-end;
-  }
-
-  .legend-item {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-
-  .legend-box {
-    width: 12px;
-    height: 12px;
-    border-radius: 2px;
-  }
-
-  .chart-card {
-    background: var(--color-surface, #ffffff);
-    padding: 1.5rem;
-    border-radius: 0.75rem;
-    border: 1px solid var(--color-border, #e2e8f0);
-    margin-bottom: 2rem;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
-  }
-
-  .chart-header {
+    padding-bottom: 1rem;
+    border-bottom: 1px solid #e2e8f0;
     margin-bottom: 1rem;
-    padding-bottom: 1rem;
-    border-bottom: 1px dashed var(--color-border, #e2e8f0);
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 1rem;
   }
-
-  .chart-title {
-    font-size: 1.1rem;
+  .school-kicker {
+    font-size: 0.78rem;
     font-weight: 600;
-    color: var(--color-text-main, #1e293b);
+    color: #0f766e;
+    margin-bottom: 0.15rem;
+  }
+  .terpadu-header h1 {
     margin: 0;
+    font-size: 1.55rem;
+    color: #0f172a;
+    line-height: 1.25;
   }
-
-  .chart-subtitle {
-    font-size: 0.85rem;
-    color: var(--color-text-muted, #64748b);
-    margin-top: 0.25rem;
+  .header-sub {
+    margin: 0.25rem 0 0;
+    font-size: 0.84rem;
+    color: #64748b;
   }
-
-  .btn-detail {
-    background: var(--color-bg-body, #f8fafc);
-    border: 1px solid var(--color-border, #e2e8f0);
-    padding: 0.55rem 1rem;
-    border-radius: 0.5rem;
-    cursor: pointer;
+  .inline-switch {
+    border: none;
+    background: #f1f5f9;
+    color: #0f172a;
     font-weight: 600;
-    font-size: 0.85rem;
-    transition: all 0.2s;
+    padding: 0.15rem 0.55rem;
+    border-radius: 6px;
+    font-size: 0.8rem;
+    cursor: pointer;
+  }
+  .header-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.55rem;
+  }
+  .ctrl-select {
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #0f172a;
+    border-radius: 8px;
+    padding: 0.48rem 0.75rem;
+    font-size: 0.83rem;
+    font-weight: 600;
+  }
+  .btn-panduan {
+    border: 1px solid #c7d2fe;
+    background: #eef2ff;
+    color: #3730a3;
+    border-radius: 8px;
+    padding: 0.48rem 0.8rem;
+    font-size: 0.82rem;
+    font-weight: 600;
     display: inline-flex;
     align-items: center;
-    gap: 0.5rem;
-    color: var(--color-text-main, #1e293b);
+    gap: 0.35rem;
+    cursor: pointer;
   }
-
-  .btn-detail:hover:not(:disabled) {
-    border-color: var(--color-primary, #22c55e);
-    color: var(--color-primary, #22c55e);
+  .btn-oaa {
+    border: 1px solid #0f766e;
+    background: #0f766e;
+    color: #ffffff;
+    border-radius: 8px;
+    padding: 0.48rem 0.85rem;
+    font-size: 0.83rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    cursor: pointer;
   }
-
-  .btn-detail:disabled {
+  .btn-refresh {
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155;
+    border-radius: 8px;
+    padding: 0.48rem 0.8rem;
+    font-size: 0.82rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    cursor: pointer;
+  }
+  .btn-refresh:disabled {
     opacity: 0.6;
     cursor: not-allowed;
   }
 
-  .kelas-loading {
-    color: #64748b;
-    font-size: 0.9rem;
-    font-weight: 700;
-    border: 1px dashed #cbd5e1;
-    border-radius: 8px;
-    padding: 2rem 1rem;
-    background: #f8fafc;
-    text-align: center;
+  .pillar-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.55rem;
+    margin-bottom: 1.15rem;
+  }
+  .pillar-tab {
+    border: 1px solid #e2e8f0;
+    background: #ffffff;
+    color: #475569;
+    border-radius: 10px;
+    padding: 0.55rem 0.95rem;
+    font-size: 0.86rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .pillar-tab .tab-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--tab-accent);
+  }
+  .pillar-tab.active {
+    background: var(--tab-accent);
+    border-color: var(--tab-accent);
+    color: #ffffff;
+    box-shadow: 0 3px 10px rgba(15, 23, 42, 0.12);
+  }
+  .pillar-tab.active .tab-dot {
+    background: #ffffff;
   }
 
   .empty-state {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 3rem 1.5rem;
+    text-align: center;
+    color: #64748b;
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
-    padding: 4rem 2rem;
-    gap: 1rem;
-    color: #64748b;
-    background: white;
-    border-radius: 1rem;
-    border: 1px solid #e2e8f0;
-    text-align: center;
+    gap: 0.6rem;
   }
-
   .empty-state h3 {
-    margin: 0;
+    margin: 0.25rem 0 0;
     color: #0f172a;
   }
-
-  .alert-error {
-    margin-bottom: 1rem;
-    padding: 0.75rem 1rem;
-    border-radius: 8px;
-    font-size: 0.875rem;
-    font-weight: 700;
-    background: #fef2f2;
-    color: #dc2626;
-    border: 1px solid #fecaca;
+  .empty-actions {
+    display: flex;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+    justify-content: center;
+    margin-top: 0.5rem;
   }
-
-  @media (max-width: 768px) {
-    .header {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 0.75rem;
-      padding-bottom: 1rem;
-      margin-bottom: 1.5rem;
-    }
-
-    .page-title {
-      font-size: 1.5rem;
-    }
-
-    .filters {
-      width: 100%;
-    }
-    .select-input {
-      flex: 1;
-      padding: 0.5rem;
-      font-size: 0.9rem;
-    }
-
-    .color-legend {
-      justify-content: flex-start;
-    }
-
-    .chart-card {
-      padding: 1rem;
-      margin-bottom: 1.5rem;
-    }
-    .chart-header {
-      flex-direction: column;
-      gap: 0.75rem;
-    }
-    .btn-detail {
-      width: 100%;
-      justify-content: center;
-    }
+  .btn-primary {
+    border: none;
+    background: #0f766e;
+    color: #ffffff;
+    border-radius: 8px;
+    padding: 0.55rem 1.05rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn-outline {
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #0f172a;
+    border-radius: 8px;
+    padding: 0.55rem 1.05rem;
+    font-weight: 600;
+    cursor: pointer;
   }
 </style>

@@ -425,7 +425,7 @@
         credentials: 'include'
       });
       if (!res.ok) {
-        throw new Error(await extractApiError(res, 'Gagal memuat AI'));
+        throw new Error(await extractApiError(res, 'Ringkasan AI belum dapat dimuat saat ini. Silakan coba lagi sebentar.'));
       }
       const data = await res.json();
       if (reqToken !== mesoToken) return;
@@ -460,7 +460,7 @@
       const url = `${apiUrl}/api/guru/sekolah/${sekolahId}/siswa/${siswaId}/analitik-diniyah?${params.toString()}`;
       const res = await fetch(url, { credentials: 'include' });
       if (!res.ok) {
-        throw new Error(await extractApiError(res, 'Gagal memuat AI'));
+        throw new Error(await extractApiError(res, 'Ringkasan AI belum dapat dimuat saat ini. Silakan coba lagi sebentar.'));
       }
       const data = await res.json();
       if (reqToken !== siswaToken) return;

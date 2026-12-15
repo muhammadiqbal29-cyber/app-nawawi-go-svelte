@@ -35,6 +35,7 @@ type DashboardDiniyahStudentScore struct {
 	Mapel        string  `gorm:"column:mapel" json:"mapel"`
 	RataUh       float64 `gorm:"column:rata_uh" json:"rata_uh"`
 	MurniPts     int     `gorm:"column:murni_pts" json:"murni_pts"`
+	RemidiPts    *int    `gorm:"column:remidi_pts" json:"remidi_pts"`
 	NaPts        int     `gorm:"column:na_pts" json:"na_pts"`
 	Pas          int     `gorm:"column:pas" json:"pas"`
 	Nilai        float64 `gorm:"column:nilai" json:"nilai"`
@@ -138,6 +139,7 @@ func GetDashboardDiniyahHandler(w http.ResponseWriter, r *http.Request) {
 			COALESCE(NULLIF(TRIM(m.nama_mapel), ''), 'Tanpa Mapel') AS mapel,
 			COALESCE(nd.rata_uh, 0) AS rata_uh,
 			COALESCE(nd.murni_pts, 0) AS murni_pts,
+			nd.remidi_pts AS remidi_pts,
 			COALESCE(nd.na_pts, 0) AS na_pts,
 			COALESCE(nd.pas, 0) AS pas,
 			CASE

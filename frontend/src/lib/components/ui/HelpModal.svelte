@@ -51,6 +51,44 @@
       };
     }
 
+    if (currentPath.startsWith('/guru/analitik')) {
+      return {
+        title: 'Bantuan: Analitik Terpadu & Raker',
+        icon: 'barChart2',
+        items: [
+          {
+            title: '1. Menyiapkan Tampilan untuk Raker',
+            text: 'Pilih Jenjang & Tahun Ajaran di header atas. Biarkan dropdown ke "Semua Rombel" untuk membaca kondisi umum jenjang, atau pilih kelas spesifik (mis. VII A) saat rapat wali kelas/pengampu. Tab otomatis menyesuaikan paket sekolah & izin akun.'
+          },
+          {
+            title: '2. Cara Membaca 4 Pilar Utama',
+            bullets: [
+              {
+                label: 'Diniyah:',
+                desc: 'Pakai toggle "Evaluasi PTS & Remidi" vs "PAS & Nilai Rapor". Bandingkan batang UH, PTS, dan Remidi terhadap garis merah KKM 65, lalu klik chip "Kelas [Tingkat]" jika ingin analisis per angkatan/AI.'
+              },
+              {
+                label: 'Tahsin:',
+                desc: 'Pantau siswa "Sudah Dinilai" vs "Belum Dinilai (-)", lalu klik kartu Jilid (1–6) dan klik batang indikator atau predikat untuk melihat kelas penyumbangnya.'
+              },
+              {
+                label: "Tahfiz & Tasmi':",
+                desc: 'Pilih sub-modul (Tahfiz Semester, Kelulusan, Sambung Ayat, atau Tasmi\' Tahap 1–5) untuk melihat indikator terlemah dan sebaran predikat resmi jenjang.'
+              },
+              {
+                label: 'Keseharian:',
+                desc: 'Fokus pada indikator adab skala 0–100 dan jumlah kasus Pelanggaran vs Iqob/Pemutihan (tanpa membingungkan dengan angka poin). Santri diurutkan dari jumlah pelanggaran terbanyak.'
+              }
+            ]
+          },
+          {
+            title: '3. Profil Holistik "OAA" (Tanpa AI)',
+            text: 'Klik tombol "Profil OAA" atau klik baris nama siswa di tabel mana saja untuk melihat gabungan performa Lintas Pilar satu santri secara instan tanpa biaya kuota AI.'
+          }
+        ]
+      };
+    }
+
     if (currentPath.includes('/guru/rapor')) {
       return {
         title: 'Bantuan: Pengelolaan Rapor',

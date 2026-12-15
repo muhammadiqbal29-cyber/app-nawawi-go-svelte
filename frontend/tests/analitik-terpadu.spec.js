@@ -1,0 +1,335 @@
+import { test, expect } from '@playwright/test';
+
+async function setupAnalitikRoutes(page, { sekolahList, aksesMap, handlers = {} }) {
+  await page.addInitScript(() => localStorage.setItem('siakad_role', 'guru'));
+  await page.route('http://localhost:8080/api/**', async (route) => {
+    const url = route.request().url();
+    const json = (data, status = 200) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
+
+    if (url.endsWith('/api/system/status')) return json({ maintenance_mode: false });
+    if (url.endsWith('/api/me')) return json({ id: 1, role: 'guru', nama: 'Ust Test' });
+    if (url.endsWith('/api/guru/me/profil')) {
+      return json({ nama_lengkap: 'Ust Test', akses_sekolah: JSON.stringify(aksesMap) });
+    }
+    if (url.endsWith('/api/guru/sekolah')) {
+      return json({ data: sekolahList });
+    }
+    if (url.includes('/api/guru/tahun-ajaran')) {
+      return json([
+        {
+          id: 2,
+          nama_tahun: '2026/2027',
+          status: 'Active',
+          semesters: [{ id: 1, tipe_semester: 'Ganjil', status_aktif: true }]
+        }
+      ]);
+    }
+    if (url.includes('/api/guru/me/presensi/')) return json({});
+
+    if (url.includes('/analitik/meta') && handlers.meta) return json(handlers.meta(url));
+    if (url.includes('/dashboard/diniyah') && handlers.diniyah) return json(handlers.diniyah(url));
+    if (url.includes('/analitik/tahsin') && handlers.tahsin) return json(handlers.tahsin(url));
+    if (url.includes('/analitik/tahfiz') && handlers.tahfiz) return json(handlers.tahfiz(url));
+    if (url.includes('/analitik/keseharian') && handlers.keseharian) return json(handlers.keseharian(url));
+    if (/\/analitik\/oaa-siswa\/\d+/.test(url) && handlers.oaaDetail) return json(handlers.oaaDetail(url));
+    if (url.includes('/analitik/oaa-siswa') && handlers.oaaList) return json(handlers.oaaList(url));
+
+    return json({ data: [] });
+  });
+}
+
+test('SD paket_alquran hanya menampilkan tab Tahsin & Tahfiz serta OAA khusus Al-Quran', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('siakad_active_sekolah_id', '3');
+    localStorage.setItem('siakad_active_sekolah_name', 'SD Nawawi');
+  });
+
+  await setupAnalitikRoutes(page, {
+    sekolahList: [
+      {
+        id: 3,
+        nama_sekolah: 'SD Nawawi',
+        jenjang: 'SD',
+        fitur: JSON.stringify(['paket_alquran', 'input_tahfiz', 'input_tasmi', 'input_tahsin'])
+      }
+    ],
+    aksesMap: { 3: ['paket_alquran', 'input_tahfiz', 'input_tasmi', 'input_tahsin'] },
+    handlers: {
+      meta: () => ({
+        sekolah: { id: 3, nama_sekolah: 'SD Nawawi', jenjang: 'SD' },
+        allowed_modules: ['tahsin', 'tahfiz'],
+        total_siswa_aktif: 53,
+        kelas_rombels: [{ key: '14:A', kelas_id: 14, tingkat: 'I', rombel: 'A', label: 'I A', total_siswa: 26 }]
+      }),
+      tahsin: () => ({
+        skor_min: 1,
+        skor_maks: 5,
+        weak_threshold_label: 'Skor < 3 (Skala 1–5)',
+        kpi: {
+          total_siswa: 53,
+          terdata_jilid: 8,
+          belum_masuk_jilid: 45,
+          sudah_dinilai: 6,
+          belum_dinilai: 47,
+          jilid_utama: 3,
+          rata_nilai_jilid: 4.1
+        },
+        jilid_bars: [1, 2, 3, 4, 5, 6].map((j) => ({
+          jilid: j,
+          nama_jilid: `Jilid ${j}`,
+          fokus: j === 3 ? 'Harakat & Sukun' : '',
+          total_terdata: j === 3 ? 6 : 0,
+          sudah_dinilai: j === 3 ? 6 : 0,
+          belum_dinilai: 0,
+          rata_nilai: j === 3 ? 4.1 : 0
+        })),
+        jilid_details: {
+          '3': {
+            jilid: 3,
+            nama_jilid: 'Jilid 3',
+            fokus: 'Harakat & Sukun',
+            total_terdata: 6,
+            sudah_dinilai: 6,
+            belum_dinilai: 0,
+            rata_nilai: 4.1,
+            jumlah_indikator: 1,
+            indicators: [
+              { kode: 'j3_sukun', nama: 'Bacaan Sukun', avg_score: 2.5, filled_count: 6, weak_count: 2, classes: { 'I A': 2 } }
+            ],
+            predikats: [
+              { kode: 'A', label: 'Predikat A', count: 4, pct: 66.7, classes: { 'I A': 4 } },
+              { kode: 'C', label: 'Predikat C', count: 2, pct: 33.3, classes: { 'I A': 2 } }
+            ],
+            priority_students: [
+              { siswa_id: 30, nama: 'Ali SD', kelas_label: 'I A', jilid: 3, nilai_akhir: 2.5, predikat: 'C', jumlah_indikator: 5 }
+            ]
+          }
+        }
+      }),
+      tahfiz: (url) => ({
+        submodul: url.includes('tasmi') ? 'tasmi' : 'semester',
+        aktif_sambung_ayat: false,
+        counts: { semester: 11, kelulusan: 0, sambung_ayat: 0, tasmi: 7, tasmi_by_tahap: { '1': 4, '2': 3 } },
+        detail_count: 25,
+        kpi: {
+          total_siswa: 53,
+          sudah_dinilai: 11,
+          rata_nilai: 85.1,
+          rata_jumlah_materi: 11.4,
+          sambung_ayat_avg: 0,
+          sambung_ayat_count: 0,
+          tasmi_avg: 87.5,
+          tasmi_count: 7,
+          weakest_indikator: { kode: 'mad', nama: 'Mad', skor_min: 0, skor_maks: 5, avg_raw: 3.8, avg_pct: 76 }
+        },
+        indikator_bars: [
+          { kode: 'hafalan', nama: 'Hafalan', skor_min: 0, skor_maks: 5, avg_raw: 4.4, avg_pct: 88, sample_count: 25 },
+          { kode: 'mad', nama: 'Mad', skor_min: 0, skor_maks: 5, avg_raw: 3.8, avg_pct: 76, sample_count: 25 }
+        ],
+        predikats: [
+          { arab: 'مُمْتَاز', indo: 'Mumtaz', label: 'Mumtaz (100)', count: 3, pct: 27.3 },
+          { arab: 'جَيِّد', indo: 'Jayyid', label: 'Jayyid (70–89)', count: 8, pct: 72.7 }
+        ],
+        priority_students: []
+      }),
+      oaaList: () => ({
+        students: [{ siswa_id: 30, nama: 'Ali SD', nis: '3001', kelas_id: 14, kelas_label: 'I A', rombel: 'A' }],
+        total: 1
+      }),
+      oaaDetail: () => ({
+        siswa: { siswa_id: 30, nama: 'Ali SD', nis: '3001', kelas_label: 'I A', jenjang: 'SD' },
+        allowed_modules: ['tahsin', 'tahfiz'],
+        indeks_oaa: 82.0,
+        predikat_oaa: 'Jayyid Jiddan (Baik Sekali)',
+        axes: [{ key: 'alquran', label: "Al-Qur'an", score: 82.0, available: true, subtitle: 'Tahfiz 84.0 • Tahsin Jilid 3' }],
+        ringkasan: ["Al-Qur'an: Tahfiz 84.0 (11 materi)."],
+        rekomendasi: 'Prioritas pembinaan terdekat ada pada pilar Al-Qur\'an.',
+        detail: {
+          alquran: { tahfiz_nilai: 84, tahfiz_surah: 11, sambung_ayat: 0, tasmi_nilai: 87.5, tahsin_jilid: 3, tahsin_nilai_asli: 2.5, tahsin_skala_maks: 5, tahsin_predikat: 'C' }
+        }
+      })
+    }
+  });
+
+  await page.goto('/guru/analitik');
+  await expect(page.getByRole('button', { name: 'Tahsin' })).toBeVisible();
+  await expect(page.getByRole('button', { name: "Tahfiz & Tasmi'" })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Diniyah' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Keseharian' })).toHaveCount(0);
+
+  await page.getByRole('button', { name: /Lihat Detail Jilid 3/i }).click();
+  await expect(page.getByText('I A: 2 siswa')).toBeVisible();
+  await expect(page.getByText('I A: 4 siswa')).toBeVisible();
+  await page.getByText('Ali SD').click();
+  await expect(page.getByText('Kartu Profil Lintas Pilar')).toBeVisible();
+  await expect(page.locator('.oaa-index-box strong')).toHaveText('82,0');
+  await page.getByRole('button', { name: 'Tutup panel' }).click();
+
+  await page.getByRole('button', { name: "Tahfiz & Tasmi'" }).click();
+  await expect(page.getByText('4,40/5')).toBeVisible();
+  await page.getByRole('button', { name: /Tasmi' Tahap 1–5/i }).click();
+  await expect(page.getByRole('button', { name: 'Semua Tahap' })).toBeVisible();
+});
+
+test('SMP 4 pilar menampilkan toggle PTS/PAS Diniyah, Keseharian, dan Radar 4 sumbu OAA', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('siakad_active_sekolah_id', '1');
+    localStorage.setItem('siakad_active_sekolah_name', 'SMP Nawawi');
+  });
+
+  await setupAnalitikRoutes(page, {
+    sekolahList: [
+      {
+        id: 1,
+        nama_sekolah: 'SMP Nawawi',
+        jenjang: 'SMP',
+        fitur: JSON.stringify(['input_diniyah', 'rapor_keseharian', 'paket_alquran'])
+      }
+    ],
+    aksesMap: { 1: ['input_diniyah', 'rapor_keseharian', 'paket_alquran'] },
+    handlers: {
+      meta: () => ({
+        sekolah: { id: 1, nama_sekolah: 'SMP Nawawi', jenjang: 'SMP' },
+        allowed_modules: ['diniyah', 'tahsin', 'tahfiz', 'keseharian'],
+        total_siswa_aktif: 105,
+        kelas_rombels: [
+          { key: '1:A', kelas_id: 1, tingkat: 'VII', tingkat_level: 1, rombel: 'A', label: 'VII A', total_siswa: 29 },
+          { key: '1:B', kelas_id: 1, tingkat: 'VII', tingkat_level: 1, rombel: 'B', label: 'VII B', total_siswa: 28 }
+        ]
+      }),
+      diniyah: () => [
+        { id: 10, nama: 'Ahmad SMP', tingkat: 'VII', tingkat_level: 1, rombel: 'A', mapel: 'Fikih', rata_uh: 90, murni_pts: 58, remidi_pts: 76, na_pts: 76, pas: 84, nilai: 84, kelas_id: 1 },
+        { id: 11, nama: 'Zaki SMP', tingkat: 'VII', tingkat_level: 1, rombel: 'B', mapel: 'Fikih', rata_uh: 62, murni_pts: 52, remidi_pts: null, na_pts: 52, pas: 58, nilai: 57.8, kelas_id: 1 },
+        { id: 12, nama: 'Budi SMP', tingkat: 'VIII', tingkat_level: 2, rombel: 'A', mapel: 'Fikih', rata_uh: 85, murni_pts: 80, remidi_pts: null, na_pts: 80, pas: 82, nilai: 82.6, kelas_id: 2 }
+      ],
+      keseharian: () => ({
+        kpi: {
+          total_siswa: 105,
+          jumlah_indikator_aktif: 14,
+          rata_adab_keseluruhan: 91.2,
+          adab_tertinggi: { nama: 'Sholat 5 waktu', avg_poin: 95.4 },
+          adab_terlemah: { nama: 'Keaktifan Bahasa Arab', avg_poin: 79.1 },
+          total_pelanggaran: 128,
+          total_poin_pelanggaran: 2400,
+          total_iqob: 86,
+          total_poin_iqob: 1600,
+          total_pemutihan: 2,
+          total_poin_pemutihan: 90
+        },
+        indikator_bars: [{ id: 1, nama: 'Sholat 5 waktu', avg_poin: 95.4, sample_count: 105 }],
+        top_violations: [{ nama: 'Tabdzir', count: 42, total_poin: 630 }],
+        top_iqobs: [{ nama: 'Bersih Masjid', count: 41, total_poin: 410 }],
+        class_bars: [
+          { label: 'VII A', total_siswa: 29, sudah_dinilai: 29, avg_nilai: 93.1, avg_pct: 93.1, secondary_count: 12, tertiary_count: 10 },
+          { label: 'VII B', total_siswa: 28, sudah_dinilai: 28, avg_nilai: 88.5, avg_pct: 88.5, secondary_count: 25, tertiary_count: 18 }
+        ],
+        priority_students: [{ siswa_id: 11, nama: 'Zaki SMP', kelas_label: 'VII B', avg_adab: 82.5, pelanggaran_count: 2, iqob_count: 1, pemutihan_count: 0 }]
+      }),
+      oaaList: () => ({
+        students: [{ siswa_id: 11, nama: 'Zaki SMP', nis: '1002', kelas_id: 1, kelas_label: 'VII A', rombel: 'A' }],
+        total: 1
+      }),
+      oaaDetail: () => ({
+        siswa: { siswa_id: 11, nama: 'Zaki SMP', nis: '1002', kelas_label: 'VII A', jenjang: 'SMP' },
+        allowed_modules: ['diniyah', 'tahsin', 'tahfiz', 'keseharian'],
+        indeks_oaa: 74.5,
+        predikat_oaa: 'Jayyid (Baik)',
+        axes: [
+          { key: 'alquran', label: "Al-Qur'an", score: 85, available: true, subtitle: 'Tahfiz 85' },
+          { key: 'diniyah', label: 'Diniyah', score: 58, available: true, subtitle: 'Fikih 58' },
+          { key: 'adab', label: 'Adab', score: 82.5, available: true, subtitle: '14 indikator' },
+          { key: 'disiplin', label: 'Disiplin', score: 65, available: true, subtitle: 'Sisa 35 poin' }
+        ],
+        ringkasan: ['Diniyah: Fokus perbaikan Fikih.'],
+        rekomendasi: 'Prioritas pembinaan terdekat ada pada pilar Diniyah.',
+        detail: {
+          diniyah: { rata_rapor: 57.8, jumlah_mapel: 1, daftar_mapel: [{ mapel: 'Fikih', rata_uh: 62, na_pts: 52, pas: 58, nilai_rapor: 57.8 }] },
+          disiplin: { skor_disiplin: 65, pelanggaran_count: 2, poin_pelanggaran: 45, iqob_count: 1, pemutihan_count: 0 }
+        }
+      })
+    }
+  });
+
+  await page.goto('/guru/analitik');
+  await expect(page.getByRole('button', { name: 'Diniyah' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Keseharian' })).toBeVisible();
+
+  await expect(page.getByLabel('Grafik Mapel Kelas VII A')).toBeVisible();
+  await expect(page.getByLabel('Grafik Mapel Kelas VII B')).toBeVisible();
+  await expect(page.getByLabel('Grafik Mapel Kelas VIII A')).toBeVisible();
+  await expect(page.getByText('Ketuntasan KKM per Rombel')).toBeVisible();
+  await expect(page.getByText('Siswa Prioritas Diniyah')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Per Angkatan' }).click();
+  await expect(page.getByLabel('Grafik Mapel Kelas VII', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Grafik Mapel Kelas VIII', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'PAS & Nilai Rapor' }).click();
+  await expect(page.getByText('Rata-rata Nilai PAS')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Keseharian' }).click();
+  await expect(page.getByText('14 Indikator Keseharian (Skala 0–100)')).toBeVisible();
+  await expect(page.getByText('Perbandingan Adab & Jumlah Pelanggaran Antar Kelas')).toBeVisible();
+  await expect(page.getByText('42 kasus')).toBeVisible();
+  await expect(page.getByText('630 p')).toHaveCount(0);
+  await expect(page.getByText('2 kali')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Panduan Raker' }).click();
+  await expect(page.getByText('Cara Membaca & Memakai Analitik Terpadu')).toBeVisible();
+  await page.getByRole('button', { name: 'Mengerti, Tutup Panduan' }).click();
+
+  await page.getByText('Zaki SMP').click();
+  await expect(page.getByLabel('Grafik Radar OAA')).toBeVisible();
+});
+
+test('Guru dengan izin parsial di SMP hanya melihat tab sesuai izinnya', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('siakad_active_sekolah_id', '1');
+    localStorage.setItem('siakad_active_sekolah_name', 'SMP Nawawi');
+  });
+
+  await setupAnalitikRoutes(page, {
+    sekolahList: [
+      {
+        id: 1,
+        nama_sekolah: 'SMP Nawawi',
+        jenjang: 'SMP',
+        fitur: JSON.stringify(['input_diniyah', 'rapor_keseharian', 'paket_alquran'])
+      }
+    ],
+    aksesMap: { 1: ['paket_alquran'] },
+    handlers: {
+      meta: () => ({
+        sekolah: { id: 1, nama_sekolah: 'SMP Nawawi', jenjang: 'SMP' },
+        allowed_modules: ['tahsin', 'tahfiz'],
+        total_siswa_aktif: 105,
+        kelas_rombels: []
+      }),
+      tahsin: () => ({
+        skor_min: 1,
+        skor_maks: 100,
+        weak_threshold_label: 'Skor < 70 (Skala 1–100)',
+        kpi: { total_siswa: 105, terdata_jilid: 41, belum_masuk_jilid: 64, sudah_dinilai: 37, belum_dinilai: 68, jilid_utama: 6, rata_nilai_jilid: 76.5 },
+        jilid_bars: [1, 2, 3, 4, 5, 6].map((j) => ({ jilid: j, nama_jilid: `Jilid ${j}`, fokus: '', total_terdata: j === 6 ? 39 : 0, sudah_dinilai: j === 6 ? 37 : 0, belum_dinilai: j === 6 ? 2 : 0, rata_nilai: j === 6 ? 76.5 : 0 })),
+        jilid_details: { '6': { jilid: 6, nama_jilid: 'Jilid 6', fokus: '', total_terdata: 39, sudah_dinilai: 37, belum_dinilai: 2, rata_nilai: 76.5, jumlah_indikator: 0, indicators: [], predikats: [], priority_students: [] } }
+      }),
+      tahfiz: () => ({
+        submodul: 'semester',
+        aktif_sambung_ayat: true,
+        counts: { semester: 65, kelulusan: 0, sambung_ayat: 91, tasmi: 3, tasmi_by_tahap: {} },
+        detail_count: 100,
+        kpi: { total_siswa: 105, sudah_dinilai: 65, rata_nilai: 82.0, rata_jumlah_materi: 15, sambung_ayat_avg: 78, sambung_ayat_count: 91, tasmi_avg: 84, tasmi_count: 3, weakest_indikator: null },
+        indikator_bars: [],
+        predikats: [],
+        priority_students: []
+      })
+    }
+  });
+
+  await page.goto('/guru/analitik');
+  await expect(page.getByRole('button', { name: 'Tahsin' })).toBeVisible();
+  await expect(page.getByRole('button', { name: "Tahfiz & Tasmi'" })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Diniyah' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Keseharian' })).toHaveCount(0);
+});
