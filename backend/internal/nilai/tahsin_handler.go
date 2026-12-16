@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"gorm.io/gorm/clause"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/konfigurasiTahsin"
+	"siakad-nawawi-be/internal/logger"
 	"siakad-nawawi-be/internal/middleware"
 	"siakad-nawawi-be/internal/models"
 	"siakad-nawawi-be/internal/response"
@@ -114,7 +114,7 @@ func resolveTahsinScope(r *http.Request, siswaID int, taParam, semParam int, jen
 	}, nil
 }
 
-func resolveEffectiveTahsinScale(db *gorm.DB, sekolahID, taID int, header *models.NilaiTahsin) (int, int) {
+func resolveEffectiveTahsinScale(db *gorm.DB, sekolahID, taID, semID int, header *models.NilaiTahsin) (int, int) {
 	if header != nil && header.ID > 0 && header.JumlahIndikator > 0 && header.SkorMaks > 0 {
 		minVal := header.SkorMin
 		if minVal <= 0 {
@@ -122,57 +122,29 @@ func resolveEffectiveTahsinScale(db *gorm.DB, sekolahID, taID int, header *model
 		}
 		return minVal, header.SkorMaks
 	}
-	_, minVal, maksVal := resolveSchoolAlquranConfig(db, sekolahID, taID)
+	_, minVal, maksVal := resolveSchoolAlquranConfigForPeriod(db, sekolahID, taID, semID)
 	return minVal, maksVal
 }
 
-func computeTahsinPredikat(nilaiAkhir float64, skorMaks int, countFilled int) string {
+func computeTahsinPredikatFromKriteria(nilaiAkhir float64, countFilled int, kriteria []models.KriteriaPenilaianItem) string {
 	if countFilled == 0 {
 		return "-"
 	}
-	if skorMaks == 5 {
-		if nilaiAkhir >= 4.5 {
-			return "A"
-		} else if nilaiAkhir >= 3.5 {
-			return "B"
-		} else if nilaiAkhir >= 2.5 {
-			return "C"
-		} else if nilaiAkhir >= 1.5 {
-			return "D"
-		}
-		return "E"
-	}
-	if skorMaks <= 0 {
-		skorMaks = 100
-	}
-	pct := (nilaiAkhir / float64(skorMaks)) * 100.0
-	if pct >= 90 {
-		return "A"
-	} else if pct >= 80 {
-		return "B"
-	} else if pct >= 70 {
-		return "C"
-	} else if pct >= 60 {
-		return "D"
-	}
-	return "E"
+	return models.GetPredikatNilaiFloat(nilaiAkhir, kriteria)
 }
 
-func calculateNilaiTahsinHeader(header *models.NilaiTahsin, details []models.NilaiTahsinDetail, totalIndikatorDiJilid int) {
-	total := 0
-	countFilled := 0
+func calculateNilaiTahsinHeader(
+	header *models.NilaiTahsin,
+	details []models.NilaiTahsinDetail,
+	activeInds []models.IndikatorTahsin,
+	kriteria []models.KriteriaPenilaianItem,
+) {
+	// Fokuskan kalkulasi pada jilid aktif siswa bila tersedia detail ber-jilid sesuai header
+	relevantDetails := make([]models.NilaiTahsinDetail, 0, len(details))
 	for _, d := range details {
-		if d.Nilai != nil {
-			total += *d.Nilai
-			countFilled++
+		if d.Jilid == 0 || header.Jilid == 0 || d.Jilid == header.Jilid {
+			relevantDetails = append(relevantDetails, d)
 		}
-	}
-	header.TotalPoin = total
-	header.JumlahIndikator = countFilled
-
-	divisor := totalIndikatorDiJilid
-	if divisor <= 0 {
-		divisor = countFilled
 	}
 
 	skorMin := header.SkorMin
@@ -185,15 +157,75 @@ func calculateNilaiTahsinHeader(header *models.NilaiTahsin, details []models.Nil
 	}
 	header.SkorMin = skorMin
 	header.SkorMaks = skorMaks
-	header.TotalMaksPoin = divisor * skorMaks
 
-	if divisor > 0 && countFilled > 0 {
-		header.NilaiAkhir = math.Round((float64(total)/float64(divisor))*100) / 100
+	weightByKode := make(map[string]float64, len(activeInds))
+	activeTotalBobot := 0.0
+	for _, ind := range activeInds {
+		if ind.BobotPersen > 0 {
+			weightByKode[ind.Kode] = ind.BobotPersen
+			activeTotalBobot += ind.BobotPersen
+		}
+	}
+	if len(activeInds) > 0 && activeTotalBobot <= 0 {
+		fallbackIndWeights := models.EqualWeightsForCount(len(activeInds))
+		for i, ind := range activeInds {
+			weightByKode[ind.Kode] = fallbackIndWeights[i]
+			activeTotalBobot += fallbackIndWeights[i]
+		}
+	}
+	if activeTotalBobot <= 0 && len(relevantDetails) > 0 {
+		activeTotalBobot = 100.0
+	}
+
+	fallbackDetailWeights := models.EqualWeightsForCount(len(relevantDetails))
+	items := make([]models.WeightedScoreItem, 0, len(relevantDetails))
+	countFilled := 0
+	for idx, d := range relevantDetails {
+		if d.Nilai != nil {
+			countFilled++
+		}
+		dMaks := d.SkorMaks
+		if dMaks <= 0 {
+			dMaks = skorMaks
+		}
+		dBobot := d.BobotPersen
+		if dBobot <= 0 {
+			if w, ok := weightByKode[d.Kode]; ok && w > 0 {
+				dBobot = w
+			} else if idx < len(fallbackDetailWeights) {
+				dBobot = fallbackDetailWeights[idx]
+			}
+		}
+		items = append(items, models.WeightedScoreItem{
+			Skor:        d.Nilai,
+			SkorMaks:    dMaks,
+			BobotPersen: dBobot,
+		})
+	}
+
+	eval := models.EvaluateWeightedItems(items, activeTotalBobot)
+	divisor := len(activeInds)
+	if divisor <= 0 {
+		divisor = len(relevantDetails)
+	}
+	if divisor <= 0 {
+		divisor = countFilled
+	}
+
+	header.TotalPoin = eval.TotalPoin
+	header.JumlahIndikator = countFilled
+	header.TotalMaksPoin = divisor * skorMaks
+	header.TotalBobot = eval.TotalBobot
+	if header.TotalBobot <= 0 {
+		header.TotalBobot = models.Round2(activeTotalBobot)
+	}
+
+	if countFilled > 0 {
+		header.NilaiAkhir = eval.NilaiPersen
 	} else {
 		header.NilaiAkhir = 0
 	}
-
-	header.Predikat = computeTahsinPredikat(header.NilaiAkhir, skorMaks, countFilled)
+	header.Predikat = computeTahsinPredikatFromKriteria(header.NilaiAkhir, countFilled, kriteria)
 }
 
 func getOrCreateNilaiTahsinHeader(tx *gorm.DB, scope tahsinScope, createIfMissing bool) (models.NilaiTahsin, error) {
@@ -218,7 +250,7 @@ func getOrCreateNilaiTahsinHeader(tx *gorm.DB, scope tahsinScope, createIfMissin
 		return models.NilaiTahsin{}, nil
 	}
 
-	_, minVal, maksVal := resolveSchoolAlquranConfig(tx, scope.SekolahID, scope.TahunAjaranID)
+	_, minVal, maksVal := resolveSchoolAlquranConfigForPeriod(tx, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID)
 	now := time.Now()
 	header = models.NilaiTahsin{
 		SiswaID:         scope.SiswaID,
@@ -233,6 +265,7 @@ func getOrCreateNilaiTahsinHeader(tx *gorm.DB, scope tahsinScope, createIfMissin
 		JumlahIndikator: 0,
 		TotalPoin:       0,
 		TotalMaksPoin:   0,
+		TotalBobot:      0,
 		NilaiAkhir:      0,
 		Predikat:        "-",
 		CreatedAt:       now,
@@ -263,18 +296,28 @@ func recalculateAndSaveNilaiTahsinHeader(tx *gorm.DB, header *models.NilaiTahsin
 		return err
 	}
 
-	var totalIndikatorDiJilid int64
-	_ = tx.Model(&models.IndikatorTahsin{}).
-		Where("sekolah_id = ? AND tahun_ajaran_id = ? AND jilid = ? AND aktif = ?", header.SekolahID, header.TahunAjaranID, header.Jilid, true).
-		Count(&totalIndikatorDiJilid).Error
+	var activeInds []models.IndikatorTahsin
+	if err := tx.Where(
+		"sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jilid = ? AND aktif = ?",
+		header.SekolahID, header.TahunAjaranID, header.SemesterID, header.Jilid, true,
+	).Order("urutan ASC, id ASC").Find(&activeInds).Error; err != nil {
+		return err
+	}
+	if len(activeInds) == 0 && header.SemesterID > 0 {
+		_ = tx.Where(
+			"sekolah_id = ? AND tahun_ajaran_id = ? AND jilid = ? AND aktif = ?",
+			header.SekolahID, header.TahunAjaranID, header.Jilid, true,
+		).Order("semester_id DESC, urutan ASC, id ASC").Find(&activeInds).Error
+	}
 
 	if header.JumlahIndikator == 0 || header.SkorMaks == 0 {
-		_, minVal, maksVal := resolveSchoolAlquranConfig(tx, header.SekolahID, header.TahunAjaranID)
+		_, minVal, maksVal := resolveSchoolAlquranConfigForPeriod(tx, header.SekolahID, header.TahunAjaranID, header.SemesterID)
 		header.SkorMin = minVal
 		header.SkorMaks = maksVal
 	}
 
-	calculateNilaiTahsinHeader(header, details, int(totalIndikatorDiJilid))
+	kriteria := GetKriteriaPenilaianFromDB(tx, header.SekolahID, header.JenisPenilaian, header.TahunAjaranID, header.SemesterID)
+	calculateNilaiTahsinHeader(header, details, activeInds, kriteria)
 	return tx.Save(header).Error
 }
 
@@ -296,7 +339,7 @@ func GetNilaiTahsinBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_ = konfigurasiTahsin.EnsureDefaultTahsinTemplate(scope.SekolahID, scope.TahunAjaranID)
+	_ = konfigurasiTahsin.EnsureDefaultTahsinTemplate(scope.SekolahID, scope.TahunAjaranID, scope.SemesterID)
 
 	var siswa models.Siswa
 	_ = database.DB.First(&siswa, siswaID)
@@ -310,11 +353,12 @@ func GetNilaiTahsinBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 	).First(&header).Error
 
 	var jilids []models.JilidTahsin
-	_ = database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ?", scope.SekolahID, scope.TahunAjaranID).Order("jilid ASC").Find(&jilids)
+	_ = database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", scope.SekolahID, scope.TahunAjaranID, scope.SemesterID).Order("jilid ASC").Find(&jilids)
 
 	var indikators []models.IndikatorTahsin
-	_ = database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND aktif = ?", scope.SekolahID, scope.TahunAjaranID, true).Order("jilid ASC, urutan ASC, id ASC").Find(&indikators)
-	isConfigured := len(indikators) > 0 || len(jilids) > 0 || database.SchoolHasConfiguredAlquranYear(database.DB, scope.SekolahID, scope.TahunAjaranID)
+	_ = database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND aktif = ?", scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, true).Order("jilid ASC, urutan ASC, id ASC").Find(&indikators)
+	isConfigured := len(indikators) > 0 || len(jilids) > 0 || database.SchoolHasConfiguredAlquranPeriod(database.DB, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID)
+	kriteria := GetKriteriaPenilaianFromDB(database.DB, scope.SekolahID, scope.JenisPenilaian, scope.TahunAjaranID, scope.SemesterID)
 
 	var sekolah models.Sekolah
 	_ = database.DB.First(&sekolah, scope.SekolahID)
@@ -338,22 +382,23 @@ func GetNilaiTahsinBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 	_ = database.DB.First(&semester, scope.SemesterID)
 
 	if err != nil && errors.Is(err, gorm.ErrRecordNotFound) {
-		skorMin, skorMaks := resolveEffectiveTahsinScale(database.DB, scope.SekolahID, scope.TahunAjaranID, nil)
+		skorMin, skorMaks := resolveEffectiveTahsinScale(database.DB, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, nil)
 		response.JSON(w, http.StatusOK, map[string]interface{}{
-			"siswa":          siswa,
-			"nilai":          nil,
-			"details":        []models.NilaiTahsinDetail{},
-			"indikator_list": indikators,
-			"jilid_list":     jilids,
-			"is_configured":  isConfigured,
-			"skor_min":       skorMin,
-			"skor_maks":      skorMaks,
-			"scope":          scope,
-			"sekolah":        sekolah,
-			"riwayat":        riwayat,
-			"kelas":          kelas,
-			"tahun_ajaran":   tahunAjaran,
-			"semester":       semester,
+			"siswa":              siswa,
+			"nilai":              nil,
+			"details":            []models.NilaiTahsinDetail{},
+			"indikator_list":     indikators,
+			"jilid_list":         jilids,
+			"kriteria_penilaian": kriteria,
+			"is_configured":      isConfigured,
+			"skor_min":           skorMin,
+			"skor_maks":          skorMaks,
+			"scope":              scope,
+			"sekolah":            sekolah,
+			"riwayat":            riwayat,
+			"kelas":              kelas,
+			"tahun_ajaran":       tahunAjaran,
+			"semester":           semester,
 		})
 		return
 	} else if err != nil {
@@ -361,22 +406,24 @@ func GetNilaiTahsinBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	skorMin, skorMaks := resolveEffectiveTahsinScale(database.DB, scope.SekolahID, scope.TahunAjaranID, &header)
+	skorMin, skorMaks := resolveEffectiveTahsinScale(database.DB, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, &header)
+	header.Predikat = expectedTahsinHeaderPredikat(header.JumlahIndikator, header.NilaiAkhir, kriteria)
 	response.JSON(w, http.StatusOK, map[string]interface{}{
-		"siswa":          siswa,
-		"nilai":          header,
-		"details":        header.Details,
-		"indikator_list": indikators,
-		"jilid_list":     jilids,
-		"is_configured":  isConfigured,
-		"skor_min":       skorMin,
-		"skor_maks":      skorMaks,
-		"scope":          scope,
-		"sekolah":        sekolah,
-		"riwayat":        riwayat,
-		"kelas":          kelas,
-		"tahun_ajaran":   tahunAjaran,
-		"semester":       semester,
+		"siswa":              siswa,
+		"nilai":              header,
+		"details":            header.Details,
+		"indikator_list":     indikators,
+		"jilid_list":         jilids,
+		"kriteria_penilaian": kriteria,
+		"is_configured":      isConfigured,
+		"skor_min":           skorMin,
+		"skor_maks":          skorMaks,
+		"scope":              scope,
+		"sekolah":            sekolah,
+		"riwayat":            riwayat,
+		"kelas":              kelas,
+		"tahun_ajaran":       tahunAjaran,
+		"semester":           semester,
 	})
 }
 
@@ -414,7 +461,7 @@ func AutosaveNilaiTahsinDetailHandler(w http.ResponseWriter, r *http.Request) {
 		tahsinScopeWhere,
 		scope.SiswaID, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, scope.JenisPenilaian, scope.MataPelajaran,
 	).First(&existingHeader).Error
-	skorMin, skorMaks := resolveEffectiveTahsinScale(database.DB, scope.SekolahID, scope.TahunAjaranID, &existingHeader)
+	skorMin, skorMaks := resolveEffectiveTahsinScale(database.DB, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, &existingHeader)
 
 	if payload.Nilai != nil && (*payload.Nilai < skorMin || *payload.Nilai > skorMaks) {
 		response.Error(w, http.StatusBadRequest, fmt.Sprintf("Nilai Tahsin harus antara %d sampai %d", skorMin, skorMaks), nil)
@@ -430,7 +477,7 @@ func AutosaveNilaiTahsinDetailHandler(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		header = h
-		effMin, effMaks := resolveEffectiveTahsinScale(tx, scope.SekolahID, scope.TahunAjaranID, &header)
+		effMin, effMaks := resolveEffectiveTahsinScale(tx, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, &header)
 		header.SkorMin = effMin
 		header.SkorMaks = effMaks
 
@@ -445,25 +492,52 @@ func AutosaveNilaiTahsinDetailHandler(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		} else {
+			var indIDPtr *int
+			var bobotSnapshot float64
+			var matchedInd models.IndikatorTahsin
+			if errInd := tx.Where(
+				"sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jilid = ? AND kode = ?",
+				scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, payload.Jilid, payload.Kode,
+			).First(&matchedInd).Error; errInd == nil {
+				idCopy := matchedInd.ID
+				indIDPtr = &idCopy
+				bobotSnapshot = matchedInd.BobotPersen
+			}
+			if bobotSnapshot <= 0 {
+				var jilidActiveCnt int64
+				tx.Model(&models.IndikatorTahsin{}).
+					Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jilid = ? AND aktif = ?",
+						scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, payload.Jilid, true).
+					Count(&jilidActiveCnt)
+				if jilidActiveCnt > 0 {
+					wList := models.EqualWeightsForCount(int(jilidActiveCnt))
+					if len(wList) > 0 {
+						bobotSnapshot = wList[0]
+					}
+				}
+			}
+
 			now := time.Now()
 			detail := models.NilaiTahsinDetail{
-				NilaiTahsinID: header.ID,
-				Jilid:         payload.Jilid,
-				Kode:          payload.Kode,
-				Indikator:     payload.Indikator,
-				Urutan:        payload.Urutan,
-				SkorMin:       effMin,
-				SkorMaks:      effMaks,
-				Nilai:         payload.Nilai,
-				CreatedAt:     now,
-				UpdatedAt:     now,
+				NilaiTahsinID:     header.ID,
+				IndikatorTahsinID: indIDPtr,
+				Jilid:             payload.Jilid,
+				Kode:              payload.Kode,
+				Indikator:         payload.Indikator,
+				Urutan:            payload.Urutan,
+				SkorMin:           effMin,
+				SkorMaks:          effMaks,
+				BobotPersen:       bobotSnapshot,
+				Nilai:             payload.Nilai,
+				CreatedAt:         now,
+				UpdatedAt:         now,
 			}
 			if err := tx.Clauses(clause.OnConflict{
 				Columns: []clause.Column{
 					{Name: "nilai_tahsin_id"},
 					{Name: "kode"},
 				},
-				DoUpdates: clause.AssignmentColumns([]string{"jilid", "indikator", "urutan", "skor_min", "skor_maks", "nilai", "updated_at"}),
+				DoUpdates: clause.AssignmentColumns([]string{"jilid", "indikator_tahsin_id", "indikator", "urutan", "skor_min", "skor_maks", "bobot_persen", "nilai", "updated_at"}),
 			}).Create(&detail).Error; err != nil {
 				return err
 			}
@@ -481,6 +555,8 @@ func AutosaveNilaiTahsinDetailHandler(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, http.StatusInternalServerError, "Gagal menyimpan skor indikator tahsin", err)
 		return
 	}
+
+	logTahsinAutosaveActivity(r, scope.SekolahID, "Edit Nilai", fmt.Sprintf("Memperbarui nilai tahsin %s (Jilid %d)", scope.MataPelajaran, header.Jilid))
 
 	response.JSON(w, http.StatusOK, map[string]interface{}{
 		"detail": savedDetail,
@@ -524,7 +600,8 @@ func SaveTahsinJilidHandler(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		header = h
-		return tx.Model(&header).Update("jilid", payload.Jilid).Error
+		header.Jilid = payload.Jilid
+		return recalculateAndSaveNilaiTahsinHeader(tx, &header)
 	})
 
 	if err != nil {
@@ -532,7 +609,8 @@ func SaveTahsinJilidHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	header.Jilid = payload.Jilid
+	logTahsinAutosaveActivity(r, scope.SekolahID, "Ubah Jilid", fmt.Sprintf("Mengubah jilid ujian tahsin %s ke Jilid %d", scope.MataPelajaran, header.Jilid))
+
 	response.JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Iqro yang diujikan berhasil diperbarui",
 		"header":  header,
@@ -577,6 +655,16 @@ func SaveCatatanTahsinHandler(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, http.StatusInternalServerError, "Gagal menyimpan catatan", err)
 		return
 	}
+
+	logger.LogGuruAction(
+		r.Context(),
+		scope.SekolahID,
+		"Penilaian Tahsin",
+		"Simpan Catatan",
+		fmt.Sprintf("Menyimpan catatan ujian tahsin %s (Jilid %d)", scope.MataPelajaran, header.Jilid),
+		r.RemoteAddr,
+		r.UserAgent(),
+	)
 
 	header.Catatan = payload.Catatan
 	response.JSON(w, http.StatusOK, map[string]interface{}{
@@ -631,15 +719,16 @@ func ResetNilaiTahsinHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Reset header dan sesuaikan ke skala aktif sekolah
-		_, minVal, maksVal := resolveSchoolAlquranConfig(tx, header.SekolahID, header.TahunAjaranID)
+		_, minVal, maksVal := resolveSchoolAlquranConfigForPeriod(tx, header.SekolahID, header.TahunAjaranID, header.SemesterID)
 		header.SkorMin = minVal
 		header.SkorMaks = maksVal
 		header.JumlahIndikator = 0
 		header.TotalPoin = 0
 		header.TotalMaksPoin = 0
+		header.TotalBobot = 0
 		header.NilaiAkhir = 0
 		header.Predikat = "-"
-		return tx.Model(&header).Select("skor_min", "skor_maks", "jumlah_indikator", "total_poin", "total_maks_poin", "nilai_akhir", "predikat").Updates(&header).Error
+		return tx.Model(&header).Select("skor_min", "skor_maks", "jumlah_indikator", "total_poin", "total_maks_poin", "total_bobot", "nilai_akhir", "predikat").Updates(&header).Error
 	})
 
 	if err != nil {
@@ -651,4 +740,20 @@ func ResetNilaiTahsinHandler(w http.ResponseWriter, r *http.Request) {
 		"message": "Seluruh nilai indikator berhasil dihapus",
 		"header":  header,
 	})
+}
+
+func logTahsinAutosaveActivity(r *http.Request, sekolahID int, aksi, deskripsi string) {
+	role, _ := r.Context().Value("role").(string)
+	if role != "guru" || database.DB == nil {
+		return
+	}
+	userID, ok := r.Context().Value("user_id").(int)
+	if !ok || userID <= 0 {
+		return
+	}
+	var guru models.Guru
+	if err := database.DB.WithContext(r.Context()).Where("user_id = ?", userID).First(&guru).Error; err == nil {
+		logger.LogAutosaveActivity(r.Context(), &guru, sekolahID,
+			"Penilaian Tahsin", aksi, deskripsi, r.RemoteAddr, r.UserAgent())
+	}
 }

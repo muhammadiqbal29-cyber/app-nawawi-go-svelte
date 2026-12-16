@@ -238,3 +238,137 @@ func TestMultiYearAlquranCopyAndIsolationHandler(t *testing.T) {
 		t.Fatalf("expected 200 init template on taThird (%s), got %d: %s", taThirdStr, rrTpl.Code, rrTpl.Body.String())
 	}
 }
+
+func TestTahfizBobotBatchValidationAndPeriodIsolation(t *testing.T) {
+	setupTestDB()
+
+	ta := models.TahunAjaran{NamaTahun: "2027/2028", TahunAwal: 2027, TahunAkhir: 2028, Status: "Active"}
+	database.DB.Create(&ta)
+	sem1 := models.Semester{TahunAjaranID: ta.ID, TipeSemester: "Ganjil", StatusAktif: true}
+	sem2 := models.Semester{TahunAjaranID: ta.ID, TipeSemester: "Genap", StatusAktif: false}
+	database.DB.Create(&sem1)
+	database.DB.Create(&sem2)
+
+	sekolah := models.Sekolah{NamaSekolah: "SD Imam Nawawi Weight Test", NPSN: "SD-WGT-1", Jenjang: "SD"}
+	database.DB.Create(&sekolah)
+	sidStr := strconv.Itoa(sekolah.ID)
+
+	// 1. Inisialisasi Semester Ganjil memakai template standar (4-5 indikator)
+	tplBody, _ := json.Marshal(map[string]interface{}{
+		"tahun_ajaran_id": ta.ID,
+		"semester_id":     sem1.ID,
+	})
+	reqTpl := httptest.NewRequest("POST", "/api/sekolah/"+sidStr+"/alquran/template", bytes.NewBuffer(tplBody))
+	reqTpl = mux.SetURLVars(reqTpl, map[string]string{"sekolah_id": sidStr})
+	rrTpl := httptest.NewRecorder()
+	InitTemplateAlquranYearHandler(rrTpl, reqTpl)
+	if rrTpl.Code != http.StatusOK {
+		t.Fatalf("expected 200 init template sem1, got %d: %s", rrTpl.Code, rrTpl.Body.String())
+	}
+
+	var inds []models.IndikatorTahfiz
+	database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND aktif = ?", sekolah.ID, ta.ID, sem1.ID, true).
+		Order("urutan ASC, id ASC").Find(&inds)
+	// Sesuaikan agar tepat 4 indikator aktif untuk uji bobot 10/15/10/65
+	if len(inds) > 4 {
+		extra := inds[4:]
+		database.DB.Delete(&extra)
+		inds = inds[:4]
+	}
+
+	// 2. Validasi menolak jumlah bobot != 100%
+	badWeights := []map[string]interface{}{
+		{"id": inds[0].ID, "bobot_persen": 10},
+		{"id": inds[1].ID, "bobot_persen": 15},
+		{"id": inds[2].ID, "bobot_persen": 10},
+		{"id": inds[3].ID, "bobot_persen": 60}, // total 95%
+	}
+	badBody, _ := json.Marshal(map[string]interface{}{
+		"tahun_ajaran_id": ta.ID,
+		"semester_id":     sem1.ID,
+		"weights":         badWeights,
+	})
+	reqBad := httptest.NewRequest("PUT", "/api/sekolah/"+sidStr+"/tahfiz/indikator/bobot", bytes.NewBuffer(badBody))
+	reqBad = mux.SetURLVars(reqBad, map[string]string{"sekolah_id": sidStr})
+	rrBad := httptest.NewRecorder()
+	UpdateTahfizIndikatorBobotBatchHandler(rrBad, reqBad)
+	if rrBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when weights sum to 95%%, got %d: %s", rrBad.Code, rrBad.Body.String())
+	}
+
+	// 3. Simpan bobot 10%, 15%, 10%, 65% pada Semester Ganjil
+	goodWeights := []map[string]interface{}{
+		{"id": inds[0].ID, "bobot_persen": 10},
+		{"id": inds[1].ID, "bobot_persen": 15},
+		{"id": inds[2].ID, "bobot_persen": 10},
+		{"id": inds[3].ID, "bobot_persen": 65},
+	}
+	goodBody, _ := json.Marshal(map[string]interface{}{
+		"tahun_ajaran_id": ta.ID,
+		"semester_id":     sem1.ID,
+		"weights":         goodWeights,
+	})
+	reqGood := httptest.NewRequest("PUT", "/api/sekolah/"+sidStr+"/tahfiz/indikator/bobot", bytes.NewBuffer(goodBody))
+	reqGood = mux.SetURLVars(reqGood, map[string]string{"sekolah_id": sidStr})
+	rrGood := httptest.NewRecorder()
+	UpdateTahfizIndikatorBobotBatchHandler(rrGood, reqGood)
+	if rrGood.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving custom 10/15/10/65 weights, got %d: %s", rrGood.Code, rrGood.Body.String())
+	}
+
+	// 4. Semester Genap belum dikonfigurasi sebelum disalin secara sadar
+	reqSem2Empty := httptest.NewRequest("GET", "/api/guru/sekolah/"+sidStr+"/tahfiz/indikator?tahun_ajaran_id="+strconv.Itoa(ta.ID)+"&semester_id="+strconv.Itoa(sem2.ID), nil)
+	reqSem2Empty = mux.SetURLVars(reqSem2Empty, map[string]string{"sekolah_id": sidStr})
+	reqSem2Empty = reqSem2Empty.WithContext(context.WithValue(reqSem2Empty.Context(), "role", "admin"))
+	rrSem2Empty := httptest.NewRecorder()
+	GetIndikatorTahfizHandler(rrSem2Empty, reqSem2Empty)
+	var sem2EmptyResp struct {
+		IsConfigured bool `json:"is_configured"`
+	}
+	_ = json.Unmarshal(rrSem2Empty.Body.Bytes(), &sem2EmptyResp)
+	if sem2EmptyResp.IsConfigured {
+		t.Fatalf("expected sem2 is_configured=false before explicit copy")
+	}
+
+	// 5. Salin eksplisit (ta, sem1) -> (ta, sem2)
+	copyBody, _ := json.Marshal(map[string]interface{}{
+		"source_tahun_ajaran_id": ta.ID,
+		"source_semester_id":     sem1.ID,
+		"target_tahun_ajaran_id": ta.ID,
+		"target_semester_id":     sem2.ID,
+	})
+	reqCopy := httptest.NewRequest("POST", "/api/sekolah/"+sidStr+"/alquran/salin", bytes.NewBuffer(copyBody))
+	reqCopy = mux.SetURLVars(reqCopy, map[string]string{"sekolah_id": sidStr})
+	rrCopy := httptest.NewRecorder()
+	CopyAlquranConfigHandler(rrCopy, reqCopy)
+	if rrCopy.Code != http.StatusOK {
+		t.Fatalf("expected 200 copying sem1 -> sem2, got %d: %s", rrCopy.Code, rrCopy.Body.String())
+	}
+
+	// 6. Auto-balance Semester Genap menjadi 25/25/25/25 tidak mengubah Semester Ganjil (10/15/10/65)
+	balBody, _ := json.Marshal(map[string]interface{}{
+		"tahun_ajaran_id": ta.ID,
+		"semester_id":     sem2.ID,
+		"auto_balance":    true,
+	})
+	reqBal := httptest.NewRequest("PUT", "/api/sekolah/"+sidStr+"/tahfiz/indikator/bobot", bytes.NewBuffer(balBody))
+	reqBal = mux.SetURLVars(reqBal, map[string]string{"sekolah_id": sidStr})
+	rrBal := httptest.NewRecorder()
+	UpdateTahfizIndikatorBobotBatchHandler(rrBal, reqBal)
+	if rrBal.Code != http.StatusOK {
+		t.Fatalf("expected 200 auto_balance sem2, got %d: %s", rrBal.Code, rrBal.Body.String())
+	}
+
+	var sem1After, sem2After []models.IndikatorTahfiz
+	database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND aktif = ?", sekolah.ID, ta.ID, sem1.ID, true).
+		Order("urutan ASC, id ASC").Find(&sem1After)
+	database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND aktif = ?", sekolah.ID, ta.ID, sem2.ID, true).
+		Order("urutan ASC, id ASC").Find(&sem2After)
+
+	if len(sem1After) != 4 || sem1After[0].BobotPersen != 10 || sem1After[3].BobotPersen != 65 {
+		t.Fatalf("sem1 weights mutated unexpectedly: %+v", sem1After)
+	}
+	if len(sem2After) != 4 || sem2After[0].BobotPersen != 25 || sem2After[3].BobotPersen != 25 {
+		t.Fatalf("expected sem2 weights 25%% each, got: %+v", sem2After)
+	}
+}

@@ -344,9 +344,9 @@ func GetNilaiTahfizBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fallbackV1 := shouldUseV1FallbackDefaults(database.DB, scope.SekolahID, legacySkorFields{}, false)
-	indikators, _ := loadActiveIndikatorsForSekolah(database.DB, scope.SekolahID, scope.TahunAjaranID, fallbackV1)
-	aktifSambung, _, _ := resolveSchoolAlquranConfig(database.DB, scope.SekolahID, scope.TahunAjaranID)
-	isConfigured := len(indikators) > 0 || database.SchoolHasConfiguredAlquranYear(database.DB, scope.SekolahID, scope.TahunAjaranID)
+	indikators, _ := loadActiveIndikatorsForSekolahPeriod(database.DB, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, fallbackV1)
+	aktifSambung, _, _ := resolveSchoolAlquranConfigForPeriod(database.DB, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID)
+	isConfigured := len(indikators) > 0 || database.SchoolHasConfiguredAlquranPeriod(database.DB, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID)
 	totalMaksPerMateri := sumActiveIndikatorMaks(indikators)
 
 	var header models.NilaiTahfiz
@@ -450,7 +450,7 @@ func AutosaveNilaiTahfizDetailHandler(w http.ResponseWriter, r *http.Request) {
 		MakharijulHuruf: payload.SkorMakharijulHuruf,
 	}
 	fallbackV1 := shouldUseV1FallbackDefaults(database.DB, scope.SekolahID, legacy, strings.HasSuffix(r.URL.Path, "/nilai-tahfiz/detail") && len(payload.Skors) == 0 && len(payload.SkorMap) == 0 && (payload.SkorHafalan != nil || payload.SkorMad != nil))
-	indikators, err := loadActiveIndikatorsForSekolah(database.DB, scope.SekolahID, scope.TahunAjaranID, fallbackV1)
+	indikators, err := loadActiveIndikatorsForSekolahPeriod(database.DB, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, fallbackV1)
 	if err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal memuat indikator penilaian", err)
 		return
@@ -552,6 +552,7 @@ func AutosaveNilaiTahfizDetailHandler(w http.ResponseWriter, r *http.Request) {
 					NamaIndikator:       sl.NamaIndikator,
 					SkorMin:             sl.SkorMin,
 					SkorMaks:            sl.SkorMaks,
+					BobotPersen:         sl.BobotPersen,
 					Urutan:              sl.Urutan,
 					Skor:                sl.Skor,
 				}
@@ -690,9 +691,15 @@ func getOrCreateNilaiTahfizHeader(tx *gorm.DB, scope tahfizScope, createIfMissin
 	if scope.JenisPenilaian == JenisPenilaianKelulusan {
 		var konfig models.KonfigurasiNilaiTahfiz
 		err := tx.Where(
-			"sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ? AND aktif = ?",
-			scope.SekolahID, scope.TahunAjaranID, JenisPenilaianKelulusan, true,
+			"sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND aktif = ?",
+			scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, JenisPenilaianKelulusan, true,
 		).First(&konfig).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			err = tx.Where(
+				"sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ? AND aktif = ?",
+				scope.SekolahID, scope.TahunAjaranID, JenisPenilaianKelulusan, true,
+			).Order("semester_id DESC, id DESC").First(&konfig).Error
+		}
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return header, err
 		}
@@ -720,14 +727,18 @@ func getOrCreateNilaiTahfizHeader(tx *gorm.DB, scope tahfizScope, createIfMissin
 	return lockedHeader, nil
 }
 
-func resolveTahfizJuzAndPembagi(tx *gorm.DB, sekolahID, taID int, jenisPenilaian string, juzYangDiujikan *string, pembagi *int) map[int]bool {
-	return resolveTahfizJuzSelection(tx, sekolahID, taID, jenisPenilaian, juzYangDiujikan, pembagi, true)
+func resolveTahfizJuzAndPembagi(tx *gorm.DB, sekolahID, taID, semID int, jenisPenilaian string, juzYangDiujikan *string, pembagi *int) map[int]bool {
+	return resolveTahfizJuzSelection(tx, sekolahID, taID, semID, jenisPenilaian, juzYangDiujikan, pembagi, true)
 }
 
-func resolveTahfizJuzSelection(tx *gorm.DB, sekolahID, taID int, jenisPenilaian string, juzYangDiujikan *string, pembagi *int, countSelectedJuzAsPembagi bool) map[int]bool {
+func resolveTahfizJuzSelection(tx *gorm.DB, sekolahID, taID, semID int, jenisPenilaian string, juzYangDiujikan *string, pembagi *int, countSelectedJuzAsPembagi bool) map[int]bool {
 	if jenisPenilaian == JenisPenilaianKelulusan && *juzYangDiujikan == "" {
 		var konfig models.KonfigurasiNilaiTahfiz
-		if err := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ? AND aktif = ?", sekolahID, taID, JenisPenilaianKelulusan, true).First(&konfig).Error; err == nil {
+		q := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ? AND aktif = ?", sekolahID, taID, JenisPenilaianKelulusan, true)
+		if semID > 0 {
+			q = q.Where("semester_id = ?", semID)
+		}
+		if err := q.Order("semester_id DESC, id DESC").First(&konfig).Error; err == nil {
 			*juzYangDiujikan = konfig.JuzKelulusan
 			if konfig.Pembagi > 0 {
 				*pembagi = konfig.Pembagi
@@ -750,7 +761,17 @@ func resolveTahfizJuzSelection(tx *gorm.DB, sekolahID, taID int, jenisPenilaian 
 			}
 			if jenisPenilaian == JenisPenilaianKelulusan || countSelectedJuzAsPembagi {
 				var count int64
-				if err := tx.Model(&models.MateriTahfiz{}).Where("sekolah_id = ? AND tahun_ajaran_id = ? AND juz IN ? AND aktif = ?", sekolahID, taID, validInts, true).Count(&count).Error; err == nil && count > 0 {
+				qMat := tx.Model(&models.MateriTahfiz{}).Where("sekolah_id = ? AND tahun_ajaran_id = ? AND juz IN ? AND aktif = ?", sekolahID, taID, validInts, true)
+				if semID > 0 {
+					var semCount int64
+					if err := tx.Model(&models.MateriTahfiz{}).Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND juz IN ? AND aktif = ?", sekolahID, taID, semID, validInts, true).Count(&semCount).Error; err == nil && semCount > 0 {
+						count = semCount
+					}
+				}
+				if count == 0 {
+					_ = qMat.Count(&count).Error
+				}
+				if count > 0 {
 					*pembagi = int(count)
 				}
 			}
@@ -760,7 +781,13 @@ func resolveTahfizJuzSelection(tx *gorm.DB, sekolahID, taID int, jenisPenilaian 
 
 	if jenisPenilaian == JenisPenilaianKelulusan && *pembagi <= 0 {
 		var count int64
-		if err := tx.Model(&models.MateriTahfiz{}).Where("sekolah_id = ? AND tahun_ajaran_id = ? AND aktif = ?", sekolahID, taID, true).Count(&count).Error; err == nil && count > 0 {
+		if semID > 0 {
+			_ = tx.Model(&models.MateriTahfiz{}).Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND aktif = ?", sekolahID, taID, semID, true).Count(&count).Error
+		}
+		if count == 0 {
+			_ = tx.Model(&models.MateriTahfiz{}).Where("sekolah_id = ? AND tahun_ajaran_id = ? AND aktif = ?", sekolahID, taID, true).Count(&count).Error
+		}
+		if count > 0 {
 			*pembagi = int(count)
 		}
 	}
@@ -775,7 +802,7 @@ func recalculateAndSaveNilaiTahfizHeader(tx *gorm.DB, header *models.NilaiTahfiz
 		return err
 	}
 
-	validSet := resolveTahfizJuzSelection(tx, header.SekolahID, header.TahunAjaranID, header.JenisPenilaian, &header.JuzYangDiujikan, &header.PembaginYangDigunakan, false)
+	validSet := resolveTahfizJuzSelection(tx, header.SekolahID, header.TahunAjaranID, header.SemesterID, header.JenisPenilaian, &header.JuzYangDiujikan, &header.PembaginYangDigunakan, false)
 	if len(validSet) > 0 {
 		filtered := make([]models.NilaiTahfizDetail, 0, len(details))
 		for _, d := range details {
@@ -786,7 +813,7 @@ func recalculateAndSaveNilaiTahfizHeader(tx *gorm.DB, header *models.NilaiTahfiz
 		details = filtered
 	}
 
-	kriteria := GetKriteriaPenilaian(header.SekolahID, header.JenisPenilaian, header.TahunAjaranID)
+	kriteria := GetKriteriaPenilaian(header.SekolahID, header.JenisPenilaian, header.TahunAjaranID, header.SemesterID)
 	calculateNilaiTahfizHeader(header, details, kriteria)
 	return tx.Model(&models.NilaiTahfiz{}).
 		Where("id = ?", header.ID).
@@ -810,7 +837,7 @@ func syncSemesterTahfizHeaderIfStale(db *gorm.DB, header *models.NilaiTahfiz, ca
 		cache = caches[0]
 	}
 	if header.JenisPenilaian == JenisPenilaianKelulusan || header.PembaginYangDigunakan <= 0 {
-		syncHeaderPredikat(db, &models.NilaiTahfiz{}, header.ID, header.SekolahID, header.TahunAjaranID, header.JenisPenilaian, header.JumlahMateri, header.NilaiAkhir, &header.Predikat, cache)
+		syncHeaderPredikat(db, &models.NilaiTahfiz{}, header.ID, header.SekolahID, header.TahunAjaranID, header.SemesterID, header.JenisPenilaian, header.JumlahMateri, header.NilaiAkhir, &header.Predikat, cache)
 		return nil
 	}
 	return db.Transaction(func(tx *gorm.DB) error {

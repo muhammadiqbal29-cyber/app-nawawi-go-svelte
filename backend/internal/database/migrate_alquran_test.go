@@ -1,6 +1,7 @@
 package database
 
 import (
+	"math"
 	"testing"
 
 	"siakad-nawawi-be/internal/models"
@@ -225,5 +226,105 @@ func TestCopyAlquranConfigBetweenYearsAndNoAutoInherit(t *testing.T) {
 	db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND kode = ?", sma.ID, taNew.ID, "kelancaran").First(&newInd)
 	if oldInd.Nama == "Kelancaran Khusus 2027" || newInd.Nama != "Kelancaran Khusus 2027" {
 		t.Fatalf("perubahan tahun baru tidak boleh mengubah tahun lama! old=%q new=%q", oldInd.Nama, newInd.Nama)
+	}
+}
+
+func TestMigrateAlquranWeightsAndTahsinOpsiAIdempotent(t *testing.T) {
+	db := SetupTestDB()
+
+	ta := models.TahunAjaran{NamaTahun: "2026/2027", TahunAwal: 2026, TahunAkhir: 2027, Status: "Active"}
+	db.Create(&ta)
+	sem := models.Semester{TahunAjaranID: ta.ID, TipeSemester: "Ganjil", StatusAktif: true}
+	db.Create(&sem)
+
+	sd := models.Sekolah{ID: 1, NamaSekolah: "SD Imam Nawawi", NPSN: "SD-OPSI-A", Jenjang: "SD"}
+	db.Create(&sd)
+
+	siswa := models.Siswa{SekolahID: sd.ID, NamaLengkap: "Zaid", NISN: "88881"}
+	db.Create(&siswa)
+
+	// Legacy konfigurasi dengan semester_id=0 & kriteria default
+	db.Create(&models.KonfigurasiNilaiTahfiz{
+		SekolahID: sd.ID, TahunAjaranID: ta.ID, SemesterID: 0,
+		JenisPenilaian: "semester", Pembagi: 1,
+		KriteriaPenilaian: models.EncodeKriteria(models.GetDefaultKriteria()),
+		TahsinSkorMin: 1, TahsinSkorMaks: 5, Aktif: true,
+	})
+	ind1 := models.IndikatorTahfiz{SekolahID: sd.ID, TahunAjaranID: ta.ID, SemesterID: 0, Kode: "hafalan", Nama: "Hafalan", SkorMin: 0, SkorMaks: 5, BobotPersen: 0, Urutan: 1, Aktif: true}
+	ind2 := models.IndikatorTahfiz{SekolahID: sd.ID, TahunAjaranID: ta.ID, SemesterID: 0, Kode: "tajwid", Nama: "Tajwid", SkorMin: 0, SkorMaks: 5, BobotPersen: 0, Urutan: 2, Aktif: true}
+	db.Create(&ind1)
+	db.Create(&ind2)
+
+	tInd1 := models.IndikatorTahsin{SekolahID: sd.ID, TahunAjaranID: ta.ID, SemesterID: 0, Jilid: 1, Kode: "J1.1", Indikator: "Huruf Tunggal", BobotPersen: 0, Urutan: 1, Aktif: true}
+	tInd2 := models.IndikatorTahsin{SekolahID: sd.ID, TahunAjaranID: ta.ID, SemesterID: 0, Jilid: 1, Kode: "J1.2", Indikator: "Harakat Fathah", BobotPersen: 0, Urutan: 2, Aktif: true}
+	db.Create(&tInd1)
+	db.Create(&tInd2)
+
+	// Legacy NilaiTahsin 1-5: nilai detail 5 dan 4 -> avg 4.5, predikat lama "A"
+	nt := models.NilaiTahsin{
+		SiswaID: siswa.ID, SekolahID: sd.ID, TahunAjaranID: ta.ID, SemesterID: sem.ID,
+		JenisPenilaian: "semester", MataPelajaran: "Tahsin", Jilid: 1,
+		SkorMin: 1, SkorMaks: 5, JumlahIndikator: 2, TotalPoin: 9, TotalMaksPoin: 10,
+		NilaiAkhir: 4.5, Predikat: "A",
+	}
+	db.Create(&nt)
+	d1, d2 := 5, 4
+	det1 := models.NilaiTahsinDetail{
+		NilaiTahsinID: nt.ID, IndikatorTahsinID: &tInd1.ID, Jilid: 1,
+		Kode: "J1.1", Indikator: "Huruf Tunggal", Urutan: 1, Nilai: &d1,
+	}
+	det2 := models.NilaiTahsinDetail{
+		NilaiTahsinID: nt.ID, IndikatorTahsinID: &tInd2.ID, Jilid: 1,
+		Kode: "J1.2", Indikator: "Harakat Fathah", Urutan: 2, Nilai: &d2,
+	}
+	db.Create(&det1)
+	db.Create(&det2)
+
+	if err := BackfillAlquranConfigPeriod(db); err != nil {
+		t.Fatalf("BackfillAlquranConfigPeriod failed: %v", err)
+	}
+	if err := MigrateAlquranWeightsAndTahsinOpsiA(db); err != nil {
+		t.Fatalf("MigrateAlquranWeightsAndTahsinOpsiA failed: %v", err)
+	}
+
+	var migratedNT models.NilaiTahsin
+	db.First(&migratedNT, nt.ID)
+	if math.Abs(migratedNT.NilaiAkhir-90.0) > 0.05 {
+		t.Fatalf("expected Opsi A normalized nilai_akhir=90.0, got %.2f", migratedNT.NilaiAkhir)
+	}
+	if migratedNT.Predikat != "مُمْتَاز" {
+		t.Fatalf("expected Arabic predikat مُمْتَاز after Opsi A, got %q", migratedNT.Predikat)
+	}
+	if math.Abs(migratedNT.TotalBobot-100.0) > 0.05 {
+		t.Fatalf("expected total_bobot=100, got %.2f", migratedNT.TotalBobot)
+	}
+
+	// Pastikan skor mentah guru (5 & 4) tidak diubah!
+	var checkDet1, checkDet2 models.NilaiTahsinDetail
+	db.First(&checkDet1, det1.ID)
+	db.First(&checkDet2, det2.ID)
+	if checkDet1.Nilai == nil || *checkDet1.Nilai != 5 || checkDet2.Nilai == nil || *checkDet2.Nilai != 4 {
+		t.Fatalf("raw detail scores should remain untouched (5,4), got %v, %v", checkDet1.Nilai, checkDet2.Nilai)
+	}
+
+	// Pastikan indikator semester_id & bobot_persen ikut terisi
+	var refInd1, refInd2 models.IndikatorTahfiz
+	db.First(&refInd1, ind1.ID)
+	db.First(&refInd2, ind2.ID)
+	if refInd1.SemesterID != sem.ID || refInd2.SemesterID != sem.ID {
+		t.Fatalf("expected IndikatorTahfiz semester_id=%d, got %d & %d", sem.ID, refInd1.SemesterID, refInd2.SemesterID)
+	}
+	if math.Abs(refInd1.BobotPersen+refInd2.BobotPersen-100.0) > 0.05 {
+		t.Fatalf("expected IndikatorTahfiz bobot_persen sum=100, got %.2f", refInd1.BobotPersen+refInd2.BobotPersen)
+	}
+
+	// Idempotent saat dipanggil ulang (mis. nilai diubah manual tidak ditimpa lagi)
+	db.Model(&migratedNT).Update("nilai_akhir", 88.5)
+	if err := MigrateAlquranWeightsAndTahsinOpsiA(db); err != nil {
+		t.Fatalf("second MigrateAlquranWeightsAndTahsinOpsiA failed: %v", err)
+	}
+	db.First(&migratedNT, nt.ID)
+	if math.Abs(migratedNT.NilaiAkhir-88.5) > 0.05 {
+		t.Fatalf("expected second migration call to be idempotent, got %.2f", migratedNT.NilaiAkhir)
 	}
 }

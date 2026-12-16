@@ -490,7 +490,7 @@ test.describe('Rapor Signature Alignment & Centering', () => {
     '/guru/rapor/tahsin/1?sekolah_id=1',
     '/guru/rapor/tahsin/kelas/1/masal?sekolah_id=1'
   ]) {
-    test(`Rapor Tahsin menampilkan NILAI RATA-RATA tanpa PREDIKAT dan catatan kosong menampilkan '-': ${tUrl}`, async ({ page }) => {
+    test(`Rapor Tahsin menampilkan NILAI AKHIR (0-100), PREDIKAT Arab, dan catatan kosong menampilkan '-': ${tUrl}`, async ({ page }) => {
       await page.route('http://localhost:8080/api/**/catatan-rapor*', async (route) => {
         const url = route.request().url();
         const body = url.includes('/kelas/') ? { catatan: [] } : { catatan: '' };
@@ -508,10 +508,10 @@ test.describe('Rapor Signature Alignment & Centering', () => {
       await table.waitFor({ state: 'visible', timeout: 10000 });
       const tableText = await table.innerText();
       expect(tableText).toContain('TOTAL POIN');
-      expect(tableText).toContain('NILAI RATA-RATA');
+      expect(tableText).toContain('NILAI AKHIR');
       expect(tableText).toContain('88');
-      expect(tableText).not.toContain('PREDIKAT');
-      expect(tableText).not.toContain('NILAI AKHIR');
+      expect(tableText).toContain('PREDIKAT');
+      expect(tableText).toContain('جَيِّد جِدًّا');
 
       const catatanBox = page.locator('.a4-container .catatan-box p').first();
       await expect(catatanBox).toHaveText('-');

@@ -22,6 +22,39 @@ export function clampDynamicScore(value, min = 0, max = 100) {
   return Math.min(maxBound, Math.max(minBound, n));
 }
 
+export function evaluateWeightedItemsClient(items = [], minTotalBobot = 0) {
+  let totalPoin = 0;
+  let totalMaksPoin = 0;
+  let weightedPctSum = 0;
+  let totalWeightUsed = 0;
+  let hasWeights = false;
+
+  for (const it of items || []) {
+    const maks = Number(it?.skorMaks ?? it?.skor_maks ?? 0);
+    const bobot = Number(it?.bobotPersen ?? it?.bobot_persen ?? 0);
+    if (maks > 0) totalMaksPoin += maks;
+    if (bobot > 0) hasWeights = true;
+    const val = scoreNumber(it?.skor);
+    if (val !== null && maks > 0) {
+      totalPoin += val;
+      if (bobot > 0) {
+        weightedPctSum += (val / maks) * 100 * bobot;
+        totalWeightUsed += bobot;
+      }
+    }
+  }
+
+  let exactPct = 0;
+  const denomWeight = Math.max(totalWeightUsed, Number(minTotalBobot) || 0);
+  if (hasWeights && denomWeight > 0) {
+    exactPct = weightedPctSum / denomWeight;
+  } else if (totalMaksPoin > 0) {
+    exactPct = (totalPoin * 100) / totalMaksPoin;
+  }
+  const nilaiPersen = Number(exactPct.toFixed(2));
+  return { totalPoin, totalMaksPoin, totalWeightUsed, hasWeights, exactPct, nilaiPersen };
+}
+
 export function normalizeIndicatorList(list) {
   if (!Array.isArray(list)) return [];
   return list
@@ -34,6 +67,7 @@ export function normalizeIndicatorList(list) {
       nama: ind.nama || ind.kode,
       skorMin: Number(ind.skor_min ?? 0),
       skorMaks: Number(ind.skor_maks ?? 100),
+      bobotPersen: Number(ind.bobot_persen ?? 0),
       urutan: Number(ind.urutan ?? 0)
     }));
 }
@@ -49,6 +83,7 @@ export function extractSnapshotCols(detail) {
       nama: sk.nama_indikator || sk.kode_indikator,
       skorMin: Number(sk.skor_min ?? 0),
       skorMaks: Number(sk.skor_maks ?? 100),
+      bobotPersen: Number(sk.bobot_persen ?? 0),
       urutan: Number(sk.urutan ?? 0),
       skor: toInputValue(sk.skor)
     }));
@@ -63,7 +98,8 @@ export function isSameIndicatorSchema(snapshotCols, activeCols) {
       cur &&
       snap.kode === cur.kode &&
       Number(snap.skorMin) === Number(cur.skorMin) &&
-      Number(snap.skorMaks) === Number(cur.skorMaks)
+      Number(snap.skorMaks) === Number(cur.skorMaks) &&
+      Math.abs((Number(snap.bobotPersen) || 0) - (Number(cur.bobotPersen) || 0)) < 0.01
     );
   });
 }
@@ -156,36 +192,36 @@ export function getCellBounds(row, activeCol) {
 export function evaluateRowMetrics(row, activeCols = []) {
   const cols = getRowActiveCols(row, activeCols);
   if (!cols || cols.length === 0) {
-    return { complete: false, anyScore: false, totalPoin: '', totalMaks: 0, nilaiPersen: '' };
+    return { complete: false, anyScore: false, totalPoin: '', totalMaks: 0, nilaiPersen: '', exactPct: 0 };
   }
 
   const skorsByKode = row?.skorsByKode || {};
   let filled = 0;
-  let totalPoin = 0;
-  let totalMaks = 0;
+  const items = [];
 
   for (const col of cols) {
-    totalMaks += Number(col.skorMaks) || 0;
     const raw = skorsByKode[col.kode];
-    if (isScoreFilled(raw)) {
-      filled++;
-      totalPoin += Number(raw) || 0;
-    }
+    const hasVal = isScoreFilled(raw);
+    if (hasVal) filled++;
+    items.push({
+      skor: hasVal ? Number(raw) : null,
+      skorMaks: Number(col.skorMaks ?? col.skor_maks ?? 0),
+      bobotPersen: Number(col.bobotPersen ?? col.bobot_persen ?? 0)
+    });
   }
 
   const anyScore = filled > 0;
   const complete = filled === cols.length && cols.length > 0;
-  const nilaiPersen =
-    complete && totalMaks > 0
-      ? Number(((totalPoin * 100) / totalMaks).toFixed(2))
-      : '';
+  const evalRes = evaluateWeightedItemsClient(items, 0);
+  const nilaiPersen = complete && evalRes.totalMaksPoin > 0 ? evalRes.nilaiPersen : '';
 
   return {
     complete,
     anyScore,
-    totalPoin: complete ? totalPoin : '',
-    totalMaks,
-    nilaiPersen
+    totalPoin: complete ? evalRes.totalPoin : '',
+    totalMaks: evalRes.totalMaksPoin,
+    nilaiPersen,
+    exactPct: complete ? evalRes.exactPct : 0
   };
 }
 
@@ -221,16 +257,16 @@ export function buildDetailSavePayload({
 }
 
 export function computeNormalizedHeaderPreview(rows, activeCols = [], useAllRowsAsPembagi = false) {
-  const sumByBucket = new Map();
   let submittedCount = 0;
   let totalPoin = 0;
+  let sumExactPct = 0;
 
   for (const row of rows || []) {
     const ev = evaluateRowMetrics(row, activeCols);
     if (!ev.complete || ev.totalPoin === '' || ev.totalMaks <= 0) continue;
     submittedCount++;
     totalPoin += Number(ev.totalPoin);
-    sumByBucket.set(ev.totalMaks, (sumByBucket.get(ev.totalMaks) || 0) + Number(ev.totalPoin));
+    sumExactPct += Number(ev.exactPct ?? ev.nilaiPersen ?? 0);
   }
 
   if (submittedCount === 0) {
@@ -238,14 +274,53 @@ export function computeNormalizedHeaderPreview(rows, activeCols = [], useAllRows
   }
 
   const pembagi = useAllRowsAsPembagi && rows.length > 0 ? rows.length : submittedCount;
-  let sumNorm100 = 0;
-  for (const [bucketMaks, bucketPoin] of sumByBucket.entries()) {
-    if (bucketMaks > 0) {
-      sumNorm100 += (bucketPoin * 100) / bucketMaks;
+  const rataRataPoin = Number((sumExactPct / Math.max(1, pembagi)).toFixed(2));
+  return { submittedCount, totalPoin, rataRataPoin };
+}
+
+export function computeTahsinWeightedMetrics(
+  indikators = [],
+  detailOrScoreMap = {},
+  defaultSkorMaks = 100
+) {
+  const list = Array.isArray(indikators) ? indikators : [];
+  const isDetailArray = Array.isArray(detailOrScoreMap);
+  const byKode = new Map();
+  if (isDetailArray) {
+    for (const d of detailOrScoreMap) {
+      if (d?.kode) byKode.set(d.kode, d);
     }
   }
-  const rataRataPoin = Number((sumNorm100 / Math.max(1, pembagi)).toFixed(2));
-  return { submittedCount, totalPoin, rataRataPoin };
+
+  let totalDiisi = 0;
+  let activeTotalBobot = 0;
+  const items = [];
+
+  for (const ind of list) {
+    const det = isDetailArray ? byKode.get(ind.kode) : null;
+    const rawVal = isDetailArray ? det?.nilai : detailOrScoreMap?.[ind.kode];
+    const hasVal = isScoreFilled(rawVal);
+    if (hasVal) totalDiisi++;
+
+    const bobot = Number(det?.bobot_persen > 0 ? det.bobot_persen : ind?.bobot_persen ?? 0);
+    if (bobot > 0) activeTotalBobot += bobot;
+    const maks = Number(defaultSkorMaks > 0 ? defaultSkorMaks : 100);
+    items.push({
+      skor: hasVal ? Number(rawVal) : null,
+      skorMaks: maks,
+      bobotPersen: bobot
+    });
+  }
+
+  const evalRes = evaluateWeightedItemsClient(items, activeTotalBobot);
+  return {
+    totalDiisi,
+    totalIndikatorJilid: list.length,
+    totalPoin: Number(evalRes.totalPoin.toFixed(2)),
+    nilaiAkhir: totalDiisi > 0 ? evalRes.nilaiPersen : 0,
+    totalBobot: Number(activeTotalBobot.toFixed(2)),
+    hasAnyScore: totalDiisi > 0
+  };
 }
 
 export function clampSambungScore(value) {

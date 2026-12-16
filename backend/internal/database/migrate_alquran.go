@@ -11,7 +11,10 @@ import (
 	"siakad-nawawi-be/internal/models"
 )
 
-const unifiedAlquranConfigSeedKey = "unified_alquran_config_v1"
+const (
+	unifiedAlquranConfigSeedKey = "unified_alquran_config_v1"
+	alquranWeightedSemesterKey  = "alquran_weighted_semester_v1"
+)
 
 type defaultIndikatorTemplate struct {
 	Kode     string
@@ -64,13 +67,14 @@ func ResolveDefaultUseV1ScaleForSekolah(db *gorm.DB, sekolahID int) bool {
 	return mode.wasV1
 }
 
-// EnsureDefaultIndikatorTahfiz membuat indikator bawaan sekolah pada tahun ajaran tertentu jika belum memiliki indikator.
-func EnsureDefaultIndikatorTahfiz(db *gorm.DB, sekolahID, taID int, useV1Scale bool) ([]models.IndikatorTahfiz, error) {
+// EnsureDefaultIndikatorTahfizForPeriod membuat indikator bawaan sekolah pada periode (taID, semID) jika belum memiliki indikator.
+func EnsureDefaultIndikatorTahfizForPeriod(db *gorm.DB, sekolahID, taID, semID int, useV1Scale bool) ([]models.IndikatorTahfiz, error) {
 	if db == nil || sekolahID <= 0 {
 		return nil, nil
 	}
 	var existing []models.IndikatorTahfiz
-	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, taID).Order("urutan ASC, id ASC").Find(&existing).Error; err != nil {
+	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, taID, semID).
+		Order("urutan ASC, id ASC").Find(&existing).Error; err != nil {
 		return nil, err
 	}
 	if len(existing) > 0 {
@@ -78,15 +82,22 @@ func EnsureDefaultIndikatorTahfiz(db *gorm.DB, sekolahID, taID int, useV1Scale b
 	}
 
 	templates := defaultIndikatorTemplates(useV1Scale)
+	weights := models.EqualWeightsForCount(len(templates))
 	created := make([]models.IndikatorTahfiz, 0, len(templates))
-	for _, tpl := range templates {
+	for idx, tpl := range templates {
+		bobot := 0.0
+		if idx < len(weights) {
+			bobot = weights[idx]
+		}
 		item := models.IndikatorTahfiz{
 			SekolahID:     sekolahID,
 			TahunAjaranID: taID,
+			SemesterID:    semID,
 			Kode:          tpl.Kode,
 			Nama:          tpl.Nama,
 			SkorMin:       tpl.SkorMin,
 			SkorMaks:      tpl.SkorMaks,
+			BobotPersen:   bobot,
 			Urutan:        tpl.Urutan,
 			Aktif:         true,
 		}
@@ -96,6 +107,11 @@ func EnsureDefaultIndikatorTahfiz(db *gorm.DB, sekolahID, taID int, useV1Scale b
 		created = append(created, item)
 	}
 	return created, nil
+}
+
+// EnsureDefaultIndikatorTahfiz membuat indikator bawaan sekolah pada tahun ajaran tertentu (semester default) jika belum memiliki indikator.
+func EnsureDefaultIndikatorTahfiz(db *gorm.DB, sekolahID, taID int, useV1Scale bool) ([]models.IndikatorTahfiz, error) {
+	return EnsureDefaultIndikatorTahfizForPeriod(db, sekolahID, taID, ResolveDefaultSemesterID(db, taID), useV1Scale)
 }
 
 type schoolLegacyMode struct {
@@ -149,15 +165,19 @@ func detectSchoolLegacyMode(db *gorm.DB, sekolah models.Sekolah) schoolLegacyMod
 	return mode
 }
 
-func indicatorMapByKode(db *gorm.DB, sekolahID, taID int) map[string]*int {
+func indicatorMapByKodeForPeriod(db *gorm.DB, sekolahID, taID, semID int) map[string]*int {
 	var list []models.IndikatorTahfiz
-	_ = db.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, taID).Find(&list).Error
+	_ = db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, taID, semID).Find(&list).Error
 	res := make(map[string]*int, len(list))
 	for i := range list {
 		idCopy := list[i].ID
 		res[list[i].Kode] = &idCopy
 	}
 	return res
+}
+
+func indicatorMapByKode(db *gorm.DB, sekolahID, taID int) map[string]*int {
+	return indicatorMapByKodeForPeriod(db, sekolahID, taID, ResolveDefaultSemesterID(db, taID))
 }
 
 type legacySkorSpec struct {
@@ -241,13 +261,14 @@ func MigrateUnifiedAlquranData(db *gorm.DB) error {
 
 	err := db.Transaction(func(tx *gorm.DB) error {
 		// 1. Seed default IndikatorTahfiz & konfigurasi sekolah (Sambung Ayat + Skala Tahsin)
+		defaultTA := ResolveDefaultTahunAjaranID(tx)
+		defaultSem := ResolveDefaultSemesterID(tx, defaultTA)
 		for _, s := range schools {
 			mode := modes[s.ID]
 			useV1Scale := mode.wasV1 && !mode.wasV2
 
-			defaultTA := ResolveDefaultTahunAjaranID(tx)
-			if !SchoolHasAlquranConfigInOtherYears(tx, s.ID, defaultTA) {
-				if _, err := EnsureDefaultIndikatorTahfiz(tx, s.ID, defaultTA, useV1Scale); err != nil {
+			if !SchoolHasAlquranConfigInOtherPeriods(tx, s.ID, defaultTA, defaultSem) {
+				if _, err := EnsureDefaultIndikatorTahfizForPeriod(tx, s.ID, defaultTA, defaultSem, useV1Scale); err != nil {
 					return err
 				}
 			}
@@ -261,9 +282,9 @@ func MigrateUnifiedAlquranData(db *gorm.DB) error {
 				}
 
 				var konfigs []models.KonfigurasiNilaiTahfiz
-				if err := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ?", s.ID, defaultTA).Find(&konfigs).Error; err == nil && len(konfigs) > 0 {
+				if err := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", s.ID, defaultTA, defaultSem).Find(&konfigs).Error; err == nil && len(konfigs) > 0 {
 					if err := tx.Model(&models.KonfigurasiNilaiTahfiz{}).
-						Where("sekolah_id = ? AND tahun_ajaran_id = ?", s.ID, defaultTA).
+						Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", s.ID, defaultTA, defaultSem).
 						Updates(map[string]interface{}{
 							"aktif_sambung_ayat": aktifSambung,
 							"tahsin_skor_min":    tahsinMin,
@@ -288,7 +309,7 @@ func MigrateUnifiedAlquranData(db *gorm.DB) error {
 		// Cache map kode -> indikator_id per sekolah
 		schoolIndMap := make(map[int]map[string]*int, len(schools))
 		for _, s := range schools {
-			schoolIndMap[s.ID] = indicatorMapByKode(tx, s.ID, ResolveDefaultTahunAjaranID(tx))
+			schoolIndMap[s.ID] = indicatorMapByKodeForPeriod(tx, s.ID, defaultTA, defaultSem)
 		}
 
 		// 2. Backfill detail_skors untuk NilaiTahfiz V1 existing
@@ -322,6 +343,11 @@ func MigrateUnifiedAlquranData(db *gorm.DB) error {
 
 		// 7. Normalisasi fitur V2 -> tunggal di sekolahs, gurus, dan catatan_rapors
 		if err := normalizeLegacyFeatureFlags(tx, schools); err != nil {
+			return err
+		}
+
+		// 8. Migrasi bobot persen & skala 0-100 + predikat Arab Tahsin (Opsi A) secara idempoten
+		if err := runAlquranWeightsAndTahsinOpsiATx(tx); err != nil {
 			return err
 		}
 
@@ -876,4 +902,341 @@ func fallbackNonEmpty(primary, fallback string) string {
 		return primary
 	}
 	return fallback
+}
+
+// MigrateAlquranWeightsAndTahsinOpsiA mengisi bobot_persen bawaan indikator serta menyetarakan nilai akhir & predikat Tahsin ke skala 0-100 + predikat Al-Qur'an (Opsi A) sekali saja secara idempoten.
+func MigrateAlquranWeightsAndTahsinOpsiA(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	var marker models.SystemConfig
+	if err := db.Where(models.SystemConfig{Key: alquranWeightedSemesterKey}).First(&marker).Error; err == nil {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		return runAlquranWeightsAndTahsinOpsiATx(tx)
+	})
+}
+
+func runAlquranWeightsAndTahsinOpsiATx(tx *gorm.DB) error {
+	var marker models.SystemConfig
+	if err := tx.Where(models.SystemConfig{Key: alquranWeightedSemesterKey}).First(&marker).Error; err == nil {
+		return nil
+	}
+
+	// 1. Backfill IndikatorTahfiz.BobotPersen per (sekolah_id, tahun_ajaran_id, semester_id)
+	var allTahfizInds []models.IndikatorTahfiz
+	if err := tx.Order("sekolah_id ASC, tahun_ajaran_id ASC, semester_id ASC, urutan ASC, id ASC").Find(&allTahfizInds).Error; err != nil {
+		return err
+	}
+	type periodKey struct {
+		SekolahID int
+		TaID      int
+		SemID     int
+	}
+	tahfizGroups := make(map[periodKey][]models.IndikatorTahfiz)
+	for _, ind := range allTahfizInds {
+		k := periodKey{ind.SekolahID, ind.TahunAjaranID, ind.SemesterID}
+		tahfizGroups[k] = append(tahfizGroups[k], ind)
+	}
+	for _, group := range tahfizGroups {
+		hasPositive := false
+		var targets []models.IndikatorTahfiz
+		for _, item := range group {
+			if item.BobotPersen > 0 {
+				hasPositive = true
+				break
+			}
+			if item.Aktif {
+				targets = append(targets, item)
+			}
+		}
+		if hasPositive {
+			continue
+		}
+		if len(targets) == 0 {
+			targets = group
+		}
+		maxes := make([]int, len(targets))
+		for i, item := range targets {
+			maxes[i] = item.SkorMaks
+		}
+		weights := models.ProportionalWeightsFromMax(maxes)
+		for i, item := range targets {
+			if err := tx.Model(&models.IndikatorTahfiz{}).Where("id = ?", item.ID).Update("bobot_persen", weights[i]).Error; err != nil {
+				return err
+			}
+		}
+	}
+
+	// 2. Backfill IndikatorTahsin.BobotPersen per (sekolah_id, tahun_ajaran_id, semester_id, jilid)
+	var allTahsinInds []models.IndikatorTahsin
+	if err := tx.Order("sekolah_id ASC, tahun_ajaran_id ASC, semester_id ASC, jilid ASC, urutan ASC, id ASC").Find(&allTahsinInds).Error; err != nil {
+		return err
+	}
+	type jilidKey struct {
+		SekolahID int
+		TaID      int
+		SemID     int
+		Jilid     int
+	}
+	tahsinGroups := make(map[jilidKey][]models.IndikatorTahsin)
+	for _, ind := range allTahsinInds {
+		k := jilidKey{ind.SekolahID, ind.TahunAjaranID, ind.SemesterID, ind.Jilid}
+		tahsinGroups[k] = append(tahsinGroups[k], ind)
+	}
+	for _, group := range tahsinGroups {
+		hasPositive := false
+		var targets []models.IndikatorTahsin
+		for _, item := range group {
+			if item.BobotPersen > 0 {
+				hasPositive = true
+				break
+			}
+			if item.Aktif {
+				targets = append(targets, item)
+			}
+		}
+		if hasPositive {
+			continue
+		}
+		if len(targets) == 0 {
+			targets = group
+		}
+		weights := models.EqualWeightsForCount(len(targets))
+		for i, item := range targets {
+			if err := tx.Model(&models.IndikatorTahsin{}).Where("id = ?", item.ID).Update("bobot_persen", weights[i]).Error; err != nil {
+				return err
+			}
+		}
+	}
+
+	// Reload IndikatorTahsin terbaru untuk mapping Opsi A Tahsin
+	allTahsinInds = nil
+	if err := tx.Order("sekolah_id ASC, tahun_ajaran_id ASC, semester_id ASC, jilid ASC, urutan ASC, id ASC").Find(&allTahsinInds).Error; err != nil {
+		return err
+	}
+	type schoolJilidKey struct {
+		SekolahID int
+		Jilid     int
+	}
+	tahsinActiveByPeriod := make(map[jilidKey][]models.IndikatorTahsin)
+	tahsinActiveBySchoolJilid := make(map[schoolJilidKey][]models.IndikatorTahsin)
+	for _, ind := range allTahsinInds {
+		if !ind.Aktif {
+			continue
+		}
+		pk := jilidKey{ind.SekolahID, ind.TahunAjaranID, ind.SemesterID, ind.Jilid}
+		tahsinActiveByPeriod[pk] = append(tahsinActiveByPeriod[pk], ind)
+		sk := schoolJilidKey{ind.SekolahID, ind.Jilid}
+		if len(tahsinActiveBySchoolJilid[sk]) == 0 || (ind.TahunAjaranID > 0 && tahsinActiveBySchoolJilid[sk][0].TahunAjaranID == ind.TahunAjaranID && tahsinActiveBySchoolJilid[sk][0].SemesterID == ind.SemesterID) {
+			tahsinActiveBySchoolJilid[sk] = append(tahsinActiveBySchoolJilid[sk], ind)
+		}
+	}
+
+	// 3. Backfill snapshot bobot_persen di anak skor Tahfiz, Tasmi', Harian
+	var tahfizSkors []models.NilaiTahfizDetailSkor
+	if err := tx.Order("nilai_tahfiz_detail_id ASC, urutan ASC, id ASC").Find(&tahfizSkors).Error; err != nil {
+		return err
+	}
+	tzByParent := make(map[int][]models.NilaiTahfizDetailSkor)
+	for _, s := range tahfizSkors {
+		tzByParent[s.NilaiTahfizDetailID] = append(tzByParent[s.NilaiTahfizDetailID], s)
+	}
+	for _, rows := range tzByParent {
+		hasPos := false
+		maxes := make([]int, len(rows))
+		for i, r := range rows {
+			if r.BobotPersen > 0 {
+				hasPos = true
+				break
+			}
+			maxes[i] = r.SkorMaks
+		}
+		if hasPos {
+			continue
+		}
+		weights := models.ProportionalWeightsFromMax(maxes)
+		for i, r := range rows {
+			if err := tx.Model(&models.NilaiTahfizDetailSkor{}).Where("id = ?", r.ID).Update("bobot_persen", weights[i]).Error; err != nil {
+				return err
+			}
+		}
+	}
+
+	var tasmiSkors []models.NilaiTasmiDetailSkor
+	if err := tx.Order("nilai_tasmi_detail_id ASC, urutan ASC, id ASC").Find(&tasmiSkors).Error; err != nil {
+		return err
+	}
+	tmByParent := make(map[int][]models.NilaiTasmiDetailSkor)
+	for _, s := range tasmiSkors {
+		tmByParent[s.NilaiTasmiDetailID] = append(tmByParent[s.NilaiTasmiDetailID], s)
+	}
+	for _, rows := range tmByParent {
+		hasPos := false
+		maxes := make([]int, len(rows))
+		for i, r := range rows {
+			if r.BobotPersen > 0 {
+				hasPos = true
+				break
+			}
+			maxes[i] = r.SkorMaks
+		}
+		if hasPos {
+			continue
+		}
+		weights := models.ProportionalWeightsFromMax(maxes)
+		for i, r := range rows {
+			if err := tx.Model(&models.NilaiTasmiDetailSkor{}).Where("id = ?", r.ID).Update("bobot_persen", weights[i]).Error; err != nil {
+				return err
+			}
+		}
+	}
+
+	var harianSkors []models.SetoranTahfizHarianSkor
+	if err := tx.Order("setoran_tahfiz_harian_id ASC, urutan ASC, id ASC").Find(&harianSkors).Error; err != nil {
+		return err
+	}
+	hrByParent := make(map[int][]models.SetoranTahfizHarianSkor)
+	for _, s := range harianSkors {
+		hrByParent[s.SetoranTahfizHarianID] = append(hrByParent[s.SetoranTahfizHarianID], s)
+	}
+	for _, rows := range hrByParent {
+		hasPos := false
+		maxes := make([]int, len(rows))
+		for i, r := range rows {
+			if r.BobotPersen > 0 {
+				hasPos = true
+				break
+			}
+			maxes[i] = r.SkorMaks
+		}
+		if hasPos {
+			continue
+		}
+		weights := models.ProportionalWeightsFromMax(maxes)
+		for i, r := range rows {
+			if err := tx.Model(&models.SetoranTahfizHarianSkor{}).Where("id = ?", r.ID).Update("bobot_persen", weights[i]).Error; err != nil {
+				return err
+			}
+		}
+	}
+
+	// 4. Opsi A: konversi seluruh NilaiTahsin ke skala 0-100 berbobot + predikat Al-Qur'an tanpa mengubah nilai mentah detail
+	var konfigs []models.KonfigurasiNilaiTahfiz
+	_ = tx.Where("jenis_penilaian = ?", "kelulusan").Order("tahun_ajaran_id DESC, semester_id DESC, id DESC").Find(&konfigs).Error
+	kriteriaPeriod := make(map[periodKey][]models.KriteriaPenilaianItem)
+	kriteriaSchool := make(map[int][]models.KriteriaPenilaianItem)
+	for _, k := range konfigs {
+		parsed := models.DecodeKriteria(k.KriteriaPenilaian)
+		pk := periodKey{k.SekolahID, k.TahunAjaranID, k.SemesterID}
+		if _, exists := kriteriaPeriod[pk]; !exists {
+			kriteriaPeriod[pk] = parsed
+		}
+		if _, exists := kriteriaSchool[k.SekolahID]; !exists {
+			kriteriaSchool[k.SekolahID] = parsed
+		}
+	}
+
+	var tahsinHeaders []models.NilaiTahsin
+	if err := tx.Preload("Details").Order("id ASC").Find(&tahsinHeaders).Error; err != nil {
+		return err
+	}
+	for _, h := range tahsinHeaders {
+		activeInds := tahsinActiveByPeriod[jilidKey{h.SekolahID, h.TahunAjaranID, h.SemesterID, h.Jilid}]
+		if len(activeInds) == 0 {
+			activeInds = tahsinActiveBySchoolJilid[schoolJilidKey{h.SekolahID, h.Jilid}]
+		}
+		weightByKode := make(map[string]float64, len(activeInds))
+		activeTotalBobot := 0.0
+		for _, ind := range activeInds {
+			weightByKode[ind.Kode] = ind.BobotPersen
+			activeTotalBobot += ind.BobotPersen
+		}
+
+		// Jika jilid belum punya indikator master, distribusikan rata pada detail existing
+		fallbackEven := models.EqualWeightsForCount(len(h.Details))
+		if activeTotalBobot <= 0 && len(h.Details) > 0 {
+			activeTotalBobot = 100.0
+		}
+
+		skorMaksHeader := h.SkorMaks
+		if skorMaksHeader <= 0 {
+			skorMaksHeader = 5
+		}
+
+		items := make([]models.WeightedScoreItem, 0, len(h.Details))
+		countFilled := 0
+		for idx, d := range h.Details {
+			if d.Nilai != nil {
+				countFilled++
+			}
+			dMaks := d.SkorMaks
+			if dMaks <= 0 {
+				dMaks = skorMaksHeader
+			}
+			dBobot := d.BobotPersen
+			if dBobot <= 0 {
+				if w, ok := weightByKode[d.Kode]; ok && w > 0 {
+					dBobot = w
+				} else if idx < len(fallbackEven) {
+					dBobot = fallbackEven[idx]
+				}
+				if dBobot > 0 {
+					if err := tx.Model(&models.NilaiTahsinDetail{}).Where("id = ?", d.ID).Update("bobot_persen", dBobot).Error; err != nil {
+						return err
+					}
+				}
+			}
+			items = append(items, models.WeightedScoreItem{
+				Skor:        d.Nilai,
+				SkorMaks:    dMaks,
+				BobotPersen: dBobot,
+			})
+		}
+
+		eval := models.EvaluateWeightedItems(items, activeTotalBobot)
+		divisorCount := len(activeInds)
+		if divisorCount <= 0 {
+			divisorCount = len(h.Details)
+		}
+		totalMaksHeader := divisorCount * skorMaksHeader
+		totalBobot := eval.TotalBobot
+		if totalBobot <= 0 {
+			totalBobot = models.Round2(activeTotalBobot)
+		}
+
+		kriteria := kriteriaPeriod[periodKey{h.SekolahID, h.TahunAjaranID, h.SemesterID}]
+		if len(kriteria) == 0 {
+			kriteria = kriteriaSchool[h.SekolahID]
+		}
+		if len(kriteria) == 0 {
+			kriteria = models.GetDefaultKriteria()
+		}
+
+		nilaiAkhir := 0.0
+		predikat := "-"
+		if countFilled > 0 {
+			nilaiAkhir = eval.NilaiPersen
+			predikat = models.GetPredikatNilaiFloat(nilaiAkhir, kriteria)
+		}
+
+		if err := tx.Model(&models.NilaiTahsin{}).Where("id = ?", h.ID).Updates(map[string]interface{}{
+			"skor_maks":        skorMaksHeader,
+			"jumlah_indikator": countFilled,
+			"total_poin":       eval.TotalPoin,
+			"total_maks_poin":  totalMaksHeader,
+			"total_bobot":      totalBobot,
+			"nilai_akhir":      nilaiAkhir,
+			"predikat":         predikat,
+		}).Error; err != nil {
+			return err
+		}
+	}
+
+	doneMarker := models.SystemConfig{
+		Key:   alquranWeightedSemesterKey,
+		Value: "true",
+	}
+	return tx.Where(models.SystemConfig{Key: alquranWeightedSemesterKey}).FirstOrCreate(&doneMarker).Error
 }

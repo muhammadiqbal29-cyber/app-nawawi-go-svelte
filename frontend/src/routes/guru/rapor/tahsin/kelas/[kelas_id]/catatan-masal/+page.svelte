@@ -7,6 +7,8 @@
   import { toastStore } from '$lib/toast.svelte.js';
   import { modalStore } from '$lib/modal.svelte.js';
   import { guruState } from '$lib/guruState.svelte.js';
+  import { computeTahsinRaporSummary } from '$lib/components/rapor/raporUtils.js';
+  import { saveCatatanRaporEntries } from '$lib/components/rapor/alquranCatatanUtils.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -20,12 +22,15 @@
 
   let loading = $state(false);
   let saving = $state(false);
-  let hasUnsavedChanges = $state(false);
+  let rowBusyId = $state(null);
   let error = $state('');
 
   let siswaData = $state([]);
   let searchQuery = $state('');
   let filterOnlyScored = $state(false);
+
+  let dirtyRows = $derived(siswaData.filter((s) => (s.catatan || '') !== (s.savedCatatan || '')));
+  let hasUnsavedChanges = $derived(dirtyRows.length > 0);
 
   let filteredSiswa = $derived(
     siswaData
@@ -33,30 +38,6 @@
       .filter((s) => (filterOnlyScored ? s.hasNilai : true))
   );
   let hasAnyCatatan = $derived(siswaData.some((s) => (s.catatan || '').trim().length > 0));
-
-  const TAHSIN_TIER_LABELS = {
-    A: 'A (Sangat Baik)',
-    B: 'B (Baik)',
-    C: 'C (Cukup)',
-    D: 'D (Kurang)',
-    E: 'E (Perlu Bimbingan)'
-  };
-
-  function getTahsinGradeTier(score, skorMin = 1, skorMaks = 100) {
-    if (skorMaks <= 5) {
-      if (score >= 4.5) return 'A';
-      if (score >= 3.5) return 'B';
-      if (score >= 2.5) return 'C';
-      if (score >= 1.5) return 'D';
-      return 'E';
-    }
-    const pct = skorMaks > skorMin ? ((score - skorMin) * 100) / (skorMaks - skorMin) : score;
-    if (pct >= 90) return 'A';
-    if (pct >= 80) return 'B';
-    if (pct >= 70) return 'C';
-    if (pct >= 60) return 'D';
-    return 'E';
-  }
 
   onMount(loadData);
 
@@ -98,12 +79,12 @@
       if (!resMasal.ok) throw new Error('Gagal memuat data ujian tahsin siswa');
       const rawData = await resMasal.json();
 
-      let configTahsinMin = null;
       let configTahsinMaks = null;
+      let configKriteria = [];
       if (resKonfig && resKonfig.ok) {
         const kData = await resKonfig.json().catch(() => null);
-        if (kData && kData.tahsin_skor_min != null) configTahsinMin = Number(kData.tahsin_skor_min);
         if (kData && Number(kData.tahsin_skor_maks) > 0) configTahsinMaks = Number(kData.tahsin_skor_maks);
+        if (kData && Array.isArray(kData.kriteria_penilaian)) configKriteria = kData.kriteria_penilaian;
       }
 
       let catMap = {};
@@ -126,44 +107,33 @@
             item.details.some((d) => d?.nilai !== null && d?.nilai !== undefined)
           );
           const jilid = header?.jilid || 1;
-
-          // Hitung rata-rata
           const allInd = item.indikator_list || [];
           const currentInd = allInd.filter((ind) => ind.jilid === jilid);
-          const totalInd = currentInd.length;
+          const skorMaks = Number(item.skor_maks ?? header?.skor_maks ?? configTahsinMaks ?? 100);
+          const kriteria =
+            Array.isArray(item.kriteria_penilaian) && item.kriteria_penilaian.length > 0
+              ? item.kriteria_penilaian
+              : configKriteria;
 
-          const detailMap = {};
-          (item.details || []).forEach((d) => {
-            detailMap[d.kode] = d.nilai;
+          const sum = computeTahsinRaporSummary({
+            indikators: currentInd,
+            details: item.details || [],
+            nilaiHeader: header,
+            kriteriaPenilaian: kriteria,
+            skorMaks
           });
 
-          const totalPoin = currentInd.reduce((sum, ind) => {
-            const v = detailMap[ind.kode];
-            return sum + (v !== undefined && v !== null ? Number(v) : 0);
-          }, 0);
-
-          const avg =
-            totalInd > 0
-              ? Number((totalPoin / totalInd).toFixed(2))
-              : header?.nilai_akhir || 0;
-
-          const skorMin = Number(item.skor_min ?? header?.skor_min ?? configTahsinMin ?? 1);
-          const skorMaks = Number(item.skor_maks ?? header?.skor_maks ?? configTahsinMaks ?? (avg <= 5 ? 5 : 100));
-          const isV1Scale = skorMaks <= 5;
-
-          const tier = hasNilai && avg > 0 ? getTahsinGradeTier(avg, skorMin, skorMaks) : null;
-          const predikat = tier ? TAHSIN_TIER_LABELS[tier] : '-';
-
+          const initialCatatan = catMap[s.id] || item.catatan || header?.catatan || '';
           return {
             siswa_id: s.id,
             nama: s.nama_lengkap,
             nisn: s.nisn,
             jilid,
             hasNilai,
-            rata_rata: avg,
-            isV1Scale,
-            predikat,
-            catatan: catMap[s.id] || item.catatan || header?.catatan || ''
+            rata_rata: sum.nilaiAkhir,
+            predikat: hasNilai ? sum.predikat : '-',
+            catatan: initialCatatan,
+            savedCatatan: initialCatatan
           };
         })
         .sort((a, b) => (a.nama || '').localeCompare(b.nama || ''));
@@ -180,7 +150,7 @@
     const ok = await modalStore.show({
       title: 'Kosongkan Semua Catatan?',
       message:
-        'Semua catatan evaluasi Tahsin pada halaman ini akan dikosongkan. Klik Simpan Semua untuk menerapkan perubahan ke rapor.',
+        'Semua catatan evaluasi Tahsin pada halaman ini akan dikosongkan. Klik Simpan Perubahan untuk menerapkan ke rapor.',
       confirmText: 'Ya, Kosongkan',
       cancelText: 'Batal',
       variant: 'warning'
@@ -192,15 +162,14 @@
       catatan: ''
     }));
 
-    hasUnsavedChanges = true;
-    toastStore.show('Semua catatan dikosongkan. Klik Simpan Semua untuk menyimpan ke rapor.', 'info');
+    toastStore.show('Semua catatan dikosongkan. Klik Simpan Perubahan untuk menyimpan ke rapor.', 'info');
   }
 
   async function handleBack() {
     if (hasUnsavedChanges) {
       const ok = await modalStore.show({
         title: 'Perubahan Belum Disimpan',
-        message: 'Perubahan catatan pada halaman ini belum disimpan. Kembali tanpa menyimpan?',
+        message: `Ada ${dirtyRows.length} catatan siswa yang belum disimpan. Kembali tanpa menyimpan?`,
         confirmText: 'Ya, Keluar',
         cancelText: 'Batal',
         variant: 'warning'
@@ -210,39 +179,52 @@
     goto('/guru/rapor/tahsin');
   }
 
-  async function simpanSemua() {
-    saving = true;
+  async function saveSingleStudent(siswa) {
+    rowBusyId = siswa.siswa_id;
     try {
-      const payload = {
-        tahun_ajaran_id: parseInt(paramTaId) || Number(guruState.activeTahunId) || 0,
-        semester_id: parseInt(paramSemId) || Number(guruState.activeSemesterId) || 0,
-        sekolah_id: Number(sekolahId),
-        jenis_rapor: 'tahsin',
-        data: siswaData.map((s) => ({
-          siswa_id: s.siswa_id,
-          catatan: s.catatan || ''
-        }))
-      };
-
-      const res = await fetch(`${apiUrl}/api/guru/catatan-rapor`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+      const nextText = siswa.catatan || '';
+      await saveCatatanRaporEntries(apiUrl, {
+        sekolahId,
+        tahunAjaranId: parseInt(paramTaId, 10) || Number(guruState.activeTahunId) || 0,
+        semesterId: parseInt(paramSemId, 10) || Number(guruState.activeSemesterId) || 0,
+        jenisRapor: 'tahsin',
+        entries: [{ siswa_id: siswa.siswa_id, catatan: nextText }]
       });
 
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.message || 'Gagal menyimpan catatan masal');
-      }
-
-      hasUnsavedChanges = false;
-      toastStore.show('Catatan rapor ujian tahsin berhasil disimpan', 'success');
-      setTimeout(() => {
-        goto('/guru/rapor/tahsin');
-      }, 800);
+      siswaData = siswaData.map((row) =>
+        row.siswa_id === siswa.siswa_id
+          ? { ...row, catatan: nextText, savedCatatan: nextText }
+          : row
+      );
+      toastStore.show(`Catatan ${siswa.nama} berhasil disimpan`, 'success');
     } catch (err) {
-      toastStore.show(err.message, 'error');
+      toastStore.show(err.message || 'Gagal menyimpan catatan siswa', 'error');
+    } finally {
+      rowBusyId = null;
+    }
+  }
+
+  async function simpanSemuaPerubahan() {
+    if (dirtyRows.length === 0) return;
+    saving = true;
+    try {
+      const updatedMap = new Map(dirtyRows.map((r) => [r.siswa_id, r.catatan || '']));
+      await saveCatatanRaporEntries(apiUrl, {
+        sekolahId,
+        tahunAjaranId: parseInt(paramTaId, 10) || Number(guruState.activeTahunId) || 0,
+        semesterId: parseInt(paramSemId, 10) || Number(guruState.activeSemesterId) || 0,
+        jenisRapor: 'tahsin',
+        entries: dirtyRows.map((r) => ({ siswa_id: r.siswa_id, catatan: r.catatan || '' }))
+      });
+
+      siswaData = siswaData.map((row) =>
+        updatedMap.has(row.siswa_id)
+          ? { ...row, savedCatatan: updatedMap.get(row.siswa_id) }
+          : row
+      );
+      toastStore.show(`${updatedMap.size} catatan rapor ujian tahsin berhasil disimpan`, 'success');
+    } catch (err) {
+      toastStore.show(err.message || 'Gagal menyimpan perubahan catatan', 'error');
     } finally {
       saving = false;
     }
@@ -272,7 +254,7 @@
   <div class="info-banner">
     <Icon name="info" size={16} />
     <span>
-      Catatan otomatis Tahsin sementara dinonaktifkan karena indikator tiap jilid berbeda. Biarkan kosong (tampil <code>-</code> di rapor) atau isi manual jika diperlukan.
+      Catatan otomatis Tahsin sementara dinonaktifkan karena indikator tiap jilid berbeda. Biarkan kosong (tampil <code>-</code> di rapor) atau isi manual per anak — tombol <strong>Simpan</strong> &amp; <strong>Simpan Perubahan</strong> hanya menyimpan siswa yang diubah agar tidak menimpa catatan penguji lain.
     </span>
   </div>
 
@@ -307,9 +289,13 @@
         <Icon name="trash" size={16} /> Kosongkan Catatan
       </button>
 
-      <button class="btn-save" onclick={simpanSemua} disabled={saving || loading || siswaData.length === 0} type="button">
-        <Icon name="check" size={16} />
-        {saving ? 'Menyimpan...' : 'Simpan Semua'}
+      <button class="btn-save" onclick={simpanSemuaPerubahan} disabled={saving || loading || !hasUnsavedChanges} type="button">
+        <Icon name="save" size={16} />
+        {saving
+          ? 'Menyimpan...'
+          : hasUnsavedChanges
+            ? `Simpan Perubahan (${dirtyRows.length})`
+            : 'Simpan Perubahan'}
       </button>
     </div>
   </div>
@@ -337,13 +323,15 @@
             <th class="w-12 text-center">No</th>
             <th>Siswa</th>
             <th class="w-32 text-center">Iqro</th>
-            <th class="w-32 text-center">Nilai Rata-rata</th>
+            <th class="w-32 text-center">Nilai Akhir (0–100)</th>
             <th class="w-40 text-center">Predikat</th>
             <th>Catatan / Evaluasi Guru Pembimbing</th>
           </tr>
         </thead>
         <tbody>
           {#each filteredSiswa as item, idx (item.siswa_id)}
+            {@const isDirty = (item.catatan || '') !== (item.savedCatatan || '')}
+            {@const isBusy = rowBusyId === item.siswa_id}
             <tr class:row-unscored={!item.hasNilai}>
               <td class="text-center text-gray-500 font-semibold" data-label="No">{idx + 1}</td>
               <td data-label="Siswa">
@@ -374,13 +362,30 @@
               <td data-label="Catatan">
                 <textarea
                   bind:value={item.catatan}
-                  oninput={() => (hasUnsavedChanges = true)}
                   placeholder={item.hasNilai
                     ? 'Tulis evaluasi kemajuan bacaan Iqro siswa...'
                     : 'Siswa belum memiliki nilai ujian tahsin'}
                   rows="2"
                   class="catatan-textarea"
                 ></textarea>
+                <div class="row-actions-bar">
+                  <div class="row-status-text">
+                    {#if isDirty}
+                      <span class="status-dirty">Belum disimpan</span>
+                    {:else if (item.savedCatatan || '').trim()}
+                      <span class="status-saved">Tersimpan</span>
+                    {/if}
+                  </div>
+                  <button
+                    type="button"
+                    class="btn-row-save"
+                    onclick={() => saveSingleStudent(item)}
+                    disabled={saving || isBusy || !isDirty}
+                  >
+                    <Icon name="save" size={14} />
+                    {isBusy ? 'Menyimpan...' : 'Simpan'}
+                  </button>
+                </div>
               </td>
             </tr>
           {/each}
@@ -687,6 +692,54 @@
   .catatan-textarea:focus {
     border-color: #0b7c3d;
     box-shadow: 0 0 0 2px rgba(11, 124, 61, 0.15);
+  }
+
+  .row-actions-bar {
+    margin-top: 0.45rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .row-status-text {
+    font-size: 0.78rem;
+    font-weight: 700;
+  }
+
+  .status-dirty {
+    color: #d97706;
+  }
+
+  .status-saved {
+    color: #059669;
+  }
+
+  .btn-row-save {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    background: #0b7c3d;
+    color: #fff;
+    border: 1px solid #0b7c3d;
+    border-radius: 7px;
+    padding: 0.36rem 0.78rem;
+    font-size: 0.8rem;
+    font-weight: 700;
+    font-family: inherit;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .btn-row-save:hover:not(:disabled) {
+    background: #096330;
+    border-color: #096330;
+  }
+
+  .btn-row-save:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
   }
 
   .loading-box,

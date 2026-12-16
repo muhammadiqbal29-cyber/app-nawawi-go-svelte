@@ -2,7 +2,7 @@
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { guruState } from '$lib/guruState.svelte.js';
-  import { defaultKelasLabel, formatRombelLabel } from './raporBrowserUtils.js';
+  import { appendQueryParam, defaultKelasLabel, formatRombelLabel } from './raporBrowserUtils.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -34,6 +34,8 @@
 
   let effectSeq = 0;
   let selectionSeq = 0;
+
+  let scoredCount = $derived(siswaList.filter((s) => Boolean(statusMap[s.id])).length);
 
   let filteredSiswa = $derived(
     siswaList
@@ -263,8 +265,21 @@
             </a>
           {/if}
           {#if printMasalHref}
-            <a href={printMasalHref} class="btn-print-masal">
-              <Icon name="printer" size={16} /> Cetak Rapor Masal
+            {@const printAllHref = appendQueryParam(printMasalHref, 'only_scored', '0')}
+            {@const printScoredHref = appendQueryParam(printMasalHref, 'only_scored', '1')}
+            <a href={printAllHref} class="btn-print-masal">
+              <Icon name="printer" size={16} /> Cetak Rapor Masal (Semua)
+            </a>
+            <a
+              href={scoredCount > 0 ? printScoredHref : '#'}
+              class="btn-print-masal-scored"
+              class:is-disabled={scoredCount === 0}
+              aria-disabled={scoredCount === 0}
+              onclick={(e) => {
+                if (scoredCount === 0) e.preventDefault();
+              }}
+            >
+              <Icon name="printer" size={16} /> Cetak Masal (Sudah Dinilai · {scoredCount})
             </a>
           {/if}
         </div>
@@ -542,6 +557,31 @@
     background: #096330;
     border-color: #096330;
   }
+  .btn-print-masal-scored {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    background: #f0fdfa;
+    color: #0f766e;
+    border: 1px solid #99f6e4;
+    padding: 0.5rem 1rem;
+    border-radius: 8px;
+    font-weight: 600;
+    font-size: 0.875rem;
+    text-decoration: none;
+    transition: all 0.2s;
+  }
+  .btn-print-masal-scored:hover:not(.is-disabled) {
+    background: #ccfbf1;
+    border-color: #5eead4;
+  }
+  .btn-print-masal-scored.is-disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+    background: #f8fafc;
+    color: #64748b;
+    border-color: #cbd5e1;
+  }
 
   .filter-bar {
     display: flex;
@@ -734,7 +774,8 @@
       width: 100%;
     }
     .btn-catatan-masal,
-    .btn-print-masal {
+    .btn-print-masal,
+    .btn-print-masal-scored {
       flex: 1;
       justify-content: center;
     }

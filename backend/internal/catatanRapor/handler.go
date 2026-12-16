@@ -2,11 +2,13 @@ package catatanRapor
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"siakad-nawawi-be/internal/database"
+	"siakad-nawawi-be/internal/logger"
 	"siakad-nawawi-be/internal/models"
 	"siakad-nawawi-be/internal/response"
 
@@ -299,7 +301,20 @@ func UpsertCatatanRaporHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	tx.Commit()
+	if err := tx.Commit().Error; err != nil {
+		response.Error(w, http.StatusInternalServerError, "Gagal menyimpan catatan", err)
+		return
+	}
+
+	logger.LogGuruAction(
+		r.Context(),
+		sekolahID,
+		"Catatan Rapor",
+		"Simpan",
+		fmt.Sprintf("Menyimpan catatan rapor %s (%d siswa)", req.JenisRapor, len(req.Data)),
+		r.RemoteAddr,
+		r.UserAgent(),
+	)
 
 	response.Success(w, "Catatan berhasil disimpan")
 }

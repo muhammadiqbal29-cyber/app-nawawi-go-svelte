@@ -14,7 +14,9 @@
 
   let urlSekolahId = $derived(Number($page.url.searchParams.get('sekolah_id') || 0));
   let urlTaId = $derived(Number($page.url.searchParams.get('tahun_ajaran_id') || 0));
+  let urlSemId = $derived(Number($page.url.searchParams.get('semester_id') || 0));
   let activeKonfigTaId = $derived(urlTaId || Number(guruState.activeTahunId || 0));
+  let activeKonfigSemId = $derived(urlSemId || Number(guruState.activeSemesterId || 0));
 
   // --- Derived State: Sekolah Terpilih ---
   let selectedSekolah = $derived(
@@ -291,7 +293,7 @@
       activeTab = validTabs[0];
     }
 
-    const loadKey = `${selectedSekolah.id}:${activeKonfigTaId}:${hasTahfiz ? 1 : 0}:${hasDiniyah ? 1 : 0}:${hasKeseharian ? 1 : 0}`;
+    const loadKey = `${selectedSekolah.id}:${activeKonfigTaId}:${activeKonfigSemId}:${hasTahfiz ? 1 : 0}:${hasDiniyah ? 1 : 0}:${hasKeseharian ? 1 : 0}`;
     if (loadKey === lastLoadedKey) return;
     lastLoadedKey = loadKey;
 
@@ -484,14 +486,21 @@
     }
   }
 
+  function buildKonfigPeriodQuery() {
+    const parts = [];
+    if (activeKonfigTaId > 0) parts.push(`tahun_ajaran_id=${activeKonfigTaId}`);
+    if (activeKonfigSemId > 0) parts.push(`semester_id=${activeKonfigSemId}`);
+    return parts.length > 0 ? `?${parts.join('&')}` : '';
+  }
+
   async function loadMateri() {
     if (!selectedSekolah) return;
     loadingMateri = true;
     errorMateri = '';
     try {
-      const taQuery = activeKonfigTaId > 0 ? `?tahun_ajaran_id=${activeKonfigTaId}` : '';
+      const periodQuery = buildKonfigPeriodQuery();
       const res = await fetch(
-        `${apiUrl}/api/guru/sekolah/${selectedSekolah.id}/materi-tahfiz/all${taQuery}`,
+        `${apiUrl}/api/guru/sekolah/${selectedSekolah.id}/materi-tahfiz/all${periodQuery}`,
         {
           credentials: 'include'
         }
@@ -511,9 +520,9 @@
     konfigurasiError = '';
     konfigurasiSuccess = '';
     try {
-      const taQuery = activeKonfigTaId > 0 ? `?tahun_ajaran_id=${activeKonfigTaId}` : '';
+      const periodQuery = buildKonfigPeriodQuery();
       const res = await fetch(
-        `${apiUrl}/api/guru/sekolah/${selectedSekolah.id}/konfigurasi-nilai-tahfiz${taQuery}`,
+        `${apiUrl}/api/guru/sekolah/${selectedSekolah.id}/konfigurasi-nilai-tahfiz${periodQuery}`,
         {
           credentials: 'include'
         }
@@ -606,6 +615,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             tahun_ajaran_id: activeKonfigTaId > 0 ? activeKonfigTaId : undefined,
+            semester_id: activeKonfigSemId > 0 ? activeKonfigSemId : undefined,
             jenis_penilaian: 'kelulusan',
             pembagi: computedPembagi,
             juz_kelulusan: currentJuzStr,
@@ -654,6 +664,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             tahun_ajaran_id: activeKonfigTaId > 0 ? activeKonfigTaId : undefined,
+            semester_id: activeKonfigSemId > 0 ? activeKonfigSemId : undefined,
             jenis_penilaian: 'kelulusan',
             pembagi: originalPembagi || computedPembagi || 1,
             juz_kelulusan: savedJuzStr,
@@ -1757,7 +1768,7 @@
                 </p>
               </div>
               {#if auth.role === 'admin'}
-                <a href="/admin/konfigurasi-alquran?sekolah_id={selectedSekolah.id}{activeKonfigTaId ? `&tahun_ajaran_id=${activeKonfigTaId}` : ''}" class="btn-admin-edit-link">
+                <a href="/admin/konfigurasi-alquran?sekolah_id={selectedSekolah.id}{activeKonfigTaId ? `&tahun_ajaran_id=${activeKonfigTaId}` : ''}{activeKonfigSemId ? `&semester_id=${activeKonfigSemId}` : ''}" class="btn-admin-edit-link">
                   <Icon name="settings" size={14} />
                   Kelola di Admin
                 </a>
@@ -1767,16 +1778,16 @@
             </div>
             {#if !alquranYearConfigured && indikatorTahfizList.length === 0}
               <div class="alert-error" style="margin-top: 0.75rem; background: #fffbeb; border-color: #f59e0b; color: #92400e;">
-                Tahun ajaran ini belum memiliki konfigurasi indikator Al-Qur'an (tidak diwarisi otomatis). Silakan Admin menyalin konfigurasi dari tahun sebelumnya atau memilih template standar di menu <strong>Konfigurasi Al-Qur'an (Admin)</strong>.
+                Periode ini belum memiliki konfigurasi indikator Al-Qur'an (tidak diwarisi otomatis). Silakan Admin menyalin konfigurasi dari periode sebelumnya atau memilih template standar di menu <strong>Konfigurasi Al-Qur'an (Admin)</strong>.
               </div>
             {/if}
             {#if indikatorTahfizList.length > 0}
               <div class="readonly-indikator-pills">
                 {#each indikatorTahfizList.filter((i) => i.aktif) as ind (ind.id)}
-                  {@const pct = totalSkorMaksPerMateri > 0 ? Math.round((ind.skor_maks / totalSkorMaksPerMateri) * 100) : 0}
+                  {@const pct = Number(ind.bobot_persen || 0) > 0 ? Number(ind.bobot_persen) : (totalSkorMaksPerMateri > 0 ? Math.round((ind.skor_maks / totalSkorMaksPerMateri) * 100) : 0)}
                   <span class="ind-pill">
                     <strong>{ind.nama}</strong>
-                    <span class="ind-pill-meta">{ind.skor_min}–{ind.skor_maks} ({pct}%)</span>
+                    <span class="ind-pill-meta">{ind.skor_min}–{ind.skor_maks} ({pct.toFixed(1)}%)</span>
                   </span>
                 {/each}
               </div>
@@ -2166,7 +2177,7 @@
         {/if}
         <!-- ======= END TAB TAHFIZ ======= -->
       {:else if activeTab === 'tahsin' && hasTahsin}
-        <TahsinTab sekolahId={selectedSekolah.id} tahunAjaranId={activeKonfigTaId} {tahsinSkorMin} {tahsinSkorMaks} isAdmin={auth.role === 'admin'} />
+        <TahsinTab sekolahId={selectedSekolah.id} tahunAjaranId={activeKonfigTaId} semesterId={activeKonfigSemId} {tahsinSkorMin} {tahsinSkorMaks} isAdmin={auth.role === 'admin'} />
       {:else if activeTab === 'diniyah' && hasDiniyah}
         <!-- ======= TAB DINIYAH ======= -->
         <div class="card-tabs">

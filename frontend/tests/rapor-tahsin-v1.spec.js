@@ -10,8 +10,16 @@ const STUDENTS = [
 ];
 
 const INDIKATOR_LIST = [
-  { id: 101, jilid: 3, kode: 'J3.1', indikator: 'Membaca huruf bersukun', urutan: 1 },
-  { id: 102, jilid: 3, kode: 'J3.2', indikator: 'Membaca mad thabi\'i', urutan: 2 }
+  { id: 101, jilid: 3, kode: 'J3.1', indikator: 'Membaca huruf bersukun', bobot_persen: 50, urutan: 1 },
+  { id: 102, jilid: 3, kode: 'J3.2', indikator: 'Membaca mad thabi\'i', bobot_persen: 50, urutan: 2 }
+];
+
+const KRITERIA_ALQURAN = [
+  { min: 90, max: 100, arab: 'مُمْتَاز', indo: 'Istimewa' },
+  { min: 80, max: 89, arab: 'جَيِّد جِدًّا', indo: 'Sangat Baik' },
+  { min: 70, max: 79, arab: 'جَيِّد', indo: 'Baik' },
+  { min: 60, max: 69, arab: 'مَقْبُول', indo: 'Cukup' },
+  { min: 0, max: 59, arab: 'رَاسِب', indo: 'Mengulang' }
 ];
 
 const JILID_LIST = [
@@ -36,10 +44,12 @@ async function setupTahsinMocks(
     withGuruStorage = true,
     v1SingleData = true,
     v1MasalData = true,
-    v2MasalScore = null
+    v2MasalScore = null,
+    existingCatatan = []
   } = {}
 ) {
   const requests = [];
+  const savedPayloads = [];
 
   if (withGuruStorage) {
     await page.addInitScript(() => {
@@ -75,11 +85,16 @@ async function setupTahsinMocks(
     if (url.includes('/konfigurasi-nilai-tahfiz')) {
       return json({
         tahsin_skor_min: 1,
-        tahsin_skor_maks: v2MasalScore !== null ? 100 : 5
+        tahsin_skor_maks: v2MasalScore !== null ? 100 : 5,
+        kriteria_penilaian: KRITERIA_ALQURAN
       });
     }
     if (/\/api\/guru\/kelas\/10\/siswa(\?|$)/.test(url)) return json({ data: STUDENTS });
-    if (url.includes('/catatan-rapor')) return json({ catatan: url.includes('/kelas/') ? [] : '' });
+    if (url.includes('/api/guru/catatan-rapor') && route.request().method() === 'POST') {
+      savedPayloads.push(JSON.parse(route.request().postData() || '{}'));
+      return json({ status: 'success', message: 'Catatan berhasil disimpan' });
+    }
+    if (url.includes('/catatan-rapor')) return json({ catatan: url.includes('/kelas/') ? existingCatatan : '' });
 
     // Backend real behavior: V2 returns HTTP 200 OK with nilai: null when no V2 data exists
     if (url.includes('/nilai-tahsin-v2')) {
@@ -105,11 +120,14 @@ async function setupTahsinMocks(
         riwayat: { rombel: 'A' },
         tahun_ajaran: { id: 2, nama_tahun: '2026/2027' },
         semester: { id: 3, tipe_semester: 'Ganjil' },
-        nilai: v1SingleData ? { id: 10, siswa_id: 33, jilid: 3, nilai_akhir: 4.5, catatan: '' } : null,
+        skor_min: 1,
+        skor_maks: 5,
+        kriteria_penilaian: KRITERIA_ALQURAN,
+        nilai: v1SingleData ? { id: 10, siswa_id: 33, jilid: 3, total_bobot: 100, nilai_akhir: 90, predikat: 'مُمْتَاز', catatan: '' } : null,
         details: v1SingleData
           ? [
-              { id: 1, jilid: 3, kode: 'J3.1', indikator: 'Membaca huruf bersukun', nilai: 5 },
-              { id: 2, jilid: 3, kode: 'J3.2', indikator: 'Membaca mad thabi\'i', nilai: 4 }
+              { id: 1, jilid: 3, kode: 'J3.1', indikator: 'Membaca huruf bersukun', skor_min: 1, skor_maks: 5, bobot_persen: 50, nilai: 5 },
+              { id: 2, jilid: 3, kode: 'J3.2', indikator: 'Membaca mad thabi\'i', skor_min: 1, skor_maks: 5, bobot_persen: 50, nilai: 4 }
             ]
           : [],
         indikator_list: INDIKATOR_LIST,
@@ -127,10 +145,13 @@ async function setupTahsinMocks(
             riwayat: { rombel: 'A' },
             tahun_ajaran: { id: 2, nama_tahun: '2026/2027' },
             semester: { id: 3, tipe_semester: 'Ganjil' },
-            nilai: { id: 20, siswa_id: 33, jilid: 3, nilai_akhir: v2MasalScore },
+            skor_min: 1,
+            skor_maks: 100,
+            kriteria_penilaian: KRITERIA_ALQURAN,
+            nilai: { id: 20, siswa_id: 33, jilid: 3, total_bobot: 100, nilai_akhir: v2MasalScore, predikat: 'رَاسِب' },
             details: [
-              { jilid: 3, kode: 'J3.1', nilai: v2MasalScore },
-              { jilid: 3, kode: 'J3.2', nilai: v2MasalScore }
+              { jilid: 3, kode: 'J3.1', skor_min: 1, skor_maks: 100, bobot_persen: 50, nilai: v2MasalScore },
+              { jilid: 3, kode: 'J3.2', skor_min: 1, skor_maks: 100, bobot_persen: 50, nilai: v2MasalScore }
             ],
             indikator_list: INDIKATOR_LIST
           },
@@ -141,6 +162,9 @@ async function setupTahsinMocks(
             riwayat: { rombel: 'A' },
             tahun_ajaran: { id: 2, nama_tahun: '2026/2027' },
             semester: { id: 3, tipe_semester: 'Ganjil' },
+            skor_min: 1,
+            skor_maks: 100,
+            kriteria_penilaian: KRITERIA_ALQURAN,
             nilai: null,
             details: [],
             indikator_list: INDIKATOR_LIST
@@ -156,6 +180,9 @@ async function setupTahsinMocks(
             riwayat: { rombel: 'A' },
             tahun_ajaran: { id: 2, nama_tahun: '2026/2027' },
             semester: { id: 3, tipe_semester: 'Ganjil' },
+            skor_min: 1,
+            skor_maks: 5,
+            kriteria_penilaian: KRITERIA_ALQURAN,
             nilai: null,
             details: [],
             indikator_list: INDIKATOR_LIST
@@ -173,11 +200,14 @@ async function setupTahsinMocks(
           riwayat: { rombel: 'A' },
           tahun_ajaran: { id: 2, nama_tahun: '2026/2027' },
           semester: { id: 3, tipe_semester: 'Ganjil' },
-          nilai: v1MasalData ? { id: 10, siswa_id: 33, jilid: 3, nilai_akhir: 4.5 } : null,
+          skor_min: 1,
+          skor_maks: 5,
+          kriteria_penilaian: KRITERIA_ALQURAN,
+          nilai: v1MasalData ? { id: 10, siswa_id: 33, jilid: 3, total_bobot: 100, nilai_akhir: 90, predikat: 'مُمْتَاز' } : null,
           details: v1MasalData
             ? [
-                { jilid: 3, kode: 'J3.1', nilai: 5 },
-                { jilid: 3, kode: 'J3.2', nilai: 4 }
+                { jilid: 3, kode: 'J3.1', skor_min: 1, skor_maks: 5, bobot_persen: 50, nilai: 5 },
+                { jilid: 3, kode: 'J3.2', skor_min: 1, skor_maks: 5, bobot_persen: 50, nilai: 4 }
               ]
             : [],
           indikator_list: INDIKATOR_LIST
@@ -189,6 +219,9 @@ async function setupTahsinMocks(
           riwayat: { rombel: 'A' },
           tahun_ajaran: { id: 2, nama_tahun: '2026/2027' },
           semester: { id: 3, tipe_semester: 'Ganjil' },
+          skor_min: 1,
+          skor_maks: 5,
+          kriteria_penilaian: KRITERIA_ALQURAN,
           nilai: null,
           details: [],
           indikator_list: INDIKATOR_LIST
@@ -199,10 +232,11 @@ async function setupTahsinMocks(
     return json([]);
   });
 
+  requests.savedPayloads = savedPayloads;
   return requests;
 }
 
-test.describe('Rapor Ujian Tahsin V1 (skala 1-5)', () => {
+test.describe('Rapor Ujian Tahsin ternormalisasi 0-100 & predikat Arab (skala input 1-5 maupun 1-100)', () => {
   test('Browser /guru/rapor/tahsin memuat status V1 walaupun V2 mengembalikan 200 nilai null', async ({ page }) => {
     const requests = await setupTahsinMocks(page);
 
@@ -210,7 +244,7 @@ test.describe('Rapor Ujian Tahsin V1 (skala 1-5)', () => {
     await page.locator('.kelas-card').first().click();
 
     await expect(page.locator('.siswa-card', { hasText: 'Abas Akbar' })).toContainText('Iqro 3');
-    await expect(page.locator('.siswa-card', { hasText: 'Abas Akbar' })).toContainText('Nilai: 4.5');
+    await expect(page.locator('.siswa-card', { hasText: 'Abas Akbar' })).toContainText('Nilai: 90');
     await expect(page.locator('.siswa-card', { hasText: 'Abbas' })).toContainText('Belum Ujian');
 
     await page.getByLabel('Hanya tampilkan siswa yang telah dinilai').check();
@@ -218,7 +252,7 @@ test.describe('Rapor Ujian Tahsin V1 (skala 1-5)', () => {
     expect(requests.some((u) => u.includes('/tahsin-masal'))).toBe(true);
   });
 
-  test('Cetak satuan /guru/rapor/tahsin/33 tanpa localStorage fallback ke V1 saat V2 200 nilai null', async ({ page }) => {
+  test('Cetak satuan /guru/rapor/tahsin/33 menampilkan nilai 0-100, predikat Arab & kriteria Al-Quran', async ({ page }) => {
     const requests = await setupTahsinMocks(page, { withGuruStorage: false });
 
     await page.goto('/guru/rapor/tahsin/33?sekolah_id=1');
@@ -229,11 +263,13 @@ test.describe('Rapor Ujian Tahsin V1 (skala 1-5)', () => {
     await expect(page.locator('.a4-container')).toContainText('Jilid 3');
     await expect(page.locator('.rapor-table')).toContainText('TOTAL POIN');
     await expect(page.locator('.rapor-table')).toContainText('9');
-    await expect(page.locator('.rapor-table')).toContainText('4.5');
+    await expect(page.locator('.rapor-table')).toContainText('90');
+    await expect(page.locator('.rapor-table')).toContainText('مُمْتَاز');
+    await expect(page.locator('.a4-container')).toContainText('Kriteria Penilaian Rapor');
     expect(requests.some((u) => u.includes('/nilai-tahsin?'))).toBe(true);
   });
 
-  test('Cetak masal /guru/rapor/tahsin/kelas/10/masal tanpa localStorage fallback ke V1 saat V2 200 nilai null', async ({ page }) => {
+  test('Cetak masal /guru/rapor/tahsin/kelas/10/masal menampilkan nilai 0-100 & predikat Arab', async ({ page }) => {
     const requests = await setupTahsinMocks(page, { withGuruStorage: false });
 
     await page.goto('/guru/rapor/tahsin/kelas/10/masal?sekolah_id=1&rombel=A');
@@ -242,11 +278,12 @@ test.describe('Rapor Ujian Tahsin V1 (skala 1-5)', () => {
     await expect(page.locator('.a4-container')).toHaveCount(1);
     await expect(page.locator('.a4-container').first()).toContainText('Abas Akbar');
     await expect(page.locator('.rapor-table').first()).toContainText('9');
-    await expect(page.locator('.rapor-table').first()).toContainText('4.5');
+    await expect(page.locator('.rapor-table').first()).toContainText('90');
+    await expect(page.locator('.rapor-table').first()).toContainText('مُمْتَاز');
     expect(requests.some((u) => u.includes('/tahsin-masal?'))).toBe(true);
   });
 
-  test('Catatan masal Tahsin V1 menghitung predikat skala 1-5, tanpa auto-generate, dan bisa dikosongkan', async ({ page }) => {
+  test('Catatan masal Tahsin skala 1-5 menghitung nilai 0-100 dan predikat Arab, tanpa auto-generate', async ({ page }) => {
     await setupTahsinMocks(page);
 
     await page.goto('/guru/rapor/tahsin/kelas/10/catatan-masal?sekolah_id=1&rombel=A');
@@ -256,8 +293,8 @@ test.describe('Rapor Ujian Tahsin V1 (skala 1-5)', () => {
 
     const row = page.locator('tbody tr', { hasText: 'Abas Akbar' });
     await expect(row).toContainText('Jilid 3');
-    await expect(row).toContainText('4.5');
-    await expect(row).toContainText('A (Sangat Baik)');
+    await expect(row).toContainText('90');
+    await expect(row).toContainText('مُمْتَاز');
     await expect(row.locator('textarea')).toHaveValue('');
 
     await row.locator('textarea').fill('Catatan manual sementara');
@@ -266,7 +303,7 @@ test.describe('Rapor Ujian Tahsin V1 (skala 1-5)', () => {
     await expect(row.locator('textarea')).toHaveValue('');
   });
 
-  test('Catatan masal Tahsin V2 tidak salah membaca nilai 4 sebagai predikat V1 & tetap kosong default', async ({ page }) => {
+  test('Catatan masal Tahsin skala 1-100 nilai 4 mendapat predikat Arab رَاسِب & tetap kosong default', async ({ page }) => {
     await setupTahsinMocks(page, {
       fitur: ['input_tahsin_v2', 'paket_alquran', 'cetak_rapor'],
       v2MasalScore: 4
@@ -278,7 +315,56 @@ test.describe('Rapor Ujian Tahsin V1 (skala 1-5)', () => {
 
     const row = page.locator('tbody tr', { hasText: 'Abas Akbar' });
     await expect(row).toContainText('4');
-    await expect(row).toContainText('E (Perlu Bimbingan)');
+    await expect(row).toContainText('رَاسِب');
     await expect(row.locator('textarea')).toHaveValue('');
+  });
+
+  test('Catatan masal Tahsin mendukung simpan per siswa dan Simpan Perubahan hanya mengirim baris yang diubah tanpa redirect', async ({
+    page
+  }) => {
+    const requests = await setupTahsinMocks(page, {
+      existingCatatan: [{ siswa_id: 34, catatan: 'Catatan guru partner tidak boleh tertimpa' }]
+    });
+
+    await page.goto('/guru/rapor/tahsin/kelas/10/catatan-masal?sekolah_id=1&rombel=A&tahun_ajaran_id=2&semester_id=3');
+
+    const rowAbas = page.locator('tbody tr', { hasText: 'Abas Akbar' });
+    const rowAbbas = page.locator('tbody tr', { hasText: 'Abbas' });
+
+    await expect(rowAbbas.locator('textarea')).toHaveValue('Catatan guru partner tidak boleh tertimpa');
+    await expect(rowAbas.getByRole('button', { name: /^Simpan$/i })).toBeDisabled();
+    await expect(page.getByRole('button', { name: /^Simpan Perubahan$/i })).toBeDisabled();
+
+    // Simpan per siswa untuk Abas Akbar saja
+    await rowAbas.locator('textarea').fill('Bacaan Jilid 3 sangat lancar');
+    await expect(rowAbas.getByRole('button', { name: /^Simpan$/i })).toBeEnabled();
+    await rowAbas.getByRole('button', { name: /^Simpan$/i }).click();
+
+    await expect.poll(() => requests.savedPayloads.length).toBe(1);
+    expect(requests.savedPayloads[0]).toMatchObject({
+      sekolah_id: 1,
+      tahun_ajaran_id: 2,
+      semester_id: 3,
+      jenis_rapor: 'tahsin',
+      data: [{ siswa_id: 33, catatan: 'Bacaan Jilid 3 sangat lancar' }]
+    });
+
+    // Tetap di halaman (tidak redirect) setelah menunggu >1 detik & status row kembali Tersimpan
+    await page.waitForTimeout(1000);
+    await expect(page).toHaveURL(/\/guru\/rapor\/tahsin\/kelas\/10\/catatan-masal/);
+    await expect(rowAbas).toContainText('Tersimpan');
+    await expect(rowAbas.getByRole('button', { name: /^Simpan$/i })).toBeDisabled();
+
+    // Edit ulang Abas saja -> tombol header mengirim hanya baris dirty (bukan Abbas)
+    await rowAbas.locator('textarea').fill('Bacaan Jilid 3 mutqin');
+    const saveAllBtn = page.getByRole('button', { name: /Simpan Perubahan \(1\)/i });
+    await expect(saveAllBtn).toBeEnabled();
+    await saveAllBtn.click();
+
+    await expect.poll(() => requests.savedPayloads.length).toBe(2);
+    expect(requests.savedPayloads[1].data).toEqual([
+      { siswa_id: 33, catatan: 'Bacaan Jilid 3 mutqin' }
+    ]);
+    await expect(rowAbbas.locator('textarea')).toHaveValue('Catatan guru partner tidak boleh tertimpa');
   });
 });

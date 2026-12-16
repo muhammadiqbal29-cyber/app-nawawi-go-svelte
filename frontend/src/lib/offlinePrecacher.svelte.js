@@ -230,19 +230,21 @@ export async function startPrecache(currentPath = '') {
         apiUrl,
         sekolahId,
         tahunAjaranId: taId,
+        semesterId: semId,
         isKelulusanMateri: false
       });
       if (Array.isArray(peeked.materiData) && peeked.materiData.length > 0) {
         return peeked.materiData;
       }
-      const cacheKey = `siakad_offline_materi_tahfiz_${sekolahId}_${taId}`;
-      const res = await safeFetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz?tahun_ajaran_id=${taId}`);
+      const cacheKey = `siakad_offline_materi_tahfiz_${sekolahId}_${taId}_${semId || 'active'}`;
+      const res = await safeFetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz?tahun_ajaran_id=${taId}${semId ? `&semester_id=${semId}` : ''}`);
       if (res.ok && Array.isArray(res.data)) {
         safeSetLocalStorage(cacheKey, JSON.stringify(res.data), taId, semId);
         primeTahfizMasterConfig({
           apiUrl,
           sekolahId,
           tahunAjaranId: taId,
+          semesterId: semId,
           isKelulusanMateri: false,
           materiData: res.data
         });
@@ -364,17 +366,19 @@ export async function startPrecache(currentPath = '') {
           apiUrl,
           sekolahId,
           tahunAjaranId: taId,
+          semesterId: semId,
           isKelulusanMateri: false
         });
         let indData = peeked.indData;
         if (!indData) {
-          const indRes = await safeFetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahfiz/indikator?aktif=true&tahun_ajaran_id=${taId}`);
+          const indRes = await safeFetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahfiz/indikator?aktif=true&tahun_ajaran_id=${taId}${semId ? `&semester_id=${semId}` : ''}`);
           if (indRes.ok && indRes.data) {
             indData = indRes.data;
             primeTahfizMasterConfig({
               apiUrl,
               sekolahId,
               tahunAjaranId: taId,
+              semesterId: semId,
               isKelulusanMateri: false,
               indData
             });
@@ -383,7 +387,7 @@ export async function startPrecache(currentPath = '') {
         const activeCols = normalizeIndicatorList(indData?.indikator);
         const rawInds = Array.isArray(indData?.indikator) ? indData.indikator : [];
         if (rawInds.length > 0) {
-          safeSetLocalStorage(`siakad_offline_indikator_tahfiz_${sekolahId}_${taId}`, JSON.stringify(rawInds), taId, semId);
+          safeSetLocalStorage(`siakad_offline_indikator_tahfiz_${sekolahId}_${taId}_${semId || 'active'}`, JSON.stringify(rawInds), taId, semId);
         }
         const aktifSambungAyat = Boolean(indData?.aktif_sambung_ayat);
         const materiData = await loadMateriData();

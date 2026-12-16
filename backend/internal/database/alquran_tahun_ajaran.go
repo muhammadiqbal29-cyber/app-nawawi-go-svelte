@@ -112,10 +112,12 @@ func GetDefaultTahsinTemplatesData() []DefaultTahsinJilidData {
 	}
 }
 
-// SourceYearAlquranSummary merangkum konfigurasi yang tersedia di suatu Tahun Ajaran untuk opsi penyalinan.
+// SourceYearAlquranSummary merangkum konfigurasi yang tersedia di suatu periode (Tahun Ajaran & Semester) untuk opsi penyalinan.
 type SourceYearAlquranSummary struct {
 	TahunAjaranID       int    `json:"tahun_ajaran_id"`
+	SemesterID          int    `json:"semester_id"`
 	NamaTahun           string `json:"nama_tahun"`
+	TipeSemester        string `json:"tipe_semester"`
 	Status              string `json:"status"`
 	IndikatorCount      int64  `json:"indikator_count"`
 	MateriCount         int64  `json:"materi_count"`
@@ -125,7 +127,7 @@ type SourceYearAlquranSummary struct {
 	TahsinSkorMaks      int    `json:"tahsin_skor_maks"`
 }
 
-// PrepareAlquranTahunAjaranIndexes menjatuhkan unique index lama sebelum AutoMigrate menambahkan kolom tahun_ajaran_id.
+// PrepareAlquranTahunAjaranIndexes menjatuhkan unique index lama sebelum AutoMigrate menambahkan kolom tahun_ajaran_id / semester_id.
 func PrepareAlquranTahunAjaranIndexes(db *gorm.DB) {
 	if db == nil {
 		return
@@ -143,10 +145,11 @@ func PrepareAlquranTahunAjaranIndexes(db *gorm.DB) {
 		{&models.IndikatorTahsin{}, "indikator_tahsins", "idx_indikator_tahsin_kode"},
 	}
 	for _, tgt := range targets {
-		if db.Migrator().HasTable(tgt.table) && !db.Migrator().HasColumn(tgt.model, "tahun_ajaran_id") {
+		if db.Migrator().HasTable(tgt.table) &&
+			(!db.Migrator().HasColumn(tgt.model, "tahun_ajaran_id") || !db.Migrator().HasColumn(tgt.model, "semester_id")) {
 			if db.Migrator().HasIndex(tgt.model, tgt.indexName) {
 				if err := db.Migrator().DropIndex(tgt.model, tgt.indexName); err != nil {
-					slog.Warn("Gagal menjatuhkan index lama sebelum ekspansi tahun_ajaran_id", "table", tgt.table, "index", tgt.indexName, "error", err)
+					slog.Warn("Gagal menjatuhkan index lama sebelum ekspansi periode Al-Qur'an", "table", tgt.table, "index", tgt.indexName, "error", err)
 				}
 			}
 		}
@@ -176,6 +179,43 @@ func ResolveTahunAjaranIDFromRequest(db *gorm.DB, explicitID int) int {
 	return ResolveDefaultTahunAjaranID(db)
 }
 
+// ResolveDefaultSemesterID mengambil ID Semester aktif (atau Ganjil/pertama) untuk tahun ajaran tertentu.
+func ResolveDefaultSemesterID(db *gorm.DB, taID int) int {
+	if db == nil {
+		return 0
+	}
+	if taID <= 0 {
+		taID = ResolveDefaultTahunAjaranID(db)
+	}
+	if taID <= 0 {
+		return 0
+	}
+	var sem models.Semester
+	if err := db.Where("tahun_ajaran_id = ? AND status_aktif = ?", taID, true).Order("id ASC").First(&sem).Error; err == nil && sem.ID > 0 {
+		return sem.ID
+	}
+	if err := db.Where("tahun_ajaran_id = ?", taID).
+		Order("CASE WHEN LOWER(tipe_semester) = 'ganjil' THEN 0 ELSE 1 END, id ASC").
+		First(&sem).Error; err == nil && sem.ID > 0 {
+		return sem.ID
+	}
+	return 0
+}
+
+// ResolveSemesterIDFromRequest memilih semester_id eksplisit bila valid untuk taID, atau fallback ke semester default TA tersebut.
+func ResolveSemesterIDFromRequest(db *gorm.DB, taID, explicitSemID int) int {
+	if explicitSemID > 0 {
+		if db != nil && taID > 0 {
+			var sem models.Semester
+			if err := db.First(&sem, explicitSemID).Error; err == nil && sem.TahunAjaranID > 0 && sem.TahunAjaranID != taID {
+				return ResolveDefaultSemesterID(db, taID)
+			}
+		}
+		return explicitSemID
+	}
+	return ResolveDefaultSemesterID(db, taID)
+}
+
 // SchoolHasAnyAlquranConfig memeriksa apakah sekolah sudah memiliki konfigurasi Al-Qur'an di minimal satu tahun ajaran.
 func SchoolHasAnyAlquranConfig(db *gorm.DB, sekolahID int) bool {
 	if db == nil || sekolahID <= 0 {
@@ -189,6 +229,27 @@ func SchoolHasAnyAlquranConfig(db *gorm.DB, sekolahID int) bool {
 	} {
 		var cnt int64
 		if db.Model(mdl).Where("sekolah_id = ?", sekolahID).Count(&cnt); cnt > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// SchoolHasAlquranConfigInOtherPeriods memeriksa apakah sekolah sudah memiliki konfigurasi Al-Qur'an di periode lain selain (excludeTaID, excludeSemID).
+func SchoolHasAlquranConfigInOtherPeriods(db *gorm.DB, sekolahID, excludeTaID, excludeSemID int) bool {
+	if db == nil || sekolahID <= 0 {
+		return false
+	}
+	for _, mdl := range []interface{}{
+		&models.IndikatorTahfiz{},
+		&models.KonfigurasiNilaiTahfiz{},
+		&models.IndikatorTahsin{},
+		&models.JilidTahsin{},
+	} {
+		var cnt int64
+		if db.Model(mdl).
+			Where("sekolah_id = ? AND NOT (tahun_ajaran_id = ? AND (semester_id = ? OR semester_id = 0))", sekolahID, excludeTaID, excludeSemID).
+			Count(&cnt); cnt > 0 {
 			return true
 		}
 	}
@@ -214,6 +275,18 @@ func SchoolHasAlquranConfigInOtherYears(db *gorm.DB, sekolahID, excludeTaID int)
 	return false
 }
 
+// SchoolHasMateriInOtherPeriods memeriksa apakah sekolah sudah memiliki MateriTahfiz di periode lain selain (excludeTaID, excludeSemID).
+func SchoolHasMateriInOtherPeriods(db *gorm.DB, sekolahID, excludeTaID, excludeSemID int) bool {
+	if db == nil || sekolahID <= 0 {
+		return false
+	}
+	var cnt int64
+	db.Model(&models.MateriTahfiz{}).
+		Where("sekolah_id = ? AND NOT (tahun_ajaran_id = ? AND (semester_id = ? OR semester_id = 0))", sekolahID, excludeTaID, excludeSemID).
+		Count(&cnt)
+	return cnt > 0
+}
+
 // SchoolHasMateriInOtherYears memeriksa apakah sekolah sudah memiliki MateriTahfiz di tahun ajaran lain selain excludeTaID.
 func SchoolHasMateriInOtherYears(db *gorm.DB, sekolahID, excludeTaID int) bool {
 	if db == nil || sekolahID <= 0 {
@@ -234,25 +307,37 @@ func SchoolHasAnyMateriTahfiz(db *gorm.DB, sekolahID int) bool {
 	return cnt > 0
 }
 
+// SchoolHasConfiguredAlquranPeriod memeriksa apakah periode (tahun_ajaran_id, semester_id) sudah memiliki konfigurasi untuk sekolah tsb.
+func SchoolHasConfiguredAlquranPeriod(db *gorm.DB, sekolahID, taID, semID int) bool {
+	if db == nil || sekolahID <= 0 {
+		return false
+	}
+	var indCnt int64
+	db.Model(&models.IndikatorTahfiz{}).
+		Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, taID, semID).
+		Count(&indCnt)
+	return indCnt > 0
+}
+
 // SchoolHasConfiguredAlquranYear memeriksa apakah tahun ajaran tertentu sudah memiliki konfigurasi untuk sekolah tsb.
 func SchoolHasConfiguredAlquranYear(db *gorm.DB, sekolahID, taID int) bool {
 	if db == nil || sekolahID <= 0 {
 		return false
+	}
+	if semID := ResolveDefaultSemesterID(db, taID); semID > 0 {
+		return SchoolHasConfiguredAlquranPeriod(db, sekolahID, taID, semID)
 	}
 	var indCnt int64
 	db.Model(&models.IndikatorTahfiz{}).Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, taID).Count(&indCnt)
 	return indCnt > 0
 }
 
-// BackfillAlquranConfigTahunAjaran memindahkan baris konfigurasi lama (tahun_ajaran_id = 0) ke Tahun Ajaran aktif.
-func BackfillAlquranConfigTahunAjaran(db *gorm.DB) error {
+// BackfillAlquranConfigPeriod memindahkan baris konfigurasi lama (tahun_ajaran_id = 0 atau semester_id = 0) ke periode aktif masing-masing.
+func BackfillAlquranConfigPeriod(db *gorm.DB) error {
 	if db == nil {
 		return nil
 	}
 	defaultTA := ResolveDefaultTahunAjaranID(db)
-	if defaultTA <= 0 {
-		return nil
-	}
 	tables := []string{
 		"konfigurasi_nilai_tahfizs",
 		"indikator_tahfizs",
@@ -265,21 +350,44 @@ func BackfillAlquranConfigTahunAjaran(db *gorm.DB) error {
 			if !tx.Migrator().HasTable(tbl) {
 				continue
 			}
-			if err := tx.Table(tbl).Where("tahun_ajaran_id = 0").Update("tahun_ajaran_id", defaultTA).Error; err != nil {
+			if defaultTA > 0 {
+				if err := tx.Table(tbl).Where("tahun_ajaran_id = 0").Update("tahun_ajaran_id", defaultTA).Error; err != nil {
+					return err
+				}
+			}
+			var taIDs []int
+			if err := tx.Table(tbl).Distinct("tahun_ajaran_id").Where("semester_id = 0 AND tahun_ajaran_id > 0").Pluck("tahun_ajaran_id", &taIDs).Error; err != nil {
 				return err
+			}
+			for _, taID := range taIDs {
+				semID := ResolveDefaultSemesterID(tx, taID)
+				if semID > 0 {
+					if err := tx.Table(tbl).
+						Where("tahun_ajaran_id = ? AND semester_id = 0", taID).
+						Update("semester_id", semID).Error; err != nil {
+						return err
+					}
+				}
 			}
 		}
 		return nil
 	})
 }
 
-// EnsureDefaultTahsinForYear mengisi template Jilid & Indikator Tahsin standar untuk tahun ajaran tertentu bila belum ada.
-func EnsureDefaultTahsinForYear(db *gorm.DB, sekolahID, taID int) error {
+// BackfillAlquranConfigTahunAjaran memindahkan baris konfigurasi lama ke Tahun Ajaran dan Semester aktif.
+func BackfillAlquranConfigTahunAjaran(db *gorm.DB) error {
+	return BackfillAlquranConfigPeriod(db)
+}
+
+// EnsureDefaultTahsinForPeriod mengisi template Jilid & Indikator Tahsin standar untuk periode (taID, semID) bila belum ada.
+func EnsureDefaultTahsinForPeriod(db *gorm.DB, sekolahID, taID, semID int) error {
 	if db == nil || sekolahID <= 0 {
 		return nil
 	}
 	var count int64
-	db.Model(&models.JilidTahsin{}).Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, taID).Count(&count)
+	db.Model(&models.JilidTahsin{}).
+		Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, taID, semID).
+		Count(&count)
 	if count > 0 {
 		return nil
 	}
@@ -288,6 +396,7 @@ func EnsureDefaultTahsinForYear(db *gorm.DB, sekolahID, taID int) error {
 		jilid := models.JilidTahsin{
 			SekolahID:         sekolahID,
 			TahunAjaranID:     taID,
+			SemesterID:        semID,
 			Jilid:             t.Jilid,
 			NamaJilid:         t.NamaJilid,
 			Fokus:             t.Fokus,
@@ -297,13 +406,20 @@ func EnsureDefaultTahsinForYear(db *gorm.DB, sekolahID, taID int) error {
 		if err := db.Create(&jilid).Error; err != nil {
 			return err
 		}
+		weights := models.EqualWeightsForCount(len(t.IndikatorList))
 		for idx, ind := range t.IndikatorList {
+			bobot := 0.0
+			if idx < len(weights) {
+				bobot = weights[idx]
+			}
 			item := models.IndikatorTahsin{
 				SekolahID:     sekolahID,
 				TahunAjaranID: taID,
+				SemesterID:    semID,
 				Jilid:         t.Jilid,
 				Kode:          ind.Kode,
 				Indikator:     ind.Indikator,
+				BobotPersen:   bobot,
 				Urutan:        idx + 1,
 				Aktif:         true,
 			}
@@ -315,13 +431,19 @@ func EnsureDefaultTahsinForYear(db *gorm.DB, sekolahID, taID int) error {
 	return nil
 }
 
-// SeedMasterMateriTahfizForSchoolYear memastikan daftar 30 juz terpasang pada (sekolah_id, tahun_ajaran_id) tertentu.
-func SeedMasterMateriTahfizForSchoolYear(db *gorm.DB, sekolahID, taID int) error {
+// EnsureDefaultTahsinForYear mengisi template Jilid & Indikator Tahsin standar untuk tahun ajaran tertentu (semester default).
+func EnsureDefaultTahsinForYear(db *gorm.DB, sekolahID, taID int) error {
+	return EnsureDefaultTahsinForPeriod(db, sekolahID, taID, ResolveDefaultSemesterID(db, taID))
+}
+
+// SeedMasterMateriTahfizForPeriod memastikan daftar 30 juz terpasang pada periode (sekolah_id, tahun_ajaran_id, semester_id).
+func SeedMasterMateriTahfizForPeriod(db *gorm.DB, sekolahID, taID, semID int) error {
 	if db == nil || sekolahID <= 0 {
 		return nil
 	}
 	var existingMateri []models.MateriTahfiz
-	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, taID).Find(&existingMateri).Error; err != nil {
+	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, taID, semID).
+		Find(&existingMateri).Error; err != nil {
 		return err
 	}
 
@@ -341,6 +463,7 @@ func SeedMasterMateriTahfizForSchoolYear(db *gorm.DB, sekolahID, taID int) error
 		newMateri := models.MateriTahfiz{
 			SekolahID:     sekolahID,
 			TahunAjaranID: taID,
+			SemesterID:    semID,
 			NamaMateri:    item.Name,
 			Juz:           item.Juz,
 			Urutan:        item.Number,
@@ -354,8 +477,13 @@ func SeedMasterMateriTahfizForSchoolYear(db *gorm.DB, sekolahID, taID int) error
 	return nil
 }
 
-// ListAvailableSourceYearsForSchool mendaftar Tahun Ajaran yang sudah memiliki konfigurasi Al-Qur'an untuk disalin.
-func ListAvailableSourceYearsForSchool(db *gorm.DB, sekolahID, excludeTaID int) []SourceYearAlquranSummary {
+// SeedMasterMateriTahfizForSchoolYear memastikan daftar 30 juz terpasang pada (sekolah_id, tahun_ajaran_id, semester default).
+func SeedMasterMateriTahfizForSchoolYear(db *gorm.DB, sekolahID, taID int) error {
+	return SeedMasterMateriTahfizForPeriod(db, sekolahID, taID, ResolveDefaultSemesterID(db, taID))
+}
+
+// ListAvailableSourcePeriodsForSchool mendaftar semua periode (Tahun Ajaran & Semester) yang sudah memiliki konfigurasi Al-Qur'an untuk disalin.
+func ListAvailableSourcePeriodsForSchool(db *gorm.DB, sekolahID, excludeTaID, excludeSemID int) []SourceYearAlquranSummary {
 	if db == nil || sekolahID <= 0 {
 		return []SourceYearAlquranSummary{}
 	}
@@ -364,20 +492,33 @@ func ListAvailableSourceYearsForSchool(db *gorm.DB, sekolahID, excludeTaID int) 
 		return []SourceYearAlquranSummary{}
 	}
 
-	out := make([]SourceYearAlquranSummary, 0, len(tas))
-	for _, ta := range tas {
-		if ta.ID == excludeTaID {
-			continue
+	var allSemesters []models.Semester
+	_ = db.Order("id DESC").Find(&allSemesters).Error
+	semByTA := make(map[int][]models.Semester)
+	for _, s := range allSemesters {
+		semByTA[s.TahunAjaranID] = append(semByTA[s.TahunAjaranID], s)
+	}
+
+	buildSummary := func(ta models.TahunAjaran, semID int, tipeSem, statusStr string) (SourceYearAlquranSummary, bool) {
+		if ta.ID == excludeTaID && semID == excludeSemID {
+			return SourceYearAlquranSummary{}, false
 		}
 		var indCnt, materiCnt, tahsinIndCnt int64
-		db.Model(&models.IndikatorTahfiz{}).Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, ta.ID).Count(&indCnt)
-		db.Model(&models.MateriTahfiz{}).Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, ta.ID).Count(&materiCnt)
-		db.Model(&models.IndikatorTahsin{}).Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, ta.ID).Count(&tahsinIndCnt)
+		db.Model(&models.IndikatorTahfiz{}).
+			Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, ta.ID, semID).
+			Count(&indCnt)
+		db.Model(&models.MateriTahfiz{}).
+			Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, ta.ID, semID).
+			Count(&materiCnt)
+		db.Model(&models.IndikatorTahsin{}).
+			Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, ta.ID, semID).
+			Count(&tahsinIndCnt)
 
 		var konfig models.KonfigurasiNilaiTahfiz
-		hasKonfig := db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ?", sekolahID, ta.ID, "kelulusan").First(&konfig).Error == nil
+		hasKonfig := db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?", sekolahID, ta.ID, semID, "kelulusan").
+			First(&konfig).Error == nil
 		if indCnt == 0 && !hasKonfig && tahsinIndCnt == 0 && materiCnt == 0 {
-			continue
+			return SourceYearAlquranSummary{}, false
 		}
 		tMin := konfig.TahsinSkorMin
 		if tMin <= 0 {
@@ -387,23 +528,50 @@ func ListAvailableSourceYearsForSchool(db *gorm.DB, sekolahID, excludeTaID int) 
 		if tMaks <= tMin {
 			tMaks = 100
 		}
-		out = append(out, SourceYearAlquranSummary{
+		return SourceYearAlquranSummary{
 			TahunAjaranID:      ta.ID,
+			SemesterID:         semID,
 			NamaTahun:          ta.NamaTahun,
-			Status:             ta.Status,
+			TipeSemester:       tipeSem,
+			Status:             statusStr,
 			IndikatorCount:     indCnt,
 			MateriCount:        materiCnt,
 			TahsinIndikatorCnt: tahsinIndCnt,
 			AktifSambungAyat:   konfig.AktifSambungAyat,
 			TahsinSkorMin:      tMin,
 			TahsinSkorMaks:     tMaks,
-		})
+		}, true
+	}
+
+	out := make([]SourceYearAlquranSummary, 0, len(tas)*2)
+	for _, ta := range tas {
+		sems := semByTA[ta.ID]
+		if len(sems) == 0 {
+			if item, ok := buildSummary(ta, 0, "", ta.Status); ok {
+				out = append(out, item)
+			}
+			continue
+		}
+		for _, sem := range sems {
+			statusStr := ta.Status
+			if sem.StatusAktif {
+				statusStr = "Aktif"
+			}
+			if item, ok := buildSummary(ta, sem.ID, sem.TipeSemester, statusStr); ok {
+				out = append(out, item)
+			}
+		}
 	}
 	return out
 }
 
-// InitDefaultAlquranConfigForYear mengisi template standar awal untuk satu (sekolah_id, tahun_ajaran_id) atas pilihan eksplisit Admin.
-func InitDefaultAlquranConfigForYear(db *gorm.DB, sekolahID, taID int) error {
+// ListAvailableSourceYearsForSchool mendaftar Tahun Ajaran/periode yang sudah memiliki konfigurasi Al-Qur'an untuk disalin.
+func ListAvailableSourceYearsForSchool(db *gorm.DB, sekolahID, excludeTaID int) []SourceYearAlquranSummary {
+	return ListAvailableSourcePeriodsForSchool(db, sekolahID, excludeTaID, ResolveDefaultSemesterID(db, excludeTaID))
+}
+
+// InitDefaultAlquranConfigForPeriod mengisi template standar awal untuk satu (sekolah_id, tahun_ajaran_id, semester_id) atas pilihan eksplisit Admin.
+func InitDefaultAlquranConfigForPeriod(db *gorm.DB, sekolahID, taID, semID int) error {
 	if db == nil || sekolahID <= 0 || taID <= 0 {
 		return errors.New("sekolah atau tahun ajaran tidak valid")
 	}
@@ -429,23 +597,24 @@ func InitDefaultAlquranConfigForYear(db *gorm.DB, sekolahID, taID int) error {
 	}
 
 	return db.Transaction(func(tx *gorm.DB) error {
-		if _, err := EnsureDefaultIndikatorTahfiz(tx, sekolahID, taID, useV1); err != nil {
+		if _, err := EnsureDefaultIndikatorTahfizForPeriod(tx, sekolahID, taID, semID, useV1); err != nil {
 			return err
 		}
-		if err := SeedMasterMateriTahfizForSchoolYear(tx, sekolahID, taID); err != nil {
+		if err := SeedMasterMateriTahfizForPeriod(tx, sekolahID, taID, semID); err != nil {
 			return err
 		}
-		if err := EnsureDefaultTahsinForYear(tx, sekolahID, taID); err != nil {
+		if err := EnsureDefaultTahsinForPeriod(tx, sekolahID, taID, semID); err != nil {
 			return err
 		}
 
 		var existingKonfig models.KonfigurasiNilaiTahfiz
-		err := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ?", sekolahID, taID, "kelulusan").First(&existingKonfig).Error
+		err := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?", sekolahID, taID, semID, "kelulusan").
+			First(&existingKonfig).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			validJuz := strings.Split(defaultJuz, ",")
 			var surahCount int64
 			tx.Model(&models.MateriTahfiz{}).
-				Where("sekolah_id = ? AND tahun_ajaran_id = ? AND juz IN ? AND aktif = ?", sekolahID, taID, validJuz, true).
+				Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND juz IN ? AND aktif = ?", sekolahID, taID, semID, validJuz, true).
 				Count(&surahCount)
 			pembagi := int(surahCount)
 			if pembagi <= 0 {
@@ -458,6 +627,7 @@ func InitDefaultAlquranConfigForYear(db *gorm.DB, sekolahID, taID int) error {
 			konfig := models.KonfigurasiNilaiTahfiz{
 				SekolahID:             sekolahID,
 				TahunAjaranID:         taID,
+				SemesterID:            semID,
 				JenisPenilaian:        "kelulusan",
 				Pembagi:               pembagi,
 				JuzKelulusan:          defaultJuz,
@@ -478,13 +648,18 @@ func InitDefaultAlquranConfigForYear(db *gorm.DB, sekolahID, taID int) error {
 	})
 }
 
-// CopyAlquranConfigBetweenYears menyalin konfigurasi Al-Qur'an (Indikator Tahfiz/Tasmi, Pengaturan & Kriteria, Jilid/Indikator Tahsin, dan Materi Tahfiz) secara eksplisit dari sourceTA ke targetTA.
-func CopyAlquranConfigBetweenYears(db *gorm.DB, sekolahID, sourceTA, targetTA int, replaceExisting bool) error {
+// InitDefaultAlquranConfigForYear mengisi template standar awal untuk (sekolah_id, tahun_ajaran_id, semester default).
+func InitDefaultAlquranConfigForYear(db *gorm.DB, sekolahID, taID int) error {
+	return InitDefaultAlquranConfigForPeriod(db, sekolahID, taID, ResolveDefaultSemesterID(db, taID))
+}
+
+// CopyAlquranConfigBetweenPeriods menyalin konfigurasi Al-Qur'an secara eksplisit antar periode (Tahun Ajaran & Semester).
+func CopyAlquranConfigBetweenPeriods(db *gorm.DB, sekolahID, sourceTA, sourceSem, targetTA, targetSem int, replaceExisting bool) error {
 	if db == nil || sekolahID <= 0 || sourceTA <= 0 || targetTA <= 0 {
 		return errors.New("parameter sekolah atau tahun ajaran tidak valid")
 	}
-	if sourceTA == targetTA {
-		return errors.New("tahun ajaran sumber dan tujuan tidak boleh sama")
+	if sourceTA == targetTA && sourceSem == targetSem {
+		return errors.New("periode sumber dan tujuan tidak boleh sama")
 	}
 
 	var srcYear, dstYear models.TahunAjaran
@@ -494,53 +669,74 @@ func CopyAlquranConfigBetweenYears(db *gorm.DB, sekolahID, sourceTA, targetTA in
 	if err := db.First(&dstYear, targetTA).Error; err != nil {
 		return errors.New("tahun ajaran tujuan tidak ditemukan")
 	}
+	if sourceSem > 0 {
+		var sSem models.Semester
+		if err := db.First(&sSem, sourceSem).Error; err != nil {
+			return errors.New("semester sumber tidak ditemukan")
+		}
+		if sSem.TahunAjaranID != sourceTA {
+			return errors.New("semester sumber tidak sesuai tahun ajaran")
+		}
+	}
+	if targetSem > 0 {
+		var dSem models.Semester
+		if err := db.First(&dSem, targetSem).Error; err != nil {
+			return errors.New("semester tujuan tidak ditemukan")
+		}
+		if dSem.TahunAjaranID != targetTA {
+			return errors.New("semester tujuan tidak sesuai tahun ajaran")
+		}
+	}
 
 	var srcInds []models.IndikatorTahfiz
-	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, sourceTA).Order("urutan ASC, id ASC").Find(&srcInds).Error; err != nil {
+	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, sourceTA, sourceSem).
+		Order("urutan ASC, id ASC").Find(&srcInds).Error; err != nil {
 		return err
 	}
 	var srcKonfigs []models.KonfigurasiNilaiTahfiz
-	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, sourceTA).Find(&srcKonfigs).Error; err != nil {
+	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, sourceTA, sourceSem).
+		Find(&srcKonfigs).Error; err != nil {
 		return err
 	}
 	var srcJilids []models.JilidTahsin
-	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, sourceTA).Order("jilid ASC").Find(&srcJilids).Error; err != nil {
+	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, sourceTA, sourceSem).
+		Order("jilid ASC").Find(&srcJilids).Error; err != nil {
 		return err
 	}
 	var srcTahsinInds []models.IndikatorTahsin
-	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, sourceTA).Order("jilid ASC, urutan ASC, id ASC").Find(&srcTahsinInds).Error; err != nil {
+	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, sourceTA, sourceSem).
+		Order("jilid ASC, urutan ASC, id ASC").Find(&srcTahsinInds).Error; err != nil {
 		return err
 	}
 	var srcMateri []models.MateriTahfiz
-	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, sourceTA).Order("juz ASC, urutan ASC, id ASC").Find(&srcMateri).Error; err != nil {
+	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, sourceTA, sourceSem).
+		Order("juz ASC, urutan ASC, id ASC").Find(&srcMateri).Error; err != nil {
 		return err
 	}
 
 	if len(srcInds) == 0 && len(srcKonfigs) == 0 && len(srcTahsinInds) == 0 && len(srcMateri) == 0 {
-		return errors.New("tahun ajaran sumber belum memiliki konfigurasi Al-Qur'an untuk disalin")
+		return errors.New("periode sumber belum memiliki konfigurasi Al-Qur'an untuk disalin")
 	}
 
 	return db.Transaction(func(tx *gorm.DB) error {
-		if !replaceExisting && SchoolHasConfiguredAlquranYear(tx, sekolahID, targetTA) {
-			return errors.New("tahun ajaran tujuan sudah memiliki konfigurasi indikator")
+		if !replaceExisting && SchoolHasConfiguredAlquranPeriod(tx, sekolahID, targetTA, targetSem) {
+			return errors.New("periode tujuan sudah memiliki konfigurasi indikator")
 		}
 
-		// Bersihkan konfigurasi target agar salinan konsisten dan bersih
-		if err := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, targetTA).Delete(&models.IndikatorTahfiz{}).Error; err != nil {
+		if err := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, targetTA, targetSem).Delete(&models.IndikatorTahfiz{}).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, targetTA).Delete(&models.KonfigurasiNilaiTahfiz{}).Error; err != nil {
+		if err := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, targetTA, targetSem).Delete(&models.KonfigurasiNilaiTahfiz{}).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, targetTA).Delete(&models.IndikatorTahsin{}).Error; err != nil {
+		if err := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, targetTA, targetSem).Delete(&models.IndikatorTahsin{}).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, targetTA).Delete(&models.JilidTahsin{}).Error; err != nil {
+		if err := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, targetTA, targetSem).Delete(&models.JilidTahsin{}).Error; err != nil {
 			return err
 		}
 		if len(srcMateri) > 0 {
-			// Hanya timpa materi pada tahun target jika tahun sumber punya daftar materi untuk disalin; tetap jaga bila ada nilai? Di target tahun baru belum ada nilai atau gunakan skip/replace.
-			if err := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, targetTA).Delete(&models.MateriTahfiz{}).Error; err != nil {
+			if err := tx.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, targetTA, targetSem).Delete(&models.MateriTahfiz{}).Error; err != nil {
 				return err
 			}
 		}
@@ -549,10 +745,12 @@ func CopyAlquranConfigBetweenYears(db *gorm.DB, sekolahID, sourceTA, targetTA in
 			copyItem := models.IndikatorTahfiz{
 				SekolahID:     sekolahID,
 				TahunAjaranID: targetTA,
+				SemesterID:    targetSem,
 				Kode:          item.Kode,
 				Nama:          item.Nama,
 				SkorMin:       item.SkorMin,
 				SkorMaks:      item.SkorMaks,
+				BobotPersen:   item.BobotPersen,
 				Urutan:        item.Urutan,
 				Aktif:         item.Aktif,
 			}
@@ -565,6 +763,7 @@ func CopyAlquranConfigBetweenYears(db *gorm.DB, sekolahID, sourceTA, targetTA in
 			copyCfg := models.KonfigurasiNilaiTahfiz{
 				SekolahID:             sekolahID,
 				TahunAjaranID:         targetTA,
+				SemesterID:            targetSem,
 				JenisPenilaian:        cfg.JenisPenilaian,
 				Pembagi:               cfg.Pembagi,
 				JuzKelulusan:          cfg.JuzKelulusan,
@@ -584,6 +783,7 @@ func CopyAlquranConfigBetweenYears(db *gorm.DB, sekolahID, sourceTA, targetTA in
 			copyJ := models.JilidTahsin{
 				SekolahID:         sekolahID,
 				TahunAjaranID:     targetTA,
+				SemesterID:        targetSem,
 				Jilid:             j.Jilid,
 				NamaJilid:         j.NamaJilid,
 				Fokus:             j.Fokus,
@@ -599,9 +799,11 @@ func CopyAlquranConfigBetweenYears(db *gorm.DB, sekolahID, sourceTA, targetTA in
 			copyTI := models.IndikatorTahsin{
 				SekolahID:     sekolahID,
 				TahunAjaranID: targetTA,
+				SemesterID:    targetSem,
 				Jilid:         ti.Jilid,
 				Kode:          ti.Kode,
 				Indikator:     ti.Indikator,
+				BobotPersen:   ti.BobotPersen,
 				Urutan:        ti.Urutan,
 				Aktif:         ti.Aktif,
 			}
@@ -614,6 +816,7 @@ func CopyAlquranConfigBetweenYears(db *gorm.DB, sekolahID, sourceTA, targetTA in
 			copyM := models.MateriTahfiz{
 				SekolahID:     sekolahID,
 				TahunAjaranID: targetTA,
+				SemesterID:    targetSem,
 				NamaMateri:    m.NamaMateri,
 				Juz:           m.Juz,
 				Urutan:        m.Urutan,
@@ -626,4 +829,17 @@ func CopyAlquranConfigBetweenYears(db *gorm.DB, sekolahID, sourceTA, targetTA in
 
 		return nil
 	})
+}
+
+// CopyAlquranConfigBetweenYears menyalin konfigurasi Al-Qur'an antar tahun ajaran menggunakan semester default masing-masing.
+func CopyAlquranConfigBetweenYears(db *gorm.DB, sekolahID, sourceTA, targetTA int, replaceExisting bool) error {
+	return CopyAlquranConfigBetweenPeriods(
+		db,
+		sekolahID,
+		sourceTA,
+		ResolveDefaultSemesterID(db, sourceTA),
+		targetTA,
+		ResolveDefaultSemesterID(db, targetTA),
+		replaceExisting,
+	)
 }

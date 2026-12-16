@@ -151,14 +151,14 @@ func loadMasalContextWithDefaultMapel(w http.ResponseWriter, r *http.Request, de
 	return ctx, true
 }
 
-func loadSchoolAlquranMasalMetadata(sekolahIDs []int, taID int) (map[int][]models.IndikatorTahfiz, map[int]bool) {
+func loadSchoolAlquranMasalMetadata(sekolahIDs []int, taID, semID int) (map[int][]models.IndikatorTahfiz, map[int]bool) {
 	indikatorsBySchool := make(map[int][]models.IndikatorTahfiz, len(sekolahIDs))
 	sambungBySchool := make(map[int]bool, len(sekolahIDs))
 	for _, skID := range sekolahIDs {
 		fallbackV1 := shouldUseV1FallbackDefaults(database.DB, skID, legacySkorFields{}, false)
-		inds, _ := loadActiveIndikatorsForSekolah(database.DB, skID, taID, fallbackV1)
+		inds, _ := loadActiveIndikatorsForSekolahPeriod(database.DB, skID, taID, semID, fallbackV1)
 		indikatorsBySchool[skID] = inds
-		aktifSambung, _, _ := resolveSchoolAlquranConfig(database.DB, skID, taID)
+		aktifSambung, _, _ := resolveSchoolAlquranConfigForPeriod(database.DB, skID, taID, semID)
 		sambungBySchool[skID] = aktifSambung
 	}
 	return indikatorsBySchool, sambungBySchool
@@ -214,7 +214,7 @@ func computeTahfizMasalHeaderInMemory(
 	header *models.NilaiTahfiz,
 	kriteriaCache map[kriteriaCacheKey][]models.KriteriaPenilaianItem,
 ) {
-	kriteria := getCachedKriteria(database.DB, kriteriaCache, header.SekolahID, header.TahunAjaranID, header.JenisPenilaian)
+	kriteria := getCachedKriteria(database.DB, kriteriaCache, header.SekolahID, header.TahunAjaranID, header.SemesterID, header.JenisPenilaian)
 	if header.JenisPenilaian != JenisPenilaianKelulusan && header.PembaginYangDigunakan > 0 {
 		header.PembaginYangDigunakan = 0
 		details := header.Details
@@ -259,7 +259,7 @@ func GetNilaiTahfizMasalHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	indikatorsBySchool, sambungBySchool := loadSchoolAlquranMasalMetadata(ctx.sekolahIDs, ctx.taID)
+	indikatorsBySchool, sambungBySchool := loadSchoolAlquranMasalMetadata(ctx.sekolahIDs, ctx.taID, ctx.semID)
 	headerByKey := make(map[tahfizMasalKey]models.NilaiTahfiz, len(headers))
 	kriteriaCache := make(map[kriteriaCacheKey][]models.KriteriaPenilaianItem)
 	for _, h := range headers {

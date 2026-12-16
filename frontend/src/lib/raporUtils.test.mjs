@@ -6,12 +6,20 @@ import {
   buildDynamicRaporTable,
   computeTahfizAverageScore,
   computeTahfizTotalPoin,
+  computeTahsinRaporSummary,
   groupDiniyahMapel,
   hasScoredDetailRows,
+  hasScoredMasalItem,
   isCompleteScoredDetail,
   isScoredTasmiHistoryItem,
   toArabicNumeral
 } from './components/rapor/raporUtils.js';
+import {
+  computeNormalizedHeaderPreview,
+  computeTahsinWeightedMetrics,
+  evaluateRowMetrics,
+  normalizeIndicatorList
+} from './components/guru/alquranSheetUtils.js';
 
 test('buildDynamicRaporTable handles SD 0-5 scale snapshots accurately', () => {
   const details = [
@@ -192,4 +200,74 @@ test('Diniyah rapor helpers format score 100 and boundary numbers into Indonesia
   ]);
   assert.equal(grouped.tes_tulis.length, 1);
   assert.equal(grouped.tes_lisan.length, 1);
+});
+
+test('custom 10/15/10/65 percentage weights normalize Tahfiz & Tahsin cleanly with Arabic predicates', () => {
+  const tahfizCols = normalizeIndicatorList([
+    { id: 1, kode: 'ind1', nama: 'Adab', skor_min: 1, skor_maks: 5, bobot_persen: 10, urutan: 1, aktif: true },
+    { id: 2, kode: 'ind2', nama: 'Tajwid', skor_min: 1, skor_maks: 5, bobot_persen: 15, urutan: 2, aktif: true },
+    { id: 3, kode: 'ind3', nama: 'Mad', skor_min: 1, skor_maks: 5, bobot_persen: 10, urutan: 3, aktif: true },
+    { id: 4, kode: 'ind4', nama: 'Hafalan', skor_min: 1, skor_maks: 5, bobot_persen: 65, urutan: 4, aktif: true }
+  ]);
+  // 5, 5, 5, 1 on 1-5 scale -> (100*10 + 100*15 + 100*10 + 20*65) / 100 = 48
+  const rowLowHeavy = {
+    namaMateri: 'An-Naba',
+    skorsByKode: { ind1: 5, ind2: 5, ind3: 5, ind4: 1 }
+  };
+  assert.equal(evaluateRowMetrics(rowLowHeavy, tahfizCols).nilaiPersen, 48);
+  // 1, 1, 1, 5 on 1-5 scale -> (20*10 + 20*15 + 20*10 + 100*65) / 100 = 72
+  const rowHighHeavy = {
+    namaMateri: 'An-Naziat',
+    skorsByKode: { ind1: 1, ind2: 1, ind3: 1, ind4: 5 }
+  };
+  assert.equal(evaluateRowMetrics(rowHighHeavy, tahfizCols).nilaiPersen, 72);
+  const preview = computeNormalizedHeaderPreview([rowLowHeavy, rowHighHeavy], tahfizCols, false);
+  assert.equal(preview.rataRataPoin, 60);
+
+  const tahsinInds = [
+    { kode: 'J1', indikator: 'Huruf', bobot_persen: 10 },
+    { kode: 'J2', indikator: 'Makhraj', bobot_persen: 15 },
+    { kode: 'J3', indikator: 'Mad', bobot_persen: 10 },
+    { kode: 'J4', indikator: 'Kelancaran', bobot_persen: 65 }
+  ];
+  const live = computeTahsinWeightedMetrics(tahsinInds, { J1: 1, J2: 1, J3: 1, J4: 5 }, 5);
+  assert.equal(live.nilaiAkhir, 72);
+  assert.equal(live.totalBobot, 100);
+
+  const summary5 = computeTahsinRaporSummary({
+    indikators: tahsinInds,
+    details: [
+      { kode: 'J1', nilai: 1 },
+      { kode: 'J2', nilai: 1 },
+      { kode: 'J3', nilai: 1 },
+      { kode: 'J4', nilai: 5 }
+    ],
+    skorMaks: 5
+  });
+  assert.equal(summary5.nilaiAkhir, 72);
+  assert.equal(summary5.predikat, 'جَيِّد');
+
+  const summary100 = computeTahsinRaporSummary({
+    indikators: tahsinInds,
+    details: [
+      { kode: 'J1', nilai: 100 },
+      { kode: 'J2', nilai: 100 },
+      { kode: 'J3', nilai: 100 },
+      { kode: 'J4', nilai: 80 }
+    ],
+    skorMaks: 100
+  });
+  assert.equal(summary100.nilaiAkhir, 87);
+  assert.equal(summary100.predikat, 'جَيِّد جِدًّا');
+});
+
+test('hasScoredMasalItem detects scored vs unscored records uniformly across modules', () => {
+  assert.equal(hasScoredMasalItem('diniyah', { mapel_nilai: [{ nilai: { nilai_rapor: 85 } }] }), true);
+  assert.equal(hasScoredMasalItem('diniyah', { mapel_nilai: [{ nilai: null }] }), false);
+  assert.equal(hasScoredMasalItem('keseharian', { rekaps: [{ id: 1 }], pelanggaran: [], iqob: [] }), true);
+  assert.equal(hasScoredMasalItem('keseharian', { rekaps: [], pelanggaran: [], iqob: [] }), false);
+  assert.equal(hasScoredMasalItem('tahsin', { nilai: { jilid: 3 }, details: [{ nilai: 5 }] }), true);
+  assert.equal(hasScoredMasalItem('tahsin', { nilai: null, details: [] }), false);
+  assert.equal(hasScoredMasalItem('tahfiz', { nilai: { jumlah_materi: 1 }, details: [{ status_setor: 'selesai' }] }), true);
+  assert.equal(hasScoredMasalItem('tahfiz', { nilai: null, details: [], sambung_ayat: [] }), false);
 });

@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import TahsinTab from '$lib/components/guru/konfigurasi/TahsinTab.svelte';
   import { toastStore } from '$lib/toast.svelte.js';
   import { modalStore } from '$lib/modal.svelte.js';
 
@@ -10,17 +11,20 @@
   let selectedSekolahId = $state(0);
   let tahunAjaranList = $state([]);
   let selectedTaId = $state(0);
+  let selectedSemesterId = $state(0);
   let loadingSekolah = $state(true);
   let loadingConfig = $state(false);
   let loadError = $state('');
 
   let isConfigured = $state(true);
   let availableSourceYears = $state([]);
-  let copySourceTaId = $state(0);
+  let copySourceKey = $state('');
   let copyingConfig = $state(false);
   let applyingTemplate = $state(false);
 
   let indikators = $state([]);
+  let tahfizBobotDrafts = $state({});
+  let savingTahfizBobot = $state(false);
   let totalMaksPerMateri = $state(0);
   let stats = $state({ tahfiz: 0, tasmi: 0, tahsin: 0, total: 0 });
 
@@ -39,6 +43,7 @@
     nama: '',
     skor_min: 0,
     skor_maks: 100,
+    bobot_persen: 0,
     urutan: 1,
     aktif: true
   });
@@ -51,7 +56,27 @@
     tahunAjaranList.find((t) => Number(t.id) === Number(selectedTaId)) || null
   );
 
+  const availableSemesters = $derived(
+    Array.isArray(selectedTahunObj?.semesters) ? selectedTahunObj.semesters : []
+  );
+
+  const selectedSemesterObj = $derived(
+    availableSemesters.find((s) => Number(s.id) === Number(selectedSemesterId)) || null
+  );
+
   const activeIndikators = $derived(indikators.filter((i) => i.aktif));
+
+  const activeTahfizBobotTotal = $derived.by(() => {
+    let sum = 0;
+    for (const item of activeIndikators) {
+      sum += Number(tahfizBobotDrafts[item.id] ?? item.bobot_persen ?? 0);
+    }
+    return Math.round(sum * 100) / 100;
+  });
+
+  const tahfizBobotValid = $derived(
+    activeIndikators.length > 0 && Math.abs(activeTahfizBobotTotal - 100) <= 0.05
+  );
 
   const previewTotalMaks = $derived.by(() => {
     const newMaks = Number(formIndikator.skor_maks) || 0;
@@ -65,6 +90,10 @@
   });
 
   const previewWeightPct = $derived.by(() => {
+    const explicitBobot = Number(formIndikator.bobot_persen) || 0;
+    if (formIndikator.aktif && explicitBobot > 0) {
+      return explicitBobot.toFixed(1);
+    }
     const newMaks = Number(formIndikator.skor_maks) || 0;
     if (!formIndikator.aktif || newMaks <= 0 || previewTotalMaks <= 0) return '0.0';
     return ((newMaks / previewTotalMaks) * 100).toFixed(1);
@@ -86,8 +115,22 @@
   }
 
   function calcWeightPct(item) {
-    if (!item.aktif || totalMaksPerMateri <= 0) return '0.0';
+    if (!item.aktif) return '0.0';
+    const draft = tahfizBobotDrafts[item.id] ?? item.bobot_persen;
+    if (Number(draft) > 0) return Number(draft).toFixed(1);
+    if (totalMaksPerMateri <= 0) return '0.0';
     return ((Number(item.skor_maks) / totalMaksPerMateri) * 100).toFixed(1);
+  }
+
+  function pickDefaultSemesterId(taObj, preferredSemId = 0) {
+    const sems = Array.isArray(taObj?.semesters) ? taObj.semesters : [];
+    if (sems.length === 0) return 0;
+    if (preferredSemId > 0) {
+      const match = sems.find((s) => Number(s.id) === Number(preferredSemId));
+      if (match) return Number(match.id);
+    }
+    const activeSem = sems.find((s) => s.status_aktif);
+    return Number((activeSem || sems[0]).id);
   }
 
   async function loadSekolah() {
@@ -116,11 +159,13 @@
 
       const params = new URLSearchParams(window.location.search);
       const queryTaId = Number(params.get('tahun_ajaran_id') || 0);
+      const querySemId = Number(params.get('semester_id') || 0);
       const matchedTa = tahunAjaranList.find((t) => Number(t.id) === queryTaId);
       const activeTa = tahunAjaranList.find((t) => t.status === 'Active');
       const preferredTa = matchedTa || activeTa || tahunAjaranList[0];
       if (preferredTa) {
         selectedTaId = Number(preferredTa.id);
+        selectedSemesterId = pickDefaultSemesterId(preferredTa, querySemId);
       }
 
       const querySid = Number(params.get('sekolah_id') || 0);
@@ -128,7 +173,7 @@
       const preferred = matchedQuery || rows.find(hasPaketAlquran) || rows[0];
       if (preferred) {
         selectedSekolahId = Number(preferred.id);
-        await loadSchoolConfig(selectedSekolahId, selectedTaId);
+        await loadSchoolConfig(selectedSekolahId, selectedTaId, selectedSemesterId);
       }
     } catch {
       loadError = 'Gagal terhubung ke server.';
@@ -137,13 +182,16 @@
     }
   }
 
-  async function loadSchoolConfig(sid, taId = selectedTaId) {
+  async function loadSchoolConfig(sid, taId = selectedTaId, semId = selectedSemesterId) {
     if (!sid) return;
     loadingConfig = true;
     loadError = '';
     try {
-      const taQuery = Number(taId) > 0 ? `?tahun_ajaran_id=${Number(taId)}` : '';
-      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sid}/tahfiz/indikator${taQuery}`, {
+      const parts = [];
+      if (Number(taId) > 0) parts.push(`tahun_ajaran_id=${Number(taId)}`);
+      if (Number(semId) > 0) parts.push(`semester_id=${Number(semId)}`);
+      const qStr = parts.join('&');
+      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sid}/tahfiz/indikator${qStr ? `?${qStr}` : ''}`, {
         credentials: 'include'
       });
       if (!res.ok) {
@@ -154,10 +202,20 @@
       if (Number(data?.tahun_ajaran_id) > 0 && !Number(taId)) {
         selectedTaId = Number(data.tahun_ajaran_id);
       }
+      if (Number(data?.semester_id) > 0 && !Number(semId)) {
+        selectedSemesterId = Number(data.semester_id);
+      }
       indikators = Array.isArray(data?.indikator) ? data.indikator : [];
+      const nextDrafts = {};
+      for (const item of indikators) {
+        nextDrafts[item.id] = Number(item.bobot_persen ?? 0);
+      }
+      tahfizBobotDrafts = nextDrafts;
       isConfigured = Boolean(data?.is_configured ?? (indikators.length > 0));
       availableSourceYears = Array.isArray(data?.available_source_years) ? data.available_source_years : [];
-      copySourceTaId = availableSourceYears.length > 0 ? Number(availableSourceYears[0].tahun_ajaran_id) : 0;
+      copySourceKey = availableSourceYears.length > 0
+        ? `${availableSourceYears[0].tahun_ajaran_id}:${availableSourceYears[0].semester_id || 0}`
+        : '';
       totalMaksPerMateri = Number(data?.total_skor_maks_per_materi || 0);
       aktifSambungAyat = Boolean(data?.aktif_sambung_ayat);
       tahsinSkorMin = Number(data?.tahsin_skor_min || 1);
@@ -170,37 +228,57 @@
     }
   }
 
+  function syncUrlPeriod(sid, taId, semId) {
+    const url = new URL(window.location.href);
+    if (Number(sid) > 0) url.searchParams.set('sekolah_id', String(Number(sid)));
+    if (Number(taId) > 0) url.searchParams.set('tahun_ajaran_id', String(Number(taId)));
+    if (Number(semId) > 0) {
+      url.searchParams.set('semester_id', String(Number(semId)));
+    } else {
+      url.searchParams.delete('semester_id');
+    }
+    window.history.replaceState({}, '', url.toString());
+  }
+
   async function selectSekolah(sid) {
     if (Number(sid) === Number(selectedSekolahId)) return;
     selectedSekolahId = Number(sid);
-    const url = new URL(window.location.href);
-    url.searchParams.set('sekolah_id', String(sid));
-    if (Number(selectedTaId) > 0) {
-      url.searchParams.set('tahun_ajaran_id', String(selectedTaId));
-    }
-    window.history.replaceState({}, '', url.toString());
-    await loadSchoolConfig(selectedSekolahId, selectedTaId);
+    syncUrlPeriod(selectedSekolahId, selectedTaId, selectedSemesterId);
+    await loadSchoolConfig(selectedSekolahId, selectedTaId, selectedSemesterId);
   }
 
   async function selectTahunAjaran(taId) {
     const nextId = Number(taId);
     if (!nextId || nextId === Number(selectedTaId)) return;
     selectedTaId = nextId;
-    const url = new URL(window.location.href);
-    if (Number(selectedSekolahId) > 0) {
-      url.searchParams.set('sekolah_id', String(selectedSekolahId));
-    }
-    url.searchParams.set('tahun_ajaran_id', String(nextId));
-    window.history.replaceState({}, '', url.toString());
-    await loadSchoolConfig(selectedSekolahId, selectedTaId);
+    const nextTaObj = tahunAjaranList.find((t) => Number(t.id) === nextId);
+    selectedSemesterId = pickDefaultSemesterId(nextTaObj, 0);
+    syncUrlPeriod(selectedSekolahId, selectedTaId, selectedSemesterId);
+    await loadSchoolConfig(selectedSekolahId, selectedTaId, selectedSemesterId);
+  }
+
+  async function selectSemester(semId) {
+    const nextSemId = Number(semId);
+    if (!nextSemId || nextSemId === Number(selectedSemesterId)) return;
+    selectedSemesterId = nextSemId;
+    syncUrlPeriod(selectedSekolahId, selectedTaId, selectedSemesterId);
+    await loadSchoolConfig(selectedSekolahId, selectedTaId, selectedSemesterId);
   }
 
   async function copyFromSourceYear() {
-    if (!selectedSekolahId || !selectedTaId || !copySourceTaId) return;
-    const srcObj = availableSourceYears.find((y) => Number(y.tahun_ajaran_id) === Number(copySourceTaId));
+    if (!selectedSekolahId || !selectedTaId || !copySourceKey) return;
+    const [srcTaStr, srcSemStr] = String(copySourceKey).split(':');
+    const srcTaId = Number(srcTaStr || 0);
+    const srcSemId = Number(srcSemStr || 0);
+    if (!srcTaId) return;
+    const srcObj = availableSourceYears.find(
+      (y) => Number(y.tahun_ajaran_id) === srcTaId && Number(y.semester_id || 0) === srcSemId
+    );
+    const srcLabel = `${srcObj?.nama_tahun || ''}${srcObj?.tipe_semester ? ` - Semester ${srcObj.tipe_semester}` : ''}`;
+    const targetLabel = `${selectedTahunObj?.nama_tahun || ''}${selectedSemesterObj?.tipe_semester ? ` - Semester ${selectedSemesterObj.tipe_semester}` : ''}`;
     const ok = await modalStore.show({
-      title: `Salin Konfigurasi dari Tahun ${srcObj?.nama_tahun || ''}?`,
-      message: `Seluruh pengaturan Al-Qur'an (Indikator Tahfiz/Tasmi, Sambung Ayat, Skala Tahsin, Target Lulus Sekolah, Kriteria Predikat, Jilid/Indikator Tahsin, dan Materi Surah) akan disalin ke Tahun Ajaran ${selectedTahunObj?.nama_tahun || ''} untuk unit ${selectedSekolah?.nama_sekolah || ''}. Perubahan di tahun baru nanti tidak akan mengubah tahun sebelumnya.`,
+      title: `Salin Konfigurasi dari ${srcLabel}?`,
+      message: `Seluruh pengaturan Al-Qur'an (Indikator & Bobot Tahfiz/Tasmi, Sambung Ayat, Skala & Bobot Tahsin, Target Lulus Sekolah, Kriteria Predikat, dan Materi Surah) akan disalin ke ${targetLabel} untuk unit ${selectedSekolah?.nama_sekolah || ''}. Perubahan di periode baru tidak akan mengubah periode sebelumnya.`,
       confirmText: 'Ya, Salin Sekarang',
       cancelText: 'Batal'
     });
@@ -213,17 +291,19 @@
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
-          source_tahun_ajaran_id: Number(copySourceTaId),
+          source_tahun_ajaran_id: srcTaId,
+          source_semester_id: srcSemId > 0 ? srcSemId : undefined,
           target_tahun_ajaran_id: Number(selectedTaId),
+          target_semester_id: Number(selectedSemesterId) > 0 ? Number(selectedSemesterId) : undefined,
           replace_existing: false
         })
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(body.message || 'Gagal menyalin konfigurasi antar tahun ajaran.');
+        throw new Error(body.message || 'Gagal menyalin konfigurasi antar periode.');
       }
-      toastStore.show(body.message || 'Konfigurasi berhasil disalin ke Tahun Ajaran ini', 'success');
-      await loadSchoolConfig(selectedSekolahId, selectedTaId);
+      toastStore.show(body.message || 'Konfigurasi berhasil disalin ke periode ini', 'success');
+      await loadSchoolConfig(selectedSekolahId, selectedTaId, selectedSemesterId);
     } catch (err) {
       toastStore.show(err.message, 'error');
     } finally {
@@ -233,9 +313,10 @@
 
   async function applyDefaultTemplateYear() {
     if (!selectedSekolahId || !selectedTaId) return;
+    const targetLabel = `${selectedTahunObj?.nama_tahun || ''}${selectedSemesterObj?.tipe_semester ? ` - Semester ${selectedSemesterObj.tipe_semester}` : ''}`;
     const ok = await modalStore.show({
-      title: `Gunakan Template Standar untuk ${selectedTahunObj?.nama_tahun || ''}?`,
-      message: `Menginisialisasi Indikator standar unit ${selectedSekolah?.jenjang || ''}, 30 Juz Materi Surah, Kriteria Kelulusan, dan Template Iqro 1–6 pada Tahun Ajaran ${selectedTahunObj?.nama_tahun || ''}.`,
+      title: `Gunakan Template Standar untuk ${targetLabel}?`,
+      message: `Menginisialisasi Indikator & Bobot standar unit ${selectedSekolah?.jenjang || ''}, 30 Juz Materi Surah, Kriteria Kelulusan, dan Template Iqro 1–6 pada periode ${targetLabel}.`,
       confirmText: 'Ya, Terapkan Template',
       cancelText: 'Batal'
     });
@@ -248,7 +329,8 @@
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
-          tahun_ajaran_id: Number(selectedTaId)
+          tahun_ajaran_id: Number(selectedTaId),
+          semester_id: Number(selectedSemesterId) > 0 ? Number(selectedSemesterId) : undefined
         })
       });
       const body = await res.json().catch(() => ({}));
@@ -256,7 +338,7 @@
         throw new Error(body.message || 'Gagal menerapkan template standar.');
       }
       toastStore.show(body.message || 'Template standar berhasil diterapkan', 'success');
-      await loadSchoolConfig(selectedSekolahId, selectedTaId);
+      await loadSchoolConfig(selectedSekolahId, selectedTaId, selectedSemesterId);
     } catch (err) {
       toastStore.show(err.message, 'error');
     } finally {
@@ -273,6 +355,7 @@
       nama: '',
       skor_min: 0,
       skor_maks: typicalMax,
+      bobot_persen: 0,
       urutan: nextUrutan,
       aktif: true
     };
@@ -286,6 +369,7 @@
       nama: item.nama || '',
       skor_min: Number(item.skor_min ?? 0),
       skor_maks: Number(item.skor_maks ?? 100),
+      bobot_persen: Number(item.bobot_persen ?? 0),
       urutan: Number(item.urutan ?? 1),
       aktif: Boolean(item.aktif)
     };
@@ -317,9 +401,11 @@
         credentials: 'include',
         body: JSON.stringify({
           tahun_ajaran_id: Number(selectedTaId) || undefined,
+          semester_id: Number(selectedSemesterId) > 0 ? Number(selectedSemesterId) : undefined,
           nama: namaTrimmed,
           skor_min: sMin,
           skor_maks: sMax,
+          bobot_persen: Number(formIndikator.bobot_persen) || 0,
           urutan: Number(formIndikator.urutan) || 1,
           aktif: Boolean(formIndikator.aktif)
         })
@@ -333,11 +419,50 @@
         'success'
       );
       showModal = false;
-      await loadSchoolConfig(selectedSekolahId, selectedTaId);
+      await loadSchoolConfig(selectedSekolahId, selectedTaId, selectedSemesterId);
     } catch (err) {
       toastStore.show(err.message, 'error');
     } finally {
       savingIndikator = false;
+    }
+  }
+
+  async function submitTahfizBobot(autoBalance = false) {
+    if (!selectedSekolahId || activeIndikators.length === 0) return;
+    if (!autoBalance && !tahfizBobotValid) {
+      toastStore.show(`Total bobot indikator aktif harus tepat 100% (saat ini ${activeTahfizBobotTotal}%)`, 'error');
+      return;
+    }
+    savingTahfizBobot = true;
+    try {
+      const weights = indikators.map((item) => ({
+        id: item.id,
+        bobot_persen: item.aktif ? Number(tahfizBobotDrafts[item.id] ?? item.bobot_persen ?? 0) : 0
+      }));
+      const res = await fetch(`${apiUrl}/api/sekolah/${selectedSekolahId}/tahfiz/indikator/bobot`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          tahun_ajaran_id: Number(selectedTaId) || undefined,
+          semester_id: Number(selectedSemesterId) > 0 ? Number(selectedSemesterId) : undefined,
+          auto_balance: autoBalance,
+          weights
+        })
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(body.message || 'Gagal menyimpan bobot indikator Tahfiz');
+      }
+      toastStore.show(
+        autoBalance ? 'Bobot indikator berhasil dibagi rata 100%' : 'Bobot indikator Tahfiz/Tasmi\' berhasil disimpan',
+        'success'
+      );
+      await loadSchoolConfig(selectedSekolahId, selectedTaId, selectedSemesterId);
+    } catch (err) {
+      toastStore.show(err.message, 'error');
+    } finally {
+      savingTahfizBobot = false;
     }
   }
 
@@ -355,6 +480,7 @@
           nama: item.nama,
           skor_min: Number(item.skor_min ?? 0),
           skor_maks: Number(item.skor_maks ?? 100),
+          bobot_persen: !item.aktif ? Number(tahfizBobotDrafts[item.id] ?? item.bobot_persen ?? 0) : 0,
           urutan: Number(item.urutan ?? 1),
           aktif: !item.aktif
         })
@@ -367,7 +493,7 @@
         `Indikator "${item.nama}" ${!item.aktif ? 'diaktifkan' : 'dinonaktifkan'}`,
         'success'
       );
-      await loadSchoolConfig(selectedSekolahId, selectedTaId);
+      await loadSchoolConfig(selectedSekolahId, selectedTaId, selectedSemesterId);
     } catch (err) {
       toastStore.show(err.message, 'error');
     }
@@ -398,7 +524,7 @@
         throw new Error(body.message || 'Gagal menghapus indikator');
       }
       toastStore.show('Indikator berhasil dihapus (riwayat nilai lama tetap utuh)', 'success');
-      await loadSchoolConfig(selectedSekolahId, selectedTaId);
+      await loadSchoolConfig(selectedSekolahId, selectedTaId, selectedSemesterId);
     } catch (err) {
       toastStore.show(err.message, 'error');
     } finally {
@@ -423,6 +549,7 @@
         credentials: 'include',
         body: JSON.stringify({
           tahun_ajaran_id: Number(selectedTaId) || undefined,
+          semester_id: Number(selectedSemesterId) > 0 ? Number(selectedSemesterId) : undefined,
           aktif_sambung_ayat: Boolean(aktifSambungAyat),
           tahsin_skor_min: minVal,
           tahsin_skor_maks: maxVal
@@ -433,7 +560,7 @@
         throw new Error(body.message || 'Gagal menyimpan pengaturan unit Al-Qur\'an');
       }
       toastStore.show('Pengaturan Sambung Ayat & Skala Tahsin berhasil disimpan', 'success');
-      await loadSchoolConfig(selectedSekolahId, selectedTaId);
+      await loadSchoolConfig(selectedSekolahId, selectedTaId, selectedSemesterId);
     } catch (err) {
       toastStore.show(err.message, 'error');
     } finally {
@@ -465,7 +592,7 @@
     </div>
     {#if selectedSekolah}
       <a
-        href="/guru/konfigurasi?sekolah_id={selectedSekolah.id}{selectedTaId ? `&tahun_ajaran_id=${selectedTaId}` : ''}"
+        href="/guru/konfigurasi?sekolah_id={selectedSekolah.id}{selectedTaId ? `&tahun_ajaran_id=${selectedTaId}` : ''}{selectedSemesterId ? `&semester_id=${selectedSemesterId}` : ''}"
         class="btn-outline-link"
       >
         <Icon name="bookOpen" size={16} />
@@ -505,13 +632,13 @@
       {/each}
     </div>
 
-    <!-- Pemilih Tahun Ajaran -->
+    <!-- Pemilih Tahun Ajaran & Semester -->
     {#if tahunAjaranList.length > 0}
       <div class="year-bar">
         <div class="year-select-wrap">
           <label for="ta-select" class="year-label">
             <Icon name="calendar" size={16} />
-            Tahun Ajaran Konfigurasi:
+            Periode Konfigurasi:
           </label>
           <select
             id="ta-select"
@@ -525,6 +652,21 @@
               </option>
             {/each}
           </select>
+          {#if availableSemesters.length > 0}
+            <select
+              id="sem-select"
+              aria-label="Semester Konfigurasi"
+              class="year-select"
+              value={selectedSemesterId}
+              onchange={(e) => selectSemester(e.currentTarget.value)}
+            >
+              {#each availableSemesters as sem (sem.id)}
+                <option value={sem.id}>
+                  Semester {sem.tipe_semester}{sem.status_aktif ? ' (Aktif)' : ''}
+                </option>
+              {/each}
+            </select>
+          {/if}
         </div>
         <div class="year-status-wrap">
           {#if isConfigured && indikators.length > 0}
@@ -543,7 +685,7 @@
     {#if loadingConfig}
       <div class="card loading-box">Memuat konfigurasi unit...</div>
     {:else}
-      <!-- Onboarding Tahun Baru Belum Dikonfigurasi (Eksplisit Salin vs Template Standar) -->
+      <!-- Onboarding Periode Baru Belum Dikonfigurasi (Eksplisit Salin vs Template Standar) -->
       {#if !isConfigured && indikators.length === 0}
         <div class="unconfigured-card">
           <div class="unconf-head">
@@ -551,9 +693,11 @@
               <Icon name="alertTriangle" size={22} />
             </div>
             <div>
-              <h3>Tahun Ajaran {selectedTahunObj?.nama_tahun || ''} Belum Memiliki Konfigurasi Al-Qur'an</h3>
+              <h3>
+                {selectedTahunObj?.nama_tahun || ''} {selectedSemesterObj?.tipe_semester ? `— Semester ${selectedSemesterObj.tipe_semester}` : ''} Belum Memiliki Konfigurasi Al-Qur'an
+              </h3>
               <p>
-                Sistem <strong>tidak menyalin indikator secara otomatis</strong> dari tahun sebelumnya agar Anda sadar bahwa standar tahun {selectedTahunObj?.nama_tahun || ''} bisa disusun baru atau disalin eksplisit. Mengubah tahun ini tidak akan merusak nilai & indikator tahun ajaran lama.
+                Sistem <strong>tidak menyalin indikator secara otomatis</strong> antar semester/tahun agar Anda bisa menetapkan kebijakan penilaian baru atau menyalin secara sadar dari periode sebelumnya tanpa merusak data lama.
               </p>
             </div>
           </div>
@@ -561,23 +705,23 @@
           <div class="unconf-actions">
             {#if availableSourceYears.length > 0}
               <div class="copy-box">
-                <label for="copy-source-ta" class="copy-label">Salin penuh dari Tahun Sebelumnya:</label>
+                <label for="copy-source-ta" class="copy-label">Salin penuh dari Periode Sebelumnya:</label>
                 <div class="copy-row">
-                  <select id="copy-source-ta" class="year-select" bind:value={copySourceTaId}>
-                    {#each availableSourceYears as src (src.tahun_ajaran_id)}
-                      <option value={src.tahun_ajaran_id}>
-                        {src.nama_tahun} ({src.indikator_count} Indikator Tahfiz • {src.tahsin_indikator_count} Ind. Tahsin)
+                  <select id="copy-source-ta" class="year-select" bind:value={copySourceKey}>
+                    {#each availableSourceYears as src (`${src.tahun_ajaran_id}:${src.semester_id || 0}`)}
+                      <option value={`${src.tahun_ajaran_id}:${src.semester_id || 0}`}>
+                        {src.nama_tahun}{src.tipe_semester ? ` - ${src.tipe_semester}` : ''} ({src.indikator_count} Ind. Tahfiz • {src.tahsin_indikator_count} Ind. Tahsin)
                       </option>
                     {/each}
                   </select>
                   <button
                     type="button"
                     class="btn-primary"
-                    disabled={copyingConfig || applyingTemplate || !copySourceTaId}
+                    disabled={copyingConfig || applyingTemplate || !copySourceKey}
                     onclick={copyFromSourceYear}
                   >
                     <Icon name="save" size={15} />
-                    {copyingConfig ? 'Menyalin...' : 'Salin dari Tahun Ini'}
+                    {copyingConfig ? 'Menyalin...' : 'Salin dari Periode Ini'}
                   </button>
                 </div>
               </div>
@@ -609,11 +753,11 @@
         </div>
         <div class="banner-content">
           <div class="banner-title">
-            Perlindungan Riwayat Nilai Aktif — Total {stats.total} Siswa Terdata pada Unit Ini
+            Perlindungan Riwayat Nilai Aktif — Total {stats.total} Siswa Terdata pada Periode Ini
           </div>
           <p class="banner-desc">
-            Data saat ini: <strong>{stats.tahfiz} siswa Tahfiz</strong>, <strong>{stats.tasmi} siswa Tasmi'</strong>, dan <strong>{stats.tahsin} siswa Tahsin</strong>.
-            Setiap surah menyimpan snapshot indikatornya saat dinilai. Mengubah nama/bobot atau menambah indikator <strong>hanya berlaku untuk input berikutnya</strong> dan tidak merusak nilai rapor siswa sebelumnya (normalisasi otomatis ke skala 0–100).
+            Data periode ini: <strong>{stats.tahfiz} siswa Tahfiz</strong>, <strong>{stats.tasmi} siswa Tasmi'</strong>, dan <strong>{stats.tahsin} siswa Tahsin</strong>.
+            Setiap periode menyimpan salinan konfigurasi sendiri. Mengatur ulang skala atau bobot persen pada periode ini <strong>tidak memengaruhi semester/tahun ajaran lainnya</strong>.
           </p>
         </div>
       </div>
@@ -624,7 +768,7 @@
           <div>
             <h2>Indikator Penilaian Tahfiz, Lulus Sekolah & Tasmi'</h2>
             <p class="card-sub">
-              Skor maksimal sekaligus berfungsi sebagai <strong>bobot otomatis</strong> terhadap normalisasi nilai akhir 0–100.
+              Guru cukup mengetik angka sesuai <strong>Skor Min–Maks</strong> (mis. 0–5 atau 0–100); hasil akhir dinormalisasi otomatis ke <strong>0–100</strong> berdasarkan <strong>Bobot (%)</strong> manual berikut.
             </p>
           </div>
           <div class="header-right">
@@ -632,10 +776,27 @@
               <span class="stat-pill">
                 Aktif: <strong>{activeIndikators.length}</strong> indikator
               </span>
-              <span class="stat-pill accent">
-                Total Maks / Surah: <strong>{totalMaksPerMateri} poin</strong>
+              <span class="stat-pill {tahfizBobotValid ? 'accent' : 'warn'}">
+                Total Bobot Aktif: <strong>{activeTahfizBobotTotal.toFixed(2)}%</strong>
               </span>
             </div>
+            <button
+              type="button"
+              class="btn-secondary"
+              disabled={savingTahfizBobot || activeIndikators.length === 0}
+              onclick={() => submitTahfizBobot(true)}
+            >
+              Bagi Rata 100%
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              disabled={savingTahfizBobot || !tahfizBobotValid}
+              onclick={() => submitTahfizBobot(false)}
+            >
+              <Icon name="save" size={15} />
+              {savingTahfizBobot ? 'Menyimpan...' : 'Simpan Bobot (%)'}
+            </button>
             <button type="button" class="btn-primary" onclick={openCreateModal}>
               <Icon name="plus" size={16} />
               Tambah Indikator
@@ -650,7 +811,7 @@
                 <th style="width: 72px;">Urutan</th>
                 <th>Nama Indikator</th>
                 <th>Skor Min – Maks</th>
-                <th style="width: 220px;">Bobot Relatif</th>
+                <th style="width: 240px;">Bobot Penilaian (%)</th>
                 <th style="width: 120px;">Status</th>
                 <th style="width: 170px; text-align: right;">Aksi</th>
               </tr>
@@ -670,12 +831,26 @@
                     {#if item.aktif}
                       <div class="weight-cell">
                         <div class="weight-bar-bg">
-                          <div class="weight-bar-fill" style="width: {calcWeightPct(item)}%"></div>
+                          <div class="weight-bar-fill" style="width: {Math.min(100, Number(calcWeightPct(item)))}%"></div>
                         </div>
-                        <span class="weight-text">{calcWeightPct(item)}%</span>
+                        <div class="bobot-inline-wrap">
+                          <input
+                            type="number"
+                            class="bobot-inline-input"
+                            min="0"
+                            max="100"
+                            step="0.01"
+                            aria-label={`Bobot ${item.nama}`}
+                            value={tahfizBobotDrafts[item.id] ?? item.bobot_persen ?? 0}
+                            oninput={(e) => {
+                              tahfizBobotDrafts = { ...tahfizBobotDrafts, [item.id]: Number(e.currentTarget.value) };
+                            }}
+                          />
+                          <span class="weight-pct-sym">%</span>
+                        </div>
                       </div>
                     {:else}
-                      <span class="muted-small">Tidak dihitung</span>
+                      <span class="muted-small">Tidak dihitung (0%)</span>
                     {/if}
                   </td>
                   <td>
@@ -708,7 +883,7 @@
                 </tr>
               {:else}
                 <tr>
-                  <td colspan="6" class="empty-cell">Belum ada indikator terdaftar pada unit sekolah ini.</td>
+                  <td colspan="6" class="empty-cell">Belum ada indikator terdaftar pada periode ini.</td>
                 </tr>
               {/each}
             </tbody>
@@ -720,8 +895,10 @@
       <section class="card section-card">
         <div class="card-header-flex">
           <div>
-            <h2>Pengaturan Sambung Ayat & Skala Nilai Tahsin</h2>
-            <p class="card-sub">Menggantikan pembedaan V1/V2 secara terpusat untuk unit {selectedSekolah?.nama_sekolah || ''}.</p>
+            <h2>Pengaturan Sambung Ayat & Skala Input Tahsin</h2>
+            <p class="card-sub">
+              Skala input guru Tahsin ({tahsinSkorMin}–{tahsinSkorMaks}); seluruh nilai akhir Tahsin dinormalisasi otomatis ke skala <strong>0–100</strong> dan menggunakan <strong>predikat Arab Al-Qur'an</strong>.
+            </p>
           </div>
         </div>
 
@@ -775,6 +952,21 @@
           </div>
         </form>
       </section>
+
+      <!-- Bagian 3: Bobot & Indikator Tahsin (Iqro 1–6) -->
+      {#if selectedSekolahId}
+        <section class="card section-card">
+          <TahsinTab
+            sekolahId={selectedSekolahId}
+            tahunAjaranId={selectedTaId}
+            semesterId={selectedSemesterId}
+            {tahsinSkorMin}
+            {tahsinSkorMaks}
+            isAdmin={true}
+            showAdminScaleLink={false}
+          />
+        </section>
+      {/if}
     {/if}
   {/if}
 </div>
@@ -807,26 +999,31 @@
 
           <div class="two-cols">
             <div class="field">
-              <label for="ind-min">Skor Minimal</label>
+              <label for="ind-min">Skor Minimal (Input Guru)</label>
               <input id="ind-min" type="number" min="0" bind:value={formIndikator.skor_min} required />
             </div>
             <div class="field">
-              <label for="ind-maks">Skor Maksimal / Bobot Poin</label>
+              <label for="ind-maks">Skor Maksimal (Input Guru)</label>
               <input id="ind-maks" type="number" min="1" bind:value={formIndikator.skor_maks} required />
             </div>
           </div>
 
           <div class="two-cols">
             <div class="field">
+              <label for="ind-bobot">Bobot Penilaian (%)</label>
+              <input id="ind-bobot" type="number" min="0" max="100" step="0.01" bind:value={formIndikator.bobot_persen} />
+            </div>
+            <div class="field">
               <label for="ind-urutan">Urutan Tampil</label>
               <input id="ind-urutan" type="number" min="1" bind:value={formIndikator.urutan} required />
             </div>
-            <div class="field checkbox-field">
-              <label class="check-row">
-                <input type="checkbox" bind:checked={formIndikator.aktif} />
-                <span>Indikator Aktif</span>
-              </label>
-            </div>
+          </div>
+
+          <div class="field checkbox-field">
+            <label class="check-row">
+              <input type="checkbox" bind:checked={formIndikator.aktif} />
+              <span>Indikator Aktif</span>
+            </label>
           </div>
 
           <div class="preview-box">
@@ -1475,5 +1672,31 @@
     display: flex;
     flex-wrap: wrap;
     gap: 0.65rem;
+  }
+  .stat-pill.warn {
+    background: #fef3c7;
+    color: #92400e;
+    border-color: #fcd34d;
+  }
+  .bobot-inline-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  .bobot-inline-input {
+    width: 68px;
+    padding: 0.28rem 0.4rem;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    text-align: right;
+    color: #0f172a;
+    background: #ffffff;
+  }
+  .weight-pct-sym {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: #0f766e;
   }
 </style>

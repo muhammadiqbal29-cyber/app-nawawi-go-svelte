@@ -47,17 +47,22 @@ export async function fetchTahfizMasterConfig({
   apiUrl,
   sekolahId,
   tahunAjaranId,
+  semesterId = 0,
   isKelulusanMateri = false
 }) {
   const taScope = tahunAjaranId || 'active';
-  const taQuery = tahunAjaranId ? `&tahun_ajaran_id=${tahunAjaranId}` : '';
+  const semScope = semesterId || 'active';
+  const periodQsParts = [];
+  if (tahunAjaranId) periodQsParts.push(`tahun_ajaran_id=${tahunAjaranId}`);
+  if (semesterId) periodQsParts.push(`semester_id=${semesterId}`);
+  const periodQs = periodQsParts.length > 0 ? `&${periodQsParts.join('&')}` : '';
   const materiUrl = isKelulusanMateri
-    ? `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz?jenis_penilaian=kelulusan${taQuery}`
-    : `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz${tahunAjaranId ? `?tahun_ajaran_id=${tahunAjaranId}` : ''}`;
-  const indUrl = `${apiUrl}/api/guru/sekolah/${sekolahId}/tahfiz/indikator?aktif=true${taQuery}`;
+    ? `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz?jenis_penilaian=kelulusan${periodQs}`
+    : `${apiUrl}/api/guru/sekolah/${sekolahId}/materi-tahfiz${periodQsParts.length > 0 ? `?${periodQsParts.join('&')}` : ''}`;
+  const indUrl = `${apiUrl}/api/guru/sekolah/${sekolahId}/tahfiz/indikator?aktif=true${periodQs}`;
 
-  const materiKey = `${apiUrl}|${sekolahId}|${taScope}|${isKelulusanMateri ? 'kelulusan' : 'semester'}`;
-  const indKey = `${apiUrl}|${sekolahId}|${taScope}`;
+  const materiKey = `${apiUrl}|${sekolahId}|${taScope}|${semScope}|${isKelulusanMateri ? 'kelulusan' : 'semester'}`;
+  const indKey = `${apiUrl}|${sekolahId}|${taScope}|${semScope}`;
 
   const [materiResult, indResult] = await Promise.all([
     fetchWithInflight(
@@ -99,11 +104,13 @@ export function peekTahfizMasterConfig({
   apiUrl,
   sekolahId,
   tahunAjaranId,
+  semesterId = 0,
   isKelulusanMateri = false
 }) {
   const taScope = tahunAjaranId || 'active';
-  const materiKey = `${apiUrl}|${sekolahId}|${taScope}|${isKelulusanMateri ? 'kelulusan' : 'semester'}`;
-  const indKey = `${apiUrl}|${sekolahId}|${taScope}`;
+  const semScope = semesterId || 'active';
+  const materiKey = `${apiUrl}|${sekolahId}|${taScope}|${semScope}|${isKelulusanMateri ? 'kelulusan' : 'semester'}`;
+  const indKey = `${apiUrl}|${sekolahId}|${taScope}|${semScope}`;
   return {
     materiData: getFreshCached(materiCache, materiKey),
     indData: getFreshCached(indikatorCache, indKey)
@@ -114,18 +121,20 @@ export function primeTahfizMasterConfig({
   apiUrl,
   sekolahId,
   tahunAjaranId,
+  semesterId = 0,
   isKelulusanMateri = false,
   materiData = null,
   indData = null
 }) {
   const taScope = tahunAjaranId || 'active';
+  const semScope = semesterId || 'active';
   const now = Date.now();
   if (Array.isArray(materiData) && materiData.length > 0) {
-    const materiKey = `${apiUrl}|${sekolahId}|${taScope}|${isKelulusanMateri ? 'kelulusan' : 'semester'}`;
+    const materiKey = `${apiUrl}|${sekolahId}|${taScope}|${semScope}|${isKelulusanMateri ? 'kelulusan' : 'semester'}`;
     materiCache.set(materiKey, { data: materiData, ts: now });
   }
   if (indData && indData.is_configured !== false && Array.isArray(indData.indikator)) {
-    const indKey = `${apiUrl}|${sekolahId}|${taScope}`;
+    const indKey = `${apiUrl}|${sekolahId}|${taScope}|${semScope}`;
     indikatorCache.set(indKey, { data: indData, ts: now });
   }
 }

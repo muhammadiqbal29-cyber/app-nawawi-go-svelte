@@ -1,3 +1,5 @@
+import { computeTahsinRaporSummary } from './raporUtils.js';
+
 /**
  * Utility helpers for standardizing /guru/rapor/* student selection pages.
  */
@@ -186,18 +188,14 @@ export async function fetchTahsinStatusMap(apiUrl, kelas, state) {
     if (!siswaId || !hasTahsinSingleData(item)) continue;
 
     const currentInd = (item.indikator_list || []).filter((ind) => ind.jilid === header.jilid);
-    let avg = header.nilai_akhir ?? 0;
-    if (currentInd.length > 0 && details.length > 0) {
-      const detailMap = {};
-      for (const d of details) {
-        detailMap[d.kode] = d.nilai;
-      }
-      const totalPoin = currentInd.reduce((sum, ind) => {
-        const val = detailMap[ind.kode];
-        return sum + (val !== undefined && val !== null ? Number(val) : 0);
-      }, 0);
-      avg = totalPoin / currentInd.length;
-    }
+    const summary = computeTahsinRaporSummary({
+      indikators: currentInd,
+      details,
+      nilaiHeader: header,
+      kriteriaPenilaian: item?.kriteria_penilaian || [],
+      skorMaks: item?.skor_maks
+    });
+    const avg = summary.nilaiAkhir;
 
     map[siswaId] = {
       primary: header.jilid ? `Iqro ${header.jilid}` : 'Sudah Ujian',
@@ -379,6 +377,12 @@ export function createPrintMasalHrefBuilder(slug, extraParams = {}) {
     params.set('semester_id', String(state.activeSemesterId));
     return `/guru/rapor/${slug}/kelas/${kelas.id}/masal?${params.toString()}`;
   };
+}
+
+export function appendQueryParam(href, key, value) {
+  if (!href) return href;
+  const sep = href.includes('?') ? '&' : '?';
+  return `${href}${sep}${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`;
 }
 
 export function createSimpleSiswaHrefBuilder(slug) {

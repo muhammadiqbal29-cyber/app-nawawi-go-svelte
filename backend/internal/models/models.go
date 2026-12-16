@@ -63,6 +63,7 @@ type KonfigurasiNilaiTahfiz struct {
 	ID                    int       `gorm:"primaryKey;autoIncrement" json:"id"`
 	SekolahID             int       `gorm:"type:int(11);not null;index;uniqueIndex:idx_konfig_nilai_tahfiz" json:"sekolah_id"`
 	TahunAjaranID         int       `gorm:"not null;default:0;index;uniqueIndex:idx_konfig_nilai_tahfiz" json:"tahun_ajaran_id"`
+	SemesterID            int       `gorm:"not null;default:0;index;uniqueIndex:idx_konfig_nilai_tahfiz" json:"semester_id"`
 	JenisPenilaian        string    `gorm:"type:varchar(50);not null;default:'kelulusan';uniqueIndex:idx_konfig_nilai_tahfiz" json:"jenis_penilaian"`
 	Pembagi               int       `gorm:"type:int;not null;default:1" json:"pembagi"`
 	JuzKelulusan          string    `gorm:"type:varchar(255);not null;default:''" json:"juz_kelulusan"`
@@ -76,15 +77,17 @@ type KonfigurasiNilaiTahfiz struct {
 	UpdatedAt             time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"updated_at"`
 }
 
-// IndikatorTahfiz menyimpan master aspek penilaian Tahfiz & Tasmi' yang diatur Admin per sekolah dan tahun ajaran.
+// IndikatorTahfiz menyimpan master aspek penilaian Tahfiz & Tasmi' yang diatur Admin per sekolah, tahun ajaran, dan semester.
 type IndikatorTahfiz struct {
 	ID            int       `gorm:"primaryKey;autoIncrement" json:"id"`
 	SekolahID     int       `gorm:"not null;index;uniqueIndex:idx_indikator_tahfiz_kode" json:"sekolah_id"`
 	TahunAjaranID int       `gorm:"not null;default:0;index;uniqueIndex:idx_indikator_tahfiz_kode" json:"tahun_ajaran_id"`
+	SemesterID    int       `gorm:"not null;default:0;index;uniqueIndex:idx_indikator_tahfiz_kode" json:"semester_id"`
 	Kode          string    `gorm:"type:varchar(50);not null;uniqueIndex:idx_indikator_tahfiz_kode" json:"kode"`
 	Nama          string    `gorm:"type:varchar(100);not null" json:"nama"`
 	SkorMin       int       `gorm:"type:int;not null;default:0" json:"skor_min"`
 	SkorMaks      int       `gorm:"type:int;not null;default:100" json:"skor_maks"`
+	BobotPersen   float64   `gorm:"type:decimal(6,2);not null;default:0" json:"bobot_persen"`
 	Urutan        int       `gorm:"type:int;not null;default:0" json:"urutan"`
 	Aktif         bool      `gorm:"type:boolean;not null;default:true" json:"aktif"`
 	CreatedAt     time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
@@ -260,6 +263,7 @@ type NilaiTahfizDetailSkor struct {
 	NamaIndikator       string    `gorm:"type:varchar(100);not null" json:"nama_indikator"`
 	SkorMin             int       `gorm:"type:int;not null;default:0" json:"skor_min"`
 	SkorMaks            int       `gorm:"type:int;not null;default:100" json:"skor_maks"`
+	BobotPersen         float64   `gorm:"type:decimal(6,2);not null;default:0" json:"bobot_persen"`
 	Urutan              int       `gorm:"type:int;not null;default:0" json:"urutan"`
 	Skor                *int      `gorm:"type:int;default:null" json:"skor"`
 	CreatedAt           time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
@@ -367,6 +371,7 @@ type NilaiTasmiDetailSkor struct {
 	NamaIndikator      string    `gorm:"type:varchar(100);not null" json:"nama_indikator"`
 	SkorMin            int       `gorm:"type:int;not null;default:0" json:"skor_min"`
 	SkorMaks           int       `gorm:"type:int;not null;default:100" json:"skor_maks"`
+	BobotPersen        float64   `gorm:"type:decimal(6,2);not null;default:0" json:"bobot_persen"`
 	Urutan             int       `gorm:"type:int;not null;default:0" json:"urutan"`
 	Skor               *int      `gorm:"type:int;default:null" json:"skor"`
 	CreatedAt          time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
@@ -414,6 +419,7 @@ type MateriTahfiz struct {
 	ID            int       `gorm:"primaryKey;autoIncrement" json:"id"`
 	SekolahID     int       `gorm:"not null;index;uniqueIndex:idx_materi_tahfiz_scope" json:"sekolah_id"`
 	TahunAjaranID int       `gorm:"not null;default:0;index;uniqueIndex:idx_materi_tahfiz_scope" json:"tahun_ajaran_id"`
+	SemesterID    int       `gorm:"not null;default:0;index;uniqueIndex:idx_materi_tahfiz_scope" json:"semester_id"`
 	NamaMateri    string    `gorm:"type:varchar(150);not null;uniqueIndex:idx_materi_tahfiz_scope" json:"nama_materi"`
 	Juz           int       `gorm:"type:int;not null;default:0" json:"juz"`
 	Urutan        int       `gorm:"type:int;not null;default:0" json:"urutan"`
@@ -426,6 +432,7 @@ type JilidTahsin struct {
 	ID                int       `gorm:"primaryKey;autoIncrement" json:"id"`
 	SekolahID         int       `gorm:"not null;index;uniqueIndex:idx_jilid_tahsin_sekolah" json:"sekolah_id"`
 	TahunAjaranID     int       `gorm:"not null;default:0;index;uniqueIndex:idx_jilid_tahsin_sekolah" json:"tahun_ajaran_id"`
+	SemesterID        int       `gorm:"not null;default:0;index;uniqueIndex:idx_jilid_tahsin_sekolah" json:"semester_id"`
 	Jilid             int       `gorm:"not null;uniqueIndex:idx_jilid_tahsin_sekolah" json:"jilid"`
 	NamaJilid         string    `gorm:"type:varchar(50);not null" json:"nama_jilid"`
 	Fokus             string    `gorm:"type:varchar(255);not null;default:''" json:"fokus"`
@@ -439,9 +446,11 @@ type IndikatorTahsin struct {
 	ID            int       `gorm:"primaryKey;autoIncrement" json:"id"`
 	SekolahID     int       `gorm:"not null;index;uniqueIndex:idx_indikator_tahsin_kode" json:"sekolah_id"`
 	TahunAjaranID int       `gorm:"not null;default:0;index;uniqueIndex:idx_indikator_tahsin_kode" json:"tahun_ajaran_id"`
+	SemesterID    int       `gorm:"not null;default:0;index;uniqueIndex:idx_indikator_tahsin_kode" json:"semester_id"`
 	Jilid         int       `gorm:"not null;index" json:"jilid"`
 	Kode          string    `gorm:"type:varchar(30);not null;uniqueIndex:idx_indikator_tahsin_kode" json:"kode"`
 	Indikator     string    `gorm:"type:text;not null" json:"indikator"`
+	BobotPersen   float64   `gorm:"type:decimal(6,2);not null;default:0" json:"bobot_persen"`
 	Urutan        int       `gorm:"type:int;not null;default:0" json:"urutan"`
 	Aktif         bool      `gorm:"type:boolean;not null;default:true" json:"aktif"`
 	CreatedAt     time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
@@ -462,8 +471,9 @@ type NilaiTahsin struct {
 	JumlahIndikator int       `gorm:"type:int;not null;default:0" json:"jumlah_indikator"`
 	TotalPoin       int       `gorm:"type:int;not null;default:0" json:"total_poin"`
 	TotalMaksPoin   int       `gorm:"type:int;not null;default:0" json:"total_maks_poin"`
+	TotalBobot      float64   `gorm:"type:decimal(6,2);not null;default:0" json:"total_bobot"`
 	NilaiAkhir      float64   `gorm:"type:decimal(5,2);not null;default:0" json:"nilai_akhir"`
-	Predikat        string    `gorm:"type:varchar(20)" json:"predikat"`
+	Predikat        string    `gorm:"type:varchar(50)" json:"predikat"`
 	Catatan         string    `gorm:"type:text" json:"catatan"`
 	CreatedAt       time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
 	UpdatedAt       time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"updated_at"`
@@ -481,6 +491,7 @@ type NilaiTahsinDetail struct {
 	Urutan            int       `gorm:"type:int;not null;default:0" json:"urutan"`
 	SkorMin           int       `gorm:"type:int;not null;default:0" json:"skor_min"`
 	SkorMaks          int       `gorm:"type:int;not null;default:0" json:"skor_maks"`
+	BobotPersen       float64   `gorm:"type:decimal(6,2);not null;default:0" json:"bobot_persen"`
 	Nilai             *int      `gorm:"type:int;default:null" json:"nilai"`
 	CreatedAt         time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
 	UpdatedAt         time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"updated_at"`
@@ -710,6 +721,7 @@ type SetoranTahfizHarianSkor struct {
 	NamaIndikator         string    `gorm:"type:varchar(100);not null" json:"nama_indikator"`
 	SkorMin               int       `gorm:"type:int;not null;default:0" json:"skor_min"`
 	SkorMaks              int       `gorm:"type:int;not null;default:100" json:"skor_maks"`
+	BobotPersen           float64   `gorm:"type:decimal(6,2);not null;default:0" json:"bobot_persen"`
 	Urutan                int       `gorm:"type:int;not null;default:0" json:"urutan"`
 	Skor                  int       `gorm:"type:int;not null;default:0" json:"skor"`
 	CreatedAt             time.Time `gorm:"type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`

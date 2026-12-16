@@ -25,6 +25,7 @@ type SkorSnapshotSlot struct {
 	NamaIndikator string
 	SkorMin       int
 	SkorMaks      int
+	BobotPersen   float64
 	Urutan        int
 	Skor          *int
 }
@@ -48,22 +49,53 @@ type detailEvalResult struct {
 type detailHeaderInput struct {
 	TotalPoin     int
 	TotalMaksPoin int
+	NilaiPersen   float64
+	ExactPct      float64
 	StatusSetor   string
 }
 
 // ResolveSchoolAlquranConfig mengambil status sambung ayat dan skala nilai Tahsin aktif sekolah.
-func ResolveSchoolAlquranConfig(db *gorm.DB, sekolahID, taID int) (aktifSambungAyat bool, tahsinMin int, tahsinMaks int) {
-	return resolveSchoolAlquranConfig(db, sekolahID, taID)
+// Variadic periodIDs opsional menerima (taID) atau (taID, semID).
+func ResolveSchoolAlquranConfig(db *gorm.DB, sekolahID int, periodIDs ...int) (aktifSambungAyat bool, tahsinMin int, tahsinMaks int) {
+	taID := 0
+	if len(periodIDs) > 0 {
+		taID = periodIDs[0]
+	}
+	semID := 0
+	if len(periodIDs) > 1 {
+		semID = periodIDs[1]
+	} else if taID > 0 && db != nil {
+		semID = database.ResolveDefaultSemesterID(db, taID)
+	}
+	return resolveSchoolAlquranConfigForPeriod(db, sekolahID, taID, semID)
 }
 
 func resolveSchoolAlquranConfig(db *gorm.DB, sekolahID, taID int) (aktifSambungAyat bool, tahsinMin int, tahsinMaks int) {
+	return resolveSchoolAlquranConfigForPeriod(db, sekolahID, taID, database.ResolveDefaultSemesterID(db, taID))
+}
+
+func resolveSchoolAlquranConfigForPeriod(db *gorm.DB, sekolahID, taID, semID int) (aktifSambungAyat bool, tahsinMin int, tahsinMaks int) {
 	tahsinMin = 1
 	tahsinMaks = 100
 	if db == nil || sekolahID <= 0 {
 		return false, tahsinMin, tahsinMaks
 	}
 	var konfig models.KonfigurasiNilaiTahfiz
-	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ?", sekolahID, taID, JenisPenilaianKelulusan).First(&konfig).Error; err == nil {
+	q := db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ?", sekolahID, taID, JenisPenilaianKelulusan)
+	if semID > 0 {
+		if err := q.Where("semester_id = ?", semID).First(&konfig).Error; err == nil {
+			aktifSambungAyat = konfig.AktifSambungAyat
+			if konfig.TahsinSkorMin > 0 {
+				tahsinMin = konfig.TahsinSkorMin
+			}
+			if konfig.TahsinSkorMaks > tahsinMin {
+				tahsinMaks = konfig.TahsinSkorMaks
+			}
+			return aktifSambungAyat, tahsinMin, tahsinMaks
+		}
+	}
+	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ?", sekolahID, taID, JenisPenilaianKelulusan).
+		Order("semester_id DESC, id DESC").First(&konfig).Error; err == nil {
 		aktifSambungAyat = konfig.AktifSambungAyat
 		if konfig.TahsinSkorMin > 0 {
 			tahsinMin = konfig.TahsinSkorMin
@@ -99,13 +131,14 @@ func shouldUseV1FallbackDefaults(db *gorm.DB, sekolahID int, legacy legacySkorFi
 	return false
 }
 
-// loadActiveIndikatorsForSekolah memuat indikator aktif sekolah pada tahun ajaran tertentu, atau membuat bawaan hanya bila sekolah belum punya konfigurasi di tahun manapun.
-func loadActiveIndikatorsForSekolah(db *gorm.DB, sekolahID, taID int, fallbackV1 bool) ([]models.IndikatorTahfiz, error) {
+// loadActiveIndikatorsForSekolahPeriod memuat indikator aktif sekolah pada periode (taID, semID),
+// atau membuat bawaan hanya bila sekolah belum punya konfigurasi di periode manapun.
+func loadActiveIndikatorsForSekolahPeriod(db *gorm.DB, sekolahID, taID, semID int, fallbackV1 bool) ([]models.IndikatorTahfiz, error) {
 	if db == nil || sekolahID <= 0 {
 		return nil, errors.New("sekolah tidak valid")
 	}
 	var active []models.IndikatorTahfiz
-	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND aktif = ?", sekolahID, taID, true).
+	if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND aktif = ?", sekolahID, taID, semID, true).
 		Order("urutan ASC, id ASC").
 		Find(&active).Error; err != nil {
 		return nil, err
@@ -113,11 +146,23 @@ func loadActiveIndikatorsForSekolah(db *gorm.DB, sekolahID, taID int, fallbackV1
 	if len(active) > 0 {
 		return active, nil
 	}
+	if semID > 0 {
+		if err := db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = 0 AND aktif = ?", sekolahID, taID, true).
+			Order("urutan ASC, id ASC").
+			Find(&active).Error; err != nil {
+			return nil, err
+		}
+		if len(active) > 0 {
+			return active, nil
+		}
+	}
 
 	var anyCount int64
-	db.Model(&models.IndikatorTahfiz{}).Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, taID).Count(&anyCount)
-	if anyCount == 0 && !database.SchoolHasAlquranConfigInOtherYears(db, sekolahID, taID) {
-		seeded, err := database.EnsureDefaultIndikatorTahfiz(db, sekolahID, taID, fallbackV1)
+	db.Model(&models.IndikatorTahfiz{}).
+		Where("sekolah_id = ? AND tahun_ajaran_id = ? AND (semester_id = ? OR semester_id = 0)", sekolahID, taID, semID).
+		Count(&anyCount)
+	if anyCount == 0 && !database.SchoolHasAlquranConfigInOtherPeriods(db, sekolahID, taID, semID) {
+		seeded, err := database.EnsureDefaultIndikatorTahfizForPeriod(db, sekolahID, taID, semID, fallbackV1)
 		if err != nil {
 			return nil, err
 		}
@@ -128,6 +173,11 @@ func loadActiveIndikatorsForSekolah(db *gorm.DB, sekolahID, taID int, fallbackV1
 		}
 	}
 	return active, nil
+}
+
+// loadActiveIndikatorsForSekolah memuat indikator aktif sekolah pada tahun ajaran tertentu (semester default).
+func loadActiveIndikatorsForSekolah(db *gorm.DB, sekolahID, taID int, fallbackV1 bool) ([]models.IndikatorTahfiz, error) {
+	return loadActiveIndikatorsForSekolahPeriod(db, sekolahID, taID, database.ResolveDefaultSemesterID(db, taID), fallbackV1)
 }
 
 func resolveDetailSkorSlots(
@@ -193,6 +243,7 @@ func resolveDetailSkorSlots(
 			NamaIndikator: ind.Nama,
 			SkorMin:       ind.SkorMin,
 			SkorMaks:      ind.SkorMaks,
+			BobotPersen:   ind.BobotPersen,
 			Urutan:        ind.Urutan,
 			Skor:          val,
 		})
@@ -203,10 +254,14 @@ func resolveDetailSkorSlots(
 func evaluateDetailSlots(slots []SkorSnapshotSlot) detailEvalResult {
 	res := detailEvalResult{}
 	filled := 0
+	items := make([]models.WeightedScoreItem, 0, len(slots))
 	for _, sl := range slots {
-		res.TotalMaksPoin += sl.SkorMaks
+		items = append(items, models.WeightedScoreItem{
+			Skor:        sl.Skor,
+			SkorMaks:    sl.SkorMaks,
+			BobotPersen: sl.BobotPersen,
+		})
 		if sl.Skor != nil {
-			res.TotalPoin += *sl.Skor
 			filled++
 		}
 		switch strings.ToLower(strings.TrimSpace(sl.KodeIndikator)) {
@@ -223,13 +278,15 @@ func evaluateDetailSlots(slots []SkorSnapshotSlot) detailEvalResult {
 		}
 	}
 
+	eval := models.EvaluateWeightedItems(items, 0)
+	res.TotalPoin = eval.TotalPoin
+	res.TotalMaksPoin = eval.TotalMaksPoin
+
 	if filled == 0 {
 		res.StatusSetor = "kosong"
 	} else if len(slots) > 0 && filled == len(slots) {
 		res.StatusSetor = "selesai"
-		if res.TotalMaksPoin > 0 {
-			res.NilaiPersen = math.Round((float64(res.TotalPoin)*100.0/float64(res.TotalMaksPoin))*100) / 100
-		}
+		res.NilaiPersen = eval.NilaiPersen
 	} else {
 		res.StatusSetor = "draft"
 	}
@@ -237,7 +294,7 @@ func evaluateDetailSlots(slots []SkorSnapshotSlot) detailEvalResult {
 }
 
 // calculateUnifiedHeaderFromDetails menghitung TotalPoin, TotalMaksPoin, NilaiAkhir (skala 0-100), dan Predikat
-// dengan menggabungkan tiap surah selesai sesuai total_maks_poin snapshot-nya masing-masing.
+// dengan menggabungkan tiap surah selesai sesuai bobot & skala snapshot-nya masing-masing.
 func calculateUnifiedHeaderFromDetails(
 	details []detailHeaderInput,
 	pembagiOverride int,
@@ -245,7 +302,7 @@ func calculateUnifiedHeaderFromDetails(
 	totalDetailsCount int,
 	kriteria []models.KriteriaPenilaianItem,
 ) (jumlahMateri int, totalPoin int, totalMaksPoin int, nilaiAkhir float64, predikat string) {
-	sumPoinByBucket := make(map[int]int)
+	sumNormalized100 := 0.0
 
 	for _, d := range details {
 		if d.StatusSetor != "selesai" {
@@ -259,7 +316,14 @@ func calculateUnifiedHeaderFromDetails(
 		totalPoin += d.TotalPoin
 		totalMaksPoin += rowMaks
 		jumlahMateri++
-		sumPoinByBucket[rowMaks] += d.TotalPoin
+
+		if d.ExactPct > 0 {
+			sumNormalized100 += d.ExactPct
+		} else if d.NilaiPersen > 0 {
+			sumNormalized100 += d.NilaiPersen
+		} else if rowMaks > 0 && d.TotalPoin > 0 {
+			sumNormalized100 += (float64(d.TotalPoin) * 100.0) / float64(rowMaks)
+		}
 	}
 
 	if jumlahMateri == 0 {
@@ -275,13 +339,6 @@ func calculateUnifiedHeaderFromDetails(
 	}
 	if pembagi <= 0 {
 		pembagi = 1
-	}
-
-	sumNormalized100 := 0.0
-	for maxBucket, bucketPoin := range sumPoinByBucket {
-		if maxBucket > 0 {
-			sumNormalized100 += (float64(bucketPoin) * 100.0) / float64(maxBucket)
-		}
 	}
 
 	raw := sumNormalized100 / float64(pembagi)
@@ -324,9 +381,28 @@ func detailTahfizToHeaderInput(d models.NilaiTahfizDetail) detailHeaderInput {
 			status = "selesai"
 		}
 	}
+	exactPct := 0.0
+	if len(d.Skors) > 0 {
+		items := make([]models.WeightedScoreItem, 0, len(d.Skors))
+		for _, sk := range d.Skors {
+			items = append(items, models.WeightedScoreItem{
+				Skor:        sk.Skor,
+				SkorMaks:    sk.SkorMaks,
+				BobotPersen: sk.BobotPersen,
+			})
+		}
+		ev := models.EvaluateWeightedItems(items, 0)
+		exactPct = ev.ExactPct
+	} else if d.NilaiPersen > 0 {
+		exactPct = d.NilaiPersen
+	} else if maks > 0 {
+		exactPct = float64(d.TotalPoin) * 100.0 / float64(maks)
+	}
 	return detailHeaderInput{
 		TotalPoin:     d.TotalPoin,
 		TotalMaksPoin: maks,
+		NilaiPersen:   d.NilaiPersen,
+		ExactPct:      exactPct,
 		StatusSetor:   status,
 	}
 }
@@ -364,9 +440,28 @@ func detailTasmiToHeaderInput(d models.NilaiTasmiDetail) detailHeaderInput {
 			status = "selesai"
 		}
 	}
+	exactPct := 0.0
+	if len(d.Skors) > 0 {
+		items := make([]models.WeightedScoreItem, 0, len(d.Skors))
+		for _, sk := range d.Skors {
+			items = append(items, models.WeightedScoreItem{
+				Skor:        sk.Skor,
+				SkorMaks:    sk.SkorMaks,
+				BobotPersen: sk.BobotPersen,
+			})
+		}
+		ev := models.EvaluateWeightedItems(items, 0)
+		exactPct = ev.ExactPct
+	} else if d.NilaiPersen > 0 {
+		exactPct = d.NilaiPersen
+	} else if maks > 0 {
+		exactPct = float64(d.TotalPoin) * 100.0 / float64(maks)
+	}
 	return detailHeaderInput{
 		TotalPoin:     d.TotalPoin,
 		TotalMaksPoin: maks,
+		NilaiPersen:   d.NilaiPersen,
+		ExactPct:      exactPct,
 		StatusSetor:   status,
 	}
 }

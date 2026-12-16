@@ -109,7 +109,13 @@ func ImportMateriTahfizHandler(w http.ResponseWriter, r *http.Request) {
 			explicitTaID = parsed
 		}
 	}
-	taID := resolveTaID(r, explicitTaID)
+	explicitSemID := 0
+	if rawSem := r.FormValue("semester_id"); rawSem != "" {
+		if parsed, errConv := strconv.Atoi(rawSem); errConv == nil && parsed > 0 {
+			explicitSemID = parsed
+		}
+	}
+	taID, semID := resolvePeriod(r, explicitTaID, explicitSemID)
 
 	successCount := 0
 	skipCount := 0
@@ -145,10 +151,10 @@ func ImportMateriTahfizHandler(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 
-			// Check Duplicate in target sekolah + tahun ajaran
+			// Check Duplicate in target sekolah + tahun ajaran + semester
 			var count int64
 			if err := tx.Model(&models.MateriTahfiz{}).
-				Where("sekolah_id = ? AND tahun_ajaran_id = ? AND nama_materi = ?", sekolahID, taID, namaMateri).
+				Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND nama_materi = ?", sekolahID, taID, semID, namaMateri).
 				Count(&count).Error; err != nil {
 				return err
 			}
@@ -161,6 +167,7 @@ func ImportMateriTahfizHandler(w http.ResponseWriter, r *http.Request) {
 			materi := models.MateriTahfiz{
 				SekolahID:     sekolahID,
 				TahunAjaranID: taID,
+				SemesterID:    semID,
 				NamaMateri:    namaMateri,
 				Juz:           juz,
 				Urutan:        urutan,

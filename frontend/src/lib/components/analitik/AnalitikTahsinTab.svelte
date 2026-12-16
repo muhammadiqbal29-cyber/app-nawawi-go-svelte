@@ -64,6 +64,20 @@
     const bars = data?.jilid_bars || [];
     return Math.max(1, ...bars.map((b) => Number(b.total_terdata) || 0));
   });
+
+  function predColorClass(arabOrKode, idxHint = -1) {
+    if (!arabOrKode || arabOrKode === '-') return 'pred-none';
+    if (idxHint >= 0 && idxHint < 5) return `pred-${idxHint}`;
+    const kriteriaList =
+      (Array.isArray(data?.kriteria) && data.kriteria.length > 0 ? data.kriteria : null) ||
+      (detail?.predikats || []).filter((p) => p.kode !== '-');
+    const foundIdx = kriteriaList.findIndex(
+      (k) => k.arab === arabOrKode || k.kode === arabOrKode || k.indo === arabOrKode
+    );
+    if (foundIdx >= 0) return `pred-${Math.min(4, foundIdx)}`;
+    const legacy = { A: 'pred-0', B: 'pred-1', C: 'pred-2', D: 'pred-3', E: 'pred-4' };
+    return legacy[arabOrKode] || 'pred-1';
+  }
 </script>
 
 {#if loading && !data}
@@ -78,7 +92,7 @@
 {:else if viewMode === 'overview'}
   <div class="section-banner">
     <div>
-      <span class="badge-tahsin">Skala {data.skor_min}–{data.skor_maks} • {jenjangLabel || 'Tahsin'}</span>
+      <span class="badge-tahsin">Skala Input {data.skor_min}–{data.skor_maks} • Nilai Akhir 0–100 • {jenjangLabel || 'Tahsin'}</span>
       <h3>Progres Penilaian &amp; Sebaran Jilid 1–6</h3>
     </div>
     <button type="button" class="btn-outline" onclick={() => openJilidDetail(activeJilid)}>
@@ -126,7 +140,7 @@
         <span class="pill info">Dominan</span>
       </div>
       <div class="kpi-val">{formatScore(data.kpi.rata_nilai_jilid)}</div>
-      <div class="kpi-sub">Skala {data.skor_min}–{data.skor_maks}</div>
+      <div class="kpi-sub">Skala 0–100 (Input {data.skor_min}–{data.skor_maks})</div>
     </div>
   </div>
 
@@ -167,10 +181,10 @@
 
   <AnalitikClassComparisonCard
     title="Perbandingan Tahsin Antar Kelas / Rombel"
-    subtitle="Membandingkan rata-rata nilai dan progres siswa sudah dinilai di tiap kelas"
+    subtitle="Membandingkan rata-rata nilai (0–100) dan progres siswa sudah dinilai di tiap kelas"
     items={data.class_bars || []}
     mode="tahsin"
-    skorMaks={data.skor_maks || 100}
+    skorMaks={100}
   />
 {:else}
   <div class="detail-head">
@@ -202,7 +216,7 @@
         </p>
       </div>
       <div class="detail-avg">
-        <span>Rata-rata Jilid</span>
+        <span>Rata-rata Jilid (0–100)</span>
         <strong>{formatScore(detail.rata_nilai)}</strong>
       </div>
     </div>
@@ -226,7 +240,9 @@
               onclick={() => (selectedIndKode = ind.kode)}
             >
               <div class="ind-row-top">
-                <span class:weak-txt={isWeak}>{ind.nama}</span>
+                <span class:weak-txt={isWeak}>
+                  {ind.nama}{#if Number(ind.bobot_persen || 0) > 0} <small class="bobot-mini">({ind.bobot_persen}%)</small>{/if}
+                </span>
                 <strong>
                   {ind.filled_count > 0 ? formatScore(ind.avg_score) : '-'}
                   {#if ind.weak_count > 0}
@@ -268,7 +284,7 @@
           </div>
         </div>
         <div class="bar-list">
-          {#each detail.predikats || [] as pr (pr.kode)}
+          {#each detail.predikats || [] as pr, idx (pr.kode)}
             <button
               type="button"
               class="ind-row-btn"
@@ -281,7 +297,7 @@
               </div>
               <div class="ind-track">
                 <div
-                  class="ind-fill pred-{pr.kode === '-' ? 'none' : pr.kode}"
+                  class="ind-fill {predColorClass(pr.kode, idx)}"
                   style="width: {pr.count > 0 ? Math.max(4, pr.pct) : 0}%"
                 ></div>
               </div>
@@ -331,7 +347,7 @@
                 <td class="num">{s.jumlah_indikator} / {detail.jumlah_indikator}</td>
                 <td class="num">{s.predikat === '-' ? '-' : formatScore(s.nilai_akhir)}</td>
                 <td>
-                  <span class="pred-badge pred-{s.predikat === '-' ? 'none' : s.predikat}">{s.predikat}</span>
+                  <span class="pred-badge {predColorClass(s.predikat)}">{s.predikat}</span>
                 </td>
               </tr>
             {:else}
@@ -552,14 +568,15 @@
   }
   .weak-txt { color: #9f1239; font-weight: 600; }
   .weak-tag { color: #be123c; font-weight: 600; }
+  .bobot-mini { color: #0f766e; font-weight: 600; font-size: 0.72rem; }
   .ind-track { height: 8px; border-radius: 999px; background: #e2e8f0; overflow: hidden; }
   .ind-fill { height: 100%; background: #0f766e; border-radius: 999px; }
   .ind-fill.weak { background: #be123c; }
-  .ind-fill.pred-A { background: #047857; }
-  .ind-fill.pred-B { background: #0f766e; }
-  .ind-fill.pred-C { background: #0369a1; }
-  .ind-fill.pred-D { background: #b45309; }
-  .ind-fill.pred-E { background: #be123c; }
+  .ind-fill.pred-0 { background: #047857; }
+  .ind-fill.pred-1 { background: #0f766e; }
+  .ind-fill.pred-2 { background: #0369a1; }
+  .ind-fill.pred-3 { background: #b45309; }
+  .ind-fill.pred-4 { background: #be123c; }
   .ind-fill.pred-none { background: #94a3b8; }
 
   .class-breakdown-box {
@@ -599,11 +616,11 @@
     background: #e2e8f0;
     color: #334155;
   }
-  .pred-badge.pred-A { background: #d1fae5; color: #064e3b; }
-  .pred-badge.pred-B { background: #ccfbf1; color: #134e4a; }
-  .pred-badge.pred-C { background: #e0f2fe; color: #0c4a6e; }
-  .pred-badge.pred-D { background: #fef3c7; color: #78350f; }
-  .pred-badge.pred-E { background: #ffe4e6; color: #881337; }
+  .pred-badge.pred-0 { background: #d1fae5; color: #064e3b; }
+  .pred-badge.pred-1 { background: #ccfbf1; color: #134e4a; }
+  .pred-badge.pred-2 { background: #e0f2fe; color: #0c4a6e; }
+  .pred-badge.pred-3 { background: #fef3c7; color: #78350f; }
+  .pred-badge.pred-4 { background: #ffe4e6; color: #881337; }
   .empty-cell, .tab-state { text-align: center; padding: 2rem 1rem; color: #64748b; }
   .tab-error { background: #fff1f2; color: #9f1239; padding: 1.25rem; border-radius: 12px; text-align: center; }
   .btn-retry { margin-top: 0.5rem; border: 1px solid #fecdd3; background: #ffffff; color: #9f1239; padding: 0.4rem 0.85rem; border-radius: 8px; cursor: pointer; font-weight: 600; }

@@ -208,6 +208,10 @@ func migrateAndSeed() {
 	if err := MigrateUnifiedAlquranData(DB); err != nil {
 		slog.Warn("Gagal migrasi paket Al-Qur'an terpadu", "error", err)
 	}
+	// Backfill bobot persen + Opsi A Tahsin untuk database yang sudah menjalankan unified migration sebelumnya
+	if err := MigrateAlquranWeightsAndTahsinOpsiA(DB); err != nil {
+		slog.Warn("Gagal migrasi bobot & skala Tahsin Opsi A", "error", err)
+	}
 }
 
 func seedUser(email, password, role string) {

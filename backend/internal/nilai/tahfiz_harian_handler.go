@@ -2,7 +2,6 @@ package nilai
 
 import (
 	"encoding/json"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,6 +17,8 @@ import (
 type SetoranTahfizHarianReq struct {
 	IDSiswa             int               `json:"id_siswa"`
 	IDKelompok          *int              `json:"id_kelompok"`
+	TahunAjaranID       int               `json:"tahun_ajaran_id"`
+	SemesterID          int               `json:"semester_id"`
 	Juz                 int               `json:"juz" validate:"gte=0,lte=30"`
 	Surah               string            `json:"surah" validate:"required"`
 	JenisSetoran        string            `json:"jenis_setoran" validate:"required"`
@@ -65,10 +66,11 @@ func PostSetoranTahfizHarianHandler(w http.ResponseWriter, r *http.Request) {
 
 	var siswa models.Siswa
 	var slots []SkorSnapshotSlot
-	taID := database.ResolveDefaultTahunAjaranID(database.DB)
+	taID := database.ResolveTahunAjaranIDFromRequest(database.DB, req.TahunAjaranID)
+	semID := database.ResolveSemesterIDFromRequest(database.DB, taID, req.SemesterID)
 	if err := database.DB.Select("id, sekolah_id").First(&siswa, siswaID).Error; err == nil && siswa.SekolahID > 0 {
 		fallbackV1 := shouldUseV1FallbackDefaults(database.DB, siswa.SekolahID, legacySkorFields{}, req.SkorHafalan > 0 || req.SkorMad > 0)
-		if indikators, err := loadActiveIndikatorsForSekolah(database.DB, siswa.SekolahID, taID, fallbackV1); err == nil && len(indikators) > 0 {
+		if indikators, err := loadActiveIndikatorsForSekolahPeriod(database.DB, siswa.SekolahID, taID, semID, fallbackV1); err == nil && len(indikators) > 0 {
 			legacy := legacySkorFields{
 				Hafalan:         intPtrIfSet(req.SkorHafalan, hasDynamic),
 				Kelancaran:      intPtrIfSet(req.SkorKelancaran, hasDynamic),
@@ -95,9 +97,7 @@ func PostSetoranTahfizHarianHandler(w http.ResponseWriter, r *http.Request) {
 		eval := evaluateDetailSlots(slots)
 		totalPoin = eval.TotalPoin
 		totalMaks = eval.TotalMaksPoin
-		if totalMaks > 0 {
-			nilaiPersen = math.Round((float64(totalPoin)*100.0/float64(totalMaks))*100) / 100
-		}
+		nilaiPersen = eval.NilaiPersen
 		if eval.Legacy.Hafalan != nil {
 			hafalan = *eval.Legacy.Hafalan
 		}
@@ -114,7 +114,7 @@ func PostSetoranTahfizHarianHandler(w http.ResponseWriter, r *http.Request) {
 			makhraj = *eval.Legacy.MakharijulHuruf
 		}
 		if predikat == "" && siswa.SekolahID > 0 {
-			predikat = models.GetPredikatNilaiFloat(nilaiPersen, GetKriteriaPenilaian(siswa.SekolahID, JenisPenilaianSemester, taID))
+			predikat = models.GetPredikatNilaiFloat(nilaiPersen, GetKriteriaPenilaian(siswa.SekolahID, JenisPenilaianSemester, taID, semID))
 		}
 	}
 
@@ -153,6 +153,7 @@ func PostSetoranTahfizHarianHandler(w http.ResponseWriter, r *http.Request) {
 				NamaIndikator:         sl.NamaIndikator,
 				SkorMin:               sl.SkorMin,
 				SkorMaks:              sl.SkorMaks,
+				BobotPersen:           sl.BobotPersen,
 				Urutan:                sl.Urutan,
 				Skor:                  val,
 			}

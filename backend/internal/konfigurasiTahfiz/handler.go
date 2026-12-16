@@ -20,6 +20,7 @@ const jenisPenilaianKelulusan = "kelulusan"
 
 type konfigurasiNilaiTahfizPayload struct {
 	TahunAjaranID         int                            `json:"tahun_ajaran_id"`
+	SemesterID            int                            `json:"semester_id"`
 	Pembagi               int                            `json:"pembagi"`
 	JuzKelulusan          string                         `json:"juz_kelulusan"`
 	JenisPenilaian        string                         `json:"jenis_penilaian"`
@@ -35,6 +36,7 @@ type konfigurasiNilaiTahfizResponse struct {
 	ID                     int                                 `json:"id"`
 	SekolahID              int                                 `json:"sekolah_id"`
 	TahunAjaranID          int                                 `json:"tahun_ajaran_id"`
+	SemesterID             int                                 `json:"semester_id"`
 	IsConfigured           bool                                `json:"is_configured"`
 	JenisPenilaian         string                              `json:"jenis_penilaian"`
 	Pembagi                int                                 `json:"pembagi"`
@@ -47,6 +49,7 @@ type konfigurasiNilaiTahfizResponse struct {
 	TahsinSkorMaks         int                                 `json:"tahsin_skor_maks"`
 	IndikatorTahfiz        []models.IndikatorTahfiz            `json:"indikator_tahfiz"`
 	TotalSkorMaksPerMateri int                                 `json:"total_skor_maks_per_materi"`
+	TotalBobotPersen       float64                             `json:"total_bobot_persen"`
 	TotalSiswaKelulusan    int64                               `json:"total_siswa_kelulusan"`
 	AvailableSourceYears   []database.SourceYearAlquranSummary `json:"available_source_years"`
 }
@@ -65,12 +68,28 @@ func resolveTaIDFromRequest(r *http.Request, explicitID int) int {
 	return database.ResolveTahunAjaranIDFromRequest(database.DB, 0)
 }
 
-func countSiswaKelulusan(sekolahID, taID int) int64 {
+func resolvePeriodFromRequest(r *http.Request, explicitTA, explicitSem int) (int, int) {
+	taID := resolveTaIDFromRequest(r, explicitTA)
+	semID := explicitSem
+	if semID <= 0 && r != nil {
+		if raw := strings.TrimSpace(r.URL.Query().Get("semester_id")); raw != "" {
+			if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+				semID = parsed
+			}
+		}
+	}
+	return taID, database.ResolveSemesterIDFromRequest(database.DB, taID, semID)
+}
+
+func countSiswaKelulusan(sekolahID, taID, semID int) int64 {
 	var ids []int
 	query := database.DB.Model(&models.NilaiTahfiz{}).
 		Where("sekolah_id = ? AND jenis_penilaian = ?", sekolahID, jenisPenilaianKelulusan)
 	if taID > 0 {
 		query = query.Where("tahun_ajaran_id = ?", taID)
+	}
+	if semID > 0 {
+		query = query.Where("semester_id = ?", semID)
 	}
 	query.Distinct("siswa_id").Pluck("siswa_id", &ids)
 	return int64(len(ids))
@@ -96,27 +115,28 @@ func GetKonfigurasiNilaiTahfizHandler(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, http.StatusBadRequest, "ID Sekolah tidak valid", err)
 		return
 	}
-	taID := resolveTaIDFromRequest(r, 0)
+	taID, semID := resolvePeriodFromRequest(r, 0, 0)
 
 	jenisPenilaian := r.URL.Query().Get("jenis_penilaian")
 	if jenisPenilaian == "" {
 		jenisPenilaian = jenisPenilaianKelulusan
 	}
 
-	totalSiswaKelulusan := countSiswaKelulusan(sekolahID, taID)
+	totalSiswaKelulusan := countSiswaKelulusan(sekolahID, taID, semID)
 
 	var konfig models.KonfigurasiNilaiTahfiz
 	err = database.DB.Where(
-		"sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ?",
-		sekolahID, taID, jenisPenilaian,
+		"sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?",
+		sekolahID, taID, semID, jenisPenilaian,
 	).First(&konfig).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			indikators, totalMaks := loadSchoolIndikatorsForResponse(sekolahID, taID)
-			isConfigured := len(indikators) > 0 || database.SchoolHasConfiguredAlquranYear(database.DB, sekolahID, taID)
+			indikators, totalMaks, totalBobot := loadSchoolIndikatorsForPeriod(sekolahID, taID, semID)
+			isConfigured := len(indikators) > 0 || database.SchoolHasConfiguredAlquranPeriod(database.DB, sekolahID, taID, semID)
 			response.JSON(w, http.StatusOK, konfigurasiNilaiTahfizResponse{
 				SekolahID:              sekolahID,
 				TahunAjaranID:          taID,
+				SemesterID:             semID,
 				IsConfigured:           isConfigured,
 				JenisPenilaian:         jenisPenilaian,
 				Pembagi:                1,
@@ -129,8 +149,9 @@ func GetKonfigurasiNilaiTahfizHandler(w http.ResponseWriter, r *http.Request) {
 				TahsinSkorMaks:         100,
 				IndikatorTahfiz:        indikators,
 				TotalSkorMaksPerMateri: totalMaks,
+				TotalBobotPersen:       totalBobot,
 				TotalSiswaKelulusan:    totalSiswaKelulusan,
-				AvailableSourceYears:   database.ListAvailableSourceYearsForSchool(database.DB, sekolahID, taID),
+				AvailableSourceYears:   database.ListAvailableSourcePeriodsForSchool(database.DB, sekolahID, taID, semID),
 			})
 			return
 		}
@@ -158,7 +179,7 @@ func UpsertKonfigurasiNilaiTahfizHandler(w http.ResponseWriter, r *http.Request)
 		response.Error(w, http.StatusBadRequest, err.Error(), nil)
 		return
 	}
-	taID := resolveTaIDFromRequest(r, payload.TahunAjaranID)
+	taID, semID := resolvePeriodFromRequest(r, payload.TahunAjaranID, payload.SemesterID)
 
 	jenisPenilaian := payload.JenisPenilaian
 	if jenisPenilaian == "" {
@@ -187,10 +208,10 @@ func UpsertKonfigurasiNilaiTahfizHandler(w http.ResponseWriter, r *http.Request)
 			return
 		}
 
-		// Hitung otomatis pembagi dari jumlah surah aktif pada juz-juz tersebut pada tahun ajaran terkait
+		// Hitung otomatis pembagi dari jumlah surah aktif pada juz-juz tersebut pada periode terkait
 		var surahCount int64
 		database.DB.Model(&models.MateriTahfiz{}).
-			Where("sekolah_id = ? AND tahun_ajaran_id = ? AND juz IN ? AND aktif = ?", sekolahID, taID, validJuz, true).
+			Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND juz IN ? AND aktif = ?", sekolahID, taID, semID, validJuz, true).
 			Count(&surahCount)
 
 		if surahCount > 0 {
@@ -207,15 +228,15 @@ func UpsertKonfigurasiNilaiTahfizHandler(w http.ResponseWriter, r *http.Request)
 		aktif = *payload.Aktif
 	}
 
-	totalSiswaKelulusan := countSiswaKelulusan(sekolahID, taID)
+	totalSiswaKelulusan := countSiswaKelulusan(sekolahID, taID, semID)
 
 	encodedKriteria := models.EncodeKriteria(payload.KriteriaPenilaian)
 	statusCode := http.StatusOK
 
 	var konfig models.KonfigurasiNilaiTahfiz
 	err = database.DB.Where(
-		"sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ?",
-		sekolahID, taID, jenisPenilaian,
+		"sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?",
+		sekolahID, taID, semID, jenisPenilaian,
 	).First(&konfig).Error
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -225,6 +246,7 @@ func UpsertKonfigurasiNilaiTahfizHandler(w http.ResponseWriter, r *http.Request)
 		konfig = models.KonfigurasiNilaiTahfiz{
 			SekolahID:             sekolahID,
 			TahunAjaranID:         taID,
+			SemesterID:            semID,
 			JenisPenilaian:        jenisPenilaian,
 			Pembagi:               payload.Pembagi,
 			JuzKelulusan:          payload.JuzKelulusan,
@@ -267,12 +289,12 @@ func UpsertKonfigurasiNilaiTahfizHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	if jenisPenilaian == jenisPenilaianKelulusan {
-		// Pastikan baris semester pada tahun ajaran yang sama tidak menyimpan kriteria usang yang menimpa kriteria sekolah terbaru.
+		// Pastikan baris semester pada periode yang sama tidak menyimpan kriteria usang yang menimpa kriteria sekolah terbaru.
 		_ = database.DB.Model(&models.KonfigurasiNilaiTahfiz{}).
-			Where("sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian <> ?", sekolahID, taID, jenisPenilaianKelulusan).
+			Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian <> ?", sekolahID, taID, semID, jenisPenilaianKelulusan).
 			Update("kriteria_penilaian", encodedKriteria).Error
 	}
-	_ = nilai.SyncSchoolPredikats(database.DB, sekolahID, taID)
+	_ = nilai.SyncSchoolPredikats(database.DB, sekolahID, taID, semID)
 
 	response.JSON(w, statusCode, toKonfigurasiNilaiTahfizResponse(konfig, totalSiswaKelulusan))
 }
@@ -296,27 +318,34 @@ func resolveTahsinMaks(ptr *int, fallback int) int {
 	return fallback
 }
 
-func loadSchoolIndikatorsForResponse(sekolahID, taID int) ([]models.IndikatorTahfiz, int) {
+func loadSchoolIndikatorsForPeriod(sekolahID, taID, semID int) ([]models.IndikatorTahfiz, int, float64) {
 	var list []models.IndikatorTahfiz
-	_ = database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolahID, taID).
+	_ = database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", sekolahID, taID, semID).
 		Order("urutan ASC, id ASC").
 		Find(&list).Error
-	if len(list) == 0 && !database.SchoolHasAlquranConfigInOtherYears(database.DB, sekolahID, taID) {
+	if len(list) == 0 && !database.SchoolHasAlquranConfigInOtherPeriods(database.DB, sekolahID, taID, semID) {
 		useV1 := database.ResolveDefaultUseV1ScaleForSekolah(database.DB, sekolahID)
-		list, _ = database.EnsureDefaultIndikatorTahfiz(database.DB, sekolahID, taID, useV1)
+		list, _ = database.EnsureDefaultIndikatorTahfizForPeriod(database.DB, sekolahID, taID, semID, useV1)
 	}
 	totalMaks := 0
+	totalBobot := 0.0
 	for _, ind := range list {
 		if ind.Aktif {
 			totalMaks += ind.SkorMaks
+			totalBobot += ind.BobotPersen
 		}
 	}
+	return list, totalMaks, models.Round2(totalBobot)
+}
+
+func loadSchoolIndikatorsForResponse(sekolahID, taID int) ([]models.IndikatorTahfiz, int) {
+	list, totalMaks, _ := loadSchoolIndikatorsForPeriod(sekolahID, taID, database.ResolveDefaultSemesterID(database.DB, taID))
 	return list, totalMaks
 }
 
 func toKonfigurasiNilaiTahfizResponse(konfig models.KonfigurasiNilaiTahfiz, totalSiswa int64) konfigurasiNilaiTahfizResponse {
-	indikators, totalMaks := loadSchoolIndikatorsForResponse(konfig.SekolahID, konfig.TahunAjaranID)
-	isConfigured := len(indikators) > 0 || database.SchoolHasConfiguredAlquranYear(database.DB, konfig.SekolahID, konfig.TahunAjaranID)
+	indikators, totalMaks, totalBobot := loadSchoolIndikatorsForPeriod(konfig.SekolahID, konfig.TahunAjaranID, konfig.SemesterID)
+	isConfigured := len(indikators) > 0 || database.SchoolHasConfiguredAlquranPeriod(database.DB, konfig.SekolahID, konfig.TahunAjaranID, konfig.SemesterID)
 	tahsinMin := konfig.TahsinSkorMin
 	if tahsinMin <= 0 {
 		tahsinMin = 1
@@ -329,6 +358,7 @@ func toKonfigurasiNilaiTahfizResponse(konfig models.KonfigurasiNilaiTahfiz, tota
 		ID:                     konfig.ID,
 		SekolahID:              konfig.SekolahID,
 		TahunAjaranID:          konfig.TahunAjaranID,
+		SemesterID:             konfig.SemesterID,
 		IsConfigured:           isConfigured,
 		JenisPenilaian:         konfig.JenisPenilaian,
 		Pembagi:                konfig.Pembagi,
@@ -341,8 +371,9 @@ func toKonfigurasiNilaiTahfizResponse(konfig models.KonfigurasiNilaiTahfiz, tota
 		TahsinSkorMaks:         tahsinMaks,
 		IndikatorTahfiz:        indikators,
 		TotalSkorMaksPerMateri: totalMaks,
+		TotalBobotPersen:       totalBobot,
 		TotalSiswaKelulusan:    totalSiswa,
-		AvailableSourceYears:   database.ListAvailableSourceYearsForSchool(database.DB, konfig.SekolahID, konfig.TahunAjaranID),
+		AvailableSourceYears:   database.ListAvailableSourcePeriodsForSchool(database.DB, konfig.SekolahID, konfig.TahunAjaranID, konfig.SemesterID),
 	}
 }
 

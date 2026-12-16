@@ -3,13 +3,22 @@
   import { toastStore } from '$lib/toast.svelte.js';
   import { modalStore } from '$lib/modal.svelte.js';
 
-  let { sekolahId, tahunAjaranId = 0, tahsinSkorMin = 1, tahsinSkorMaks = 100, isAdmin = false } = $props();
+  let {
+    sekolahId,
+    tahunAjaranId = 0,
+    semesterId = 0,
+    tahsinSkorMin = 1,
+    tahsinSkorMaks = 100,
+    isAdmin = false,
+    showAdminScaleLink = true
+  } = $props();
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
   // State
   let loading = $state(false);
   let saving = $state(false);
+  let savingBobot = $state(false);
   let error = $state('');
 
   let selectedJilid = $state(1);
@@ -17,6 +26,7 @@
 
   let jilidList = $state([]);
   let indikatorList = $state([]);
+  let bobotDrafts = $state({});
 
   // Modal State: Indikator
   let showModalIndikator = $state(false);
@@ -26,6 +36,7 @@
     jilid: 1,
     kode: '',
     indikator: '',
+    bobot_persen: 0,
     urutan: 1,
     aktif: true
   });
@@ -72,6 +83,41 @@
       })
   );
 
+  let activeJilidIndikators = $derived(
+    selectedJilid > 0
+      ? indikatorList.filter((item) => item.jilid === selectedJilid && item.aktif)
+      : []
+  );
+
+  let totalJilidBobot = $derived.by(() => {
+    if (selectedJilid <= 0) return 0;
+    let sum = 0;
+    for (const item of activeJilidIndikators) {
+      const raw = bobotDrafts[item.id] ?? item.bobot_persen ?? 0;
+      sum += Number(raw) || 0;
+    }
+    return Math.round(sum * 100) / 100;
+  });
+
+  let isJilidBobotValid = $derived(
+    activeJilidIndikators.length > 0 && Math.abs(totalJilidBobot - 100) <= 0.05
+  );
+
+  function buildPeriodQuery(ta = tahunAjaranId, sem = semesterId) {
+    const parts = [];
+    if (Number(ta) > 0) parts.push(`tahun_ajaran_id=${Number(ta)}`);
+    if (Number(sem) > 0) parts.push(`semester_id=${Number(sem)}`);
+    return parts.length > 0 ? `?${parts.join('&')}` : '';
+  }
+
+  function syncBobotDraftsFromList(list) {
+    const next = {};
+    for (const item of list || []) {
+      next[item.id] = Number(item.bobot_persen ?? 0);
+    }
+    bobotDrafts = next;
+  }
+
   function countPerJilid(j) {
     return indikatorList.filter((item) => item.jilid === j).length;
   }
@@ -79,24 +125,25 @@
   // Load Data
   $effect(() => {
     const _taId = tahunAjaranId;
+    const _semId = semesterId;
     if (sekolahId) {
       searchQuery = '';
       selectedJilid = 1;
       showModalIndikator = false;
       showModalJilid = false;
-      loadData(_taId);
+      loadData(_taId, _semId);
     }
   });
 
-  async function loadData(explicitTaId = tahunAjaranId) {
+  async function loadData(explicitTaId = tahunAjaranId, explicitSemId = semesterId) {
     if (!sekolahId) return;
     loading = true;
     error = '';
     try {
-      const taQuery = Number(explicitTaId) > 0 ? `?tahun_ajaran_id=${Number(explicitTaId)}` : '';
+      const periodQuery = buildPeriodQuery(explicitTaId, explicitSemId);
       const [resJilid, resIndikator] = await Promise.all([
-        fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahsin/jilid${taQuery}`, { credentials: 'include' }),
-        fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahsin/indikator${taQuery}`, { credentials: 'include' })
+        fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahsin/jilid${periodQuery}`, { credentials: 'include' }),
+        fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahsin/indikator${periodQuery}`, { credentials: 'include' })
       ]);
 
       if (!resJilid.ok) {
@@ -108,8 +155,11 @@
         throw new Error(body.message || 'Gagal memuat data indikator tahsin');
       }
 
-      jilidList = (await resJilid.json()) || [];
-      indikatorList = (await resIndikator.json()) || [];
+      const jilidRaw = await resJilid.json();
+      const indRaw = await resIndikator.json();
+      jilidList = Array.isArray(jilidRaw) ? jilidRaw : Array.isArray(jilidRaw?.jilids) ? jilidRaw.jilids : [];
+      indikatorList = Array.isArray(indRaw) ? indRaw : Array.isArray(indRaw?.indikators) ? indRaw.indikators : [];
+      syncBobotDraftsFromList(indikatorList);
       if (jilidList.length > 0 && selectedJilid > 0 && !jilidList.some((j) => j.jilid === selectedJilid)) {
         selectedJilid = jilidList[0].jilid;
       }
@@ -131,6 +181,7 @@
       jilid: targetJilid,
       kode: `J${targetJilid}.${count + 1}`,
       indikator: '',
+      bobot_persen: 0,
       urutan: count + 1,
       aktif: true
     };
@@ -145,6 +196,7 @@
       jilid: item.jilid,
       kode: item.kode,
       indikator: item.indikator,
+      bobot_persen: Number(bobotDrafts[item.id] ?? item.bobot_persen ?? 0),
       urutan: item.urutan || 1,
       aktif: item.aktif
     };
@@ -169,9 +221,11 @@
 
       const payload = {
         tahun_ajaran_id: Number(tahunAjaranId) || undefined,
+        semester_id: Number(semesterId) || undefined,
         jilid: Number(formIndikator.jilid) || 1,
         kode: trimmedKode,
         indikator: trimmedIndikator,
+        bobot_persen: Number(formIndikator.bobot_persen) || 0,
         urutan: Number(formIndikator.urutan) || 1,
         aktif: Boolean(formIndikator.aktif)
       };
@@ -269,6 +323,7 @@
     try {
       const payload = {
         tahun_ajaran_id: Number(tahunAjaranId) || undefined,
+        semester_id: Number(semesterId) || undefined,
         nama_jilid: (formJilid.nama_jilid || '').trim(),
         fokus: (formJilid.fokus || '').trim(),
         kriteria_kelulusan: (formJilid.kriteria_kelulusan || '').trim()
@@ -311,8 +366,8 @@
 
     saving = true;
     try {
-      const taQuery = Number(tahunAjaranId) > 0 ? `?tahun_ajaran_id=${Number(tahunAjaranId)}` : '';
-      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahsin/reset-template${taQuery}`, {
+      const periodQuery = buildPeriodQuery();
+      const res = await fetch(`${apiUrl}/api/guru/sekolah/${sekolahId}/tahsin/reset-template${periodQuery}`, {
         method: 'POST',
         credentials: 'include'
       });
@@ -326,6 +381,53 @@
       toastStore.show(err.message, 'error');
     } finally {
       saving = false;
+    }
+  }
+
+  async function submitTahsinBobot(autoBalance = false) {
+    if (!sekolahId || selectedJilid <= 0) return;
+    if (!autoBalance && !isJilidBobotValid) {
+      toastStore.show(`Total bobot indikator aktif Jilid ${selectedJilid} harus tepat 100% (saat ini ${totalJilidBobot}%)`, 'error');
+      return;
+    }
+    savingBobot = true;
+    try {
+      const weights = indikatorList
+        .filter((item) => item.jilid === selectedJilid)
+        .map((item) => ({
+          id: item.id,
+          bobot_persen: item.aktif ? Number(bobotDrafts[item.id] ?? item.bobot_persen ?? 0) : 0
+        }));
+      const endpoint = isAdmin
+        ? `${apiUrl}/api/sekolah/${sekolahId}/tahsin/indikator/bobot`
+        : `${apiUrl}/api/guru/sekolah/${sekolahId}/tahsin/indikator/bobot`;
+      const res = await fetch(endpoint, {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tahun_ajaran_id: Number(tahunAjaranId) || undefined,
+          semester_id: Number(semesterId) || undefined,
+          jilid: selectedJilid,
+          auto_balance: autoBalance,
+          weights
+        })
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(body.message || 'Gagal menyimpan bobot indikator tahsin');
+      }
+      toastStore.show(
+        autoBalance
+          ? `Bobot Jilid ${selectedJilid} berhasil dibagi rata 100%`
+          : `Bobot indikator Jilid ${selectedJilid} berhasil disimpan`,
+        'success'
+      );
+      await loadData();
+    } catch (err) {
+      toastStore.show(err.message || 'Gagal menyimpan bobot', 'error');
+    } finally {
+      savingBobot = false;
     }
   }
 </script>
@@ -349,14 +451,14 @@
       </p>
       <div class="scale-readonly-row">
         <span class="scale-pill">
-          Skala Nilai Aktif: <strong>{tahsinSkorMin} – {tahsinSkorMaks}</strong>
+          Skala Input Guru: <strong>{tahsinSkorMin} – {tahsinSkorMaks}</strong> • Nilai Rapor: <strong>0–100 (Predikat Arab Al-Qur'an)</strong>
         </span>
-        {#if isAdmin}
-          <a href="/admin/konfigurasi-alquran?sekolah_id={sekolahId}{tahunAjaranId ? `&tahun_ajaran_id=${tahunAjaranId}` : ''}" class="scale-admin-link">
+        {#if isAdmin && showAdminScaleLink}
+          <a href="/admin/konfigurasi-alquran?sekolah_id={sekolahId}{tahunAjaranId ? `&tahun_ajaran_id=${tahunAjaranId}` : ''}{semesterId ? `&semester_id=${semesterId}` : ''}" class="scale-admin-link">
             Ubah Skala di Admin →
           </a>
-        {:else}
-          <span class="scale-muted">(Diatur oleh Admin)</span>
+        {:else if !isAdmin}
+          <span class="scale-muted">(Skala &amp; bobot % diatur oleh Admin)</span>
         {/if}
       </div>
     </div>
@@ -460,6 +562,44 @@
     </div>
   </div>
 
+  {#if selectedJilid > 0 && activeJilidIndikators.length > 0}
+    <div class="bobot-toolbar-card">
+      <div class="bobot-toolbar-info">
+        <span class="bobot-sum-pill {isJilidBobotValid ? 'ok' : 'warn'}">
+          Total Bobot Aktif Jilid {selectedJilid}: <strong>{totalJilidBobot.toFixed(2)}%</strong>
+        </span>
+        <span class="bobot-hint">
+          {#if isJilidBobotValid}
+            Siap digunakan (nilai rapor otomatis dinormalisasi ke 0–100 sesuai bobot %).
+          {:else}
+            Sesuaikan bobot indikator aktif hingga berjumlah <strong>100%</strong>.
+          {/if}
+        </span>
+      </div>
+      {#if isAdmin}
+        <div class="bobot-toolbar-actions">
+          <button
+            type="button"
+            class="btn-secondary btn-compact"
+            disabled={savingBobot}
+            onclick={() => submitTahsinBobot(true)}
+          >
+            Bagi Rata 100%
+          </button>
+          <button
+            type="button"
+            class="btn-primary btn-compact"
+            disabled={savingBobot || !isJilidBobotValid}
+            onclick={() => submitTahsinBobot(false)}
+          >
+            <Icon name="save" size={14} />
+            {savingBobot ? 'Menyimpan...' : `Simpan Bobot Jilid ${selectedJilid}`}
+          </button>
+        </div>
+      {/if}
+    </div>
+  {/if}
+
   <!-- TABLE INDIKATOR -->
   <div class="table-card">
     {#if loading}
@@ -478,6 +618,7 @@
               {/if}
               <th style="width: 100px;">Kode</th>
               <th>Indikator Penilaian</th>
+              <th style="width: 135px; text-align: center;">Bobot (%)</th>
               <th style="width: 100px; text-align: center;">Status</th>
               <th style="width: 130px; text-align: right;">Aksi</th>
             </tr>
@@ -498,6 +639,29 @@
                 </td>
                 <td>
                   <span class="indikator-text">{item.indikator}</span>
+                </td>
+                <td style="text-align: center;">
+                  {#if item.aktif && isAdmin && selectedJilid > 0}
+                    <div class="bobot-inline-wrap">
+                      <input
+                        type="number"
+                        class="bobot-inline-input"
+                        min="0"
+                        max="100"
+                        step="0.01"
+                        aria-label={`Bobot persen ${item.kode}`}
+                        value={bobotDrafts[item.id] ?? item.bobot_persen ?? 0}
+                        oninput={(e) => {
+                          bobotDrafts = { ...bobotDrafts, [item.id]: Number(e.currentTarget.value) };
+                        }}
+                      />
+                      <span>%</span>
+                    </div>
+                  {:else if item.aktif}
+                    <span class="bobot-readonly-pill">{Number(item.bobot_persen ?? 0).toFixed(1)}%</span>
+                  {:else}
+                    <span class="scale-muted">0%</span>
+                  {/if}
                 </td>
                 <td style="text-align: center;">
                   <button
@@ -613,6 +777,19 @@
               class="form-input"
               min="1"
               bind:value={formIndikator.urutan}
+            />
+          </div>
+
+          <div class="form-field" style="max-width: 110px;">
+            <label for="modal-bobot">Bobot (%)</label>
+            <input
+              id="modal-bobot"
+              type="number"
+              class="form-input"
+              min="0"
+              max="100"
+              step="0.01"
+              bind:value={formIndikator.bobot_persen}
             />
           </div>
         </div>
@@ -1369,5 +1546,88 @@
   .scale-muted {
     font-size: 0.78rem;
     color: #64748b;
+  }
+  .bobot-toolbar-card {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.75rem 1rem;
+    margin-bottom: 0.9rem;
+    border-radius: 10px;
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+  }
+  .bobot-toolbar-info {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+  }
+  .bobot-sum-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.25rem 0.7rem;
+    border-radius: 999px;
+    font-size: 0.82rem;
+    font-weight: 700;
+  }
+  .bobot-sum-pill.ok {
+    background: #dcfce7;
+    color: #166534;
+    border: 1px solid #86efac;
+  }
+  .bobot-sum-pill.warn {
+    background: #fef3c7;
+    color: #92400e;
+    border: 1px solid #fcd34d;
+  }
+  .bobot-hint {
+    font-size: 0.8rem;
+    color: #475569;
+  }
+  .bobot-toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .btn-compact {
+    padding: 0.42rem 0.75rem;
+    font-size: 0.8rem;
+  }
+  .bobot-inline-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-weight: 600;
+    font-size: 0.82rem;
+    color: #0f766e;
+  }
+  .bobot-inline-input {
+    width: 68px;
+    padding: 0.28rem 0.4rem;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    text-align: right;
+    color: #0f172a;
+    background: #ffffff;
+  }
+  .bobot-inline-input:focus {
+    outline: none;
+    border-color: #0d9488;
+  }
+  .bobot-readonly-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.2rem 0.55rem;
+    border-radius: 999px;
+    background: #f0fdfa;
+    color: #0f766e;
+    font-weight: 700;
+    font-size: 0.8rem;
   }
 </style>

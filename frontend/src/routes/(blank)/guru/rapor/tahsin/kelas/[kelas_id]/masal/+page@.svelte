@@ -8,14 +8,17 @@
   import RaporSignatures from '$lib/components/rapor/RaporSignatures.svelte';
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
+  import KriteriaPenilaianBox from '$lib/components/rapor/KriteriaPenilaianBox.svelte';
   import { fetchTahsinWithVersionFallback } from '$lib/components/rapor/raporBrowserUtils.js';
   import {
+    computeTahsinRaporSummary,
     extractSekolahKopConfig,
     fetchPeriodLabels,
     formatKelasLabel,
     formatNisNisn,
     formatSemesterLabel,
-    formatTahunAjaranLabel
+    formatTahunAjaranLabel,
+    hasScoredMasalItem
   } from '$lib/components/rapor/raporUtils.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
@@ -25,11 +28,21 @@
   let sekolahId = $derived($page.url.searchParams.get('sekolah_id') || '');
   let paramTaId = $derived($page.url.searchParams.get('tahun_ajaran_id') || '');
   let paramSemId = $derived($page.url.searchParams.get('semester_id') || '');
+  let onlyScoredParam = $derived($page.url.searchParams.get('only_scored'));
 
   let loading = $state(true);
   let error = $state('');
   let raporList = $state([]);
   let filterOnlyScored = $state(true);
+  let lastOnlyScoredParam = null;
+
+  $effect(() => {
+    if (onlyScoredParam !== lastOnlyScoredParam) {
+      lastOnlyScoredParam = onlyScoredParam;
+      if (onlyScoredParam === '0') filterOnlyScored = false;
+      else if (onlyScoredParam === '1') filterOnlyScored = true;
+    }
+  });
   let periodFallback = $state({ semesterLabel: '', tahunAjaranLabel: '' });
 
   // Dynamic Print Settings
@@ -208,13 +221,13 @@
 
   // Filter siswa: jika filterOnlyScored aktif, hanya tampilkan yang sudah ada nilai/jilid
   let scoredCount = $derived(
-    raporList.filter((r) => r.nilai && r.nilai.jilid && r.details && r.details.length > 0).length
+    raporList.filter((r) => hasScoredMasalItem('tahsin', r)).length
   );
   let totalCount = $derived(raporList.length);
 
   let displayedRaporList = $derived(
     filterOnlyScored
-      ? raporList.filter((r) => r.nilai && r.nilai.jilid && r.details && r.details.length > 0)
+      ? raporList.filter((r) => hasScoredMasalItem('tahsin', r))
       : raporList
   );
 
@@ -239,18 +252,14 @@
     return map;
   }
 
-  function calculatePoin(rapor, indikators, map) {
-    return indikators.reduce((sum, ind) => {
-      const val = map[ind.kode];
-      return sum + (val !== undefined && val !== null ? Number(val) : 0);
-    }, 0);
-  }
-
-  function calculateNilaiAkhir(rapor, totalPoin, totalIndikator) {
-    if (totalIndikator > 0) {
-      return Number((totalPoin / totalIndikator).toFixed(2));
-    }
-    return rapor.nilai?.nilai_akhir || 0;
+  function getStudentSummary(rapor, indikators) {
+    return computeTahsinRaporSummary({
+      indikators,
+      details: rapor.details || [],
+      nilaiHeader: rapor.nilai,
+      kriteriaPenilaian: rapor.kriteria_penilaian || [],
+      skorMaks: rapor.skor_maks
+    });
   }
 
   async function downloadSemuaPDF() {
@@ -467,9 +476,10 @@
         {@const activeJilid = getActiveJilid(rapor)}
         {@const indikators = getIndikatorsForStudent(rapor)}
         {@const detailMap = getDetailMap(rapor)}
-        {@const totalPoin = calculatePoin(rapor, indikators, detailMap)}
-        {@const totalIndikator = indikators.length}
-        {@const nilaiAkhir = calculateNilaiAkhir(rapor, totalPoin, totalIndikator)}
+        {@const summary = getStudentSummary(rapor, indikators)}
+        {@const totalPoin = summary.totalPoin}
+        {@const nilaiAkhir = summary.nilaiAkhir}
+        {@const predikatLabel = summary.predikat}
 
         <div
           class="a4-container mb-8"
@@ -511,7 +521,12 @@
                     {@const score = detailMap[ind.kode]}
                     <tr>
                       <td class="text-center">{i + 1}</td>
-                      <td>{ind.indikator}</td>
+                      <td>
+                        {ind.indikator}
+                        {#if Number(ind.bobot_persen || 0) > 0}
+                          <span style="font-size: 0.78em; color: #475569;">(Bobot {ind.bobot_persen}%)</span>
+                        {/if}
+                      </td>
                       <td class="text-center font-bold">
                         {score !== undefined && score !== null ? score : '-'}
                       </td>
@@ -531,11 +546,19 @@
                   <td class="text-center">{totalPoin}</td>
                 </tr>
 
-                <!-- NILAI RATA-RATA -->
+                <!-- NILAI AKHIR (0-100) -->
                 <tr class="font-bold bg-gray-50 print:bg-transparent">
-                  <td colspan="2" class="text-right pr-4">NILAI RATA-RATA</td>
+                  <td colspan="2" class="text-right pr-4">NILAI AKHIR (SKALA 0–100)</td>
                   <td class="text-center" style="font-size: 14px; color: black;">
                     {nilaiAkhir}
+                  </td>
+                </tr>
+
+                <!-- PREDIKAT -->
+                <tr class="font-bold bg-gray-50 print:bg-transparent">
+                  <td colspan="2" class="text-right pr-4">PREDIKAT</td>
+                  <td class="text-center" style="font-size: 14px; color: black;">
+                    {predikatLabel}
                   </td>
                 </tr>
               </tbody>
@@ -550,6 +573,10 @@
             <p style="margin: 0; line-height: 1.5; font-size: 13px; min-height: 40px; white-space: pre-wrap;">
               {rapor.catatan || '-'}
             </p>
+          </div>
+
+          <div style="margin-top: 12px;">
+            <KriteriaPenilaianBox kriteriaPenilaian={rapor.kriteria_penilaian || []} />
           </div>
 
           <!-- TANDA TANGAN (SIGNATURES) -->

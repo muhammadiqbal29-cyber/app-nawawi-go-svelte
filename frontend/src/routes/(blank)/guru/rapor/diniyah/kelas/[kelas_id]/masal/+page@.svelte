@@ -17,6 +17,7 @@
     formatSemesterLabel,
     formatTahunAjaranLabel,
     groupDiniyahMapel,
+    hasScoredMasalItem,
     toArabicNumeral
   } from '$lib/components/rapor/raporUtils.js';
 
@@ -27,6 +28,7 @@
   let sekolahId = $derived($page.url.searchParams.get('sekolah_id') || '');
   let paramTaId = $derived($page.url.searchParams.get('tahun_ajaran_id') || '');
   let paramSemId = $derived($page.url.searchParams.get('semester_id') || '');
+  let onlyScoredParam = $derived($page.url.searchParams.get('only_scored'));
 
   // Local Signature Settings
   let ttdKepala = $state('');
@@ -76,6 +78,26 @@
   let loading = $state(true);
   let error = $state('');
   let raporList = $state([]);
+  let filterOnlyScored = $state(false);
+  let lastOnlyScoredParam = null;
+
+  $effect(() => {
+    if (onlyScoredParam !== lastOnlyScoredParam) {
+      lastOnlyScoredParam = onlyScoredParam;
+      if (onlyScoredParam === '1') filterOnlyScored = true;
+      else if (onlyScoredParam === '0') filterOnlyScored = false;
+    }
+  });
+
+  let scoredCount = $derived(
+    raporList.filter((r) => hasScoredMasalItem('diniyah', r)).length
+  );
+  let totalCount = $derived(raporList.length);
+  let displayedRaporList = $derived(
+    filterOnlyScored
+      ? raporList.filter((r) => hasScoredMasalItem('diniyah', r))
+      : raporList
+  );
   let periodFallback = $state({ semesterLabel: '', tahunAjaranLabel: '' });
 
   // Dynamic Print Settings
@@ -196,9 +218,13 @@
   let dlStage = $state('');
 
   async function downloadSemuaPDF() {
+    if (displayedRaporList.length === 0) {
+      toastStore.show('Tidak ada data siswa untuk di-download.', 'error');
+      return;
+    }
     isDownloading = true;
     dlProgress = 0;
-    dlTotal = raporList.length;
+    dlTotal = displayedRaporList.length;
     dlCurrentName = '';
     dlStage = 'pdf';
     try {
@@ -223,8 +249,8 @@
       const noPrintEls = document.querySelectorAll('.no-print');
       noPrintEls.forEach(el => { if (!el.classList.contains('dl-overlay')) el.style.display = 'none'; });
 
-      for (let idx = 0; idx < raporList.length; idx++) {
-        const rapor = raporList[idx];
+      for (let idx = 0; idx < displayedRaporList.length; idx++) {
+        const rapor = displayedRaporList[idx];
         dlProgress = idx + 1;
         dlCurrentName = rapor.siswa.nama_lengkap;
         const elId = `rapor-container-${rapor.siswa.id}`;
@@ -301,10 +327,10 @@
     <button type="button" class="btn-back" onclick={() => goto('/guru/rapor/diniyah')}>
       <Icon name="chevronLeft" size={16} /> Kembali
     </button>
-    <button type="button" class="btn-print" onclick={() => window.print()} disabled={loading || !!error || raporList.length === 0}>
+    <button type="button" class="btn-print" onclick={() => window.print()} disabled={loading || !!error || displayedRaporList.length === 0}>
       🖨️ Cetak Rapor (Print)
     </button>
-    <button type="button" class="btn-download" onclick={downloadSemuaPDF} disabled={loading || !!error || raporList.length === 0 || isDownloading}>
+    <button type="button" class="btn-download" onclick={downloadSemuaPDF} disabled={loading || !!error || displayedRaporList.length === 0 || isDownloading}>
       {isDownloading ? '⏳ Memproses PDF...' : '📦 Download Semua PDF (.zip)'}
     </button>
   </div>
@@ -316,7 +342,13 @@
   {:else if raporList.length > 0}
     <!-- Edit Settings -->
     <div class="settings-box no-print">
-      <h4 style="margin-top: 0;">Pengaturan Cetak (Tidak ikut terprint)</h4>
+      <div class="settings-head-row">
+        <h4 style="margin: 0;">Pengaturan Cetak (Tidak ikut terprint)</h4>
+        <label class="filter-toggle">
+          <input type="checkbox" bind:checked={filterOnlyScored} />
+          <span>Hanya cetak siswa yang telah dinilai ({scoredCount} dari {totalCount} siswa)</span>
+        </label>
+      </div>
       <div class="settings-grid">
         <label>
           Kota:
@@ -364,7 +396,15 @@
     </div>
 
     <!-- Render all students -->
-    {#each raporList as rapor (rapor.siswa?.id || rapor)}
+    {#if displayedRaporList.length === 0}
+      <div class="empty-box no-print">
+        <p style="font-weight: 600; margin: 0;">Tidak ada data siswa yang telah dinilai untuk dicetak.</p>
+        <p style="font-size: 0.85rem; color: #6b7280; margin: 0.35rem 0 0;">
+          Nonaktifkan filter di atas bila ingin mencetak semua siswa di kelas ini.
+        </p>
+      </div>
+    {:else}
+    {#each displayedRaporList as rapor (rapor.siswa?.id || rapor)}
       {@const groups = groupDiniyahMapel(rapor.mapel_nilai)}
       <!-- A4 Paper Container -->
       <div class="a4-container" id="rapor-container-{rapor.siswa.id}">
@@ -506,6 +546,7 @@
       </div>
       <div class="page-break" style="page-break-after: always;"></div>
     {/each}
+    {/if}
   {:else}
     <div class="error-box">Data rapor masal kosong.</div>
   {/if}
@@ -948,6 +989,33 @@
     color: #94a3b8;
     margin: 0.75rem 0 0;
     font-weight: 600;
+  }
+  .settings-head-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    margin-bottom: 0.85rem;
+  }
+  .filter-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #374151;
+    cursor: pointer;
+  }
+  .empty-box {
+    background: white;
+    border-radius: 12px;
+    max-width: 210mm;
+    margin: 0 auto 1.5rem;
+    padding: 2.5rem 1.5rem;
+    text-align: center;
+    color: #374151;
+    border: 1px dashed #d1d5db;
   }
 
 </style>

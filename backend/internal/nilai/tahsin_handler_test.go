@@ -4,15 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/konfigurasiTahsin"
+	"siakad-nawawi-be/internal/logger"
 	"siakad-nawawi-be/internal/models"
 )
 
@@ -145,8 +149,11 @@ func TestAutosaveNilaiTahsinDetailHandler_V1(t *testing.T) {
 	if !ok {
 		t.Fatalf("Header tidak ditemukan dalam response")
 	}
-	if headerMap["nilai_akhir"].(float64) != 4 {
-		t.Errorf("Nilai akhir diharapkan 4, didapat %v", headerMap["nilai_akhir"])
+	if headerMap["nilai_akhir"].(float64) != 80 {
+		t.Errorf("Nilai akhir V1 ternormalisasi diharapkan 80, didapat %v", headerMap["nilai_akhir"])
+	}
+	if headerMap["predikat"].(string) != "جَيِّد جِدًّا" {
+		t.Errorf("Predikat V1 skor 80 diharapkan 'جَيِّد جِدًّا', didapat %v", headerMap["predikat"])
 	}
 
 	// Test 2: Simpan nilai di luar rentang 1-5 di V1 -> harus 400
@@ -205,8 +212,8 @@ func TestAutosaveNilaiTahsinDetailV2Handler_V2(t *testing.T) {
 	if headerMap["nilai_akhir"].(float64) != 85 {
 		t.Errorf("Nilai akhir V2 diharapkan 85, didapat %v", headerMap["nilai_akhir"])
 	}
-	if headerMap["predikat"].(string) != "B" {
-		t.Errorf("Predikat V2 skor 85 diharapkan 'B', didapat %v", headerMap["predikat"])
+	if headerMap["predikat"].(string) != "جَيِّد جِدًّا" {
+		t.Errorf("Predikat V2 skor 85 diharapkan 'جَيِّد جِدًّا', didapat %v", headerMap["predikat"])
 	}
 
 	// Test 2: Simpan nilai di luar rentang 1-100 di V2 -> harus 400
@@ -419,5 +426,200 @@ func TestResetAndMasalTahsinV2Consistency(t *testing.T) {
 	inds, ok := list[0]["indikator_list"].([]interface{})
 	if !ok || len(inds) == 0 {
 		t.Errorf("indikator_list pada masal V2 seharusnya terisi")
+	}
+}
+
+func TestTahsinWeightedScoringAndArabicPredicateBothScales(t *testing.T) {
+	sekolah, ta, sem, _, siswa := setupTahsinTestDB()
+	if err := database.EnsureDefaultTahsinForPeriod(database.DB, sekolah.ID, ta.ID, sem.ID); err != nil {
+		t.Fatalf("gagal init tahsin: %v", err)
+	}
+
+	// Siapkan 4 indikator Jilid 3 dengan bobot 10%, 15%, 10%, 65%
+	var j3Inds []models.IndikatorTahsin
+	database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jilid = ?", sekolah.ID, ta.ID, sem.ID, 3).
+		Order("urutan ASC, id ASC").Find(&j3Inds)
+	if len(j3Inds) > 4 {
+		extra := j3Inds[4:]
+		database.DB.Delete(&extra)
+		j3Inds = j3Inds[:4]
+	} else {
+		for len(j3Inds) < 4 {
+			extra := models.IndikatorTahsin{
+				SekolahID: sekolah.ID, TahunAjaranID: ta.ID, SemesterID: sem.ID,
+				Jilid: 3, Kode: "J3.E" + strconv.Itoa(len(j3Inds)+1),
+				Indikator: "Indikator J3 Tambahan", Urutan: len(j3Inds) + 1, Aktif: true,
+			}
+			database.DB.Create(&extra)
+			j3Inds = append(j3Inds, extra)
+		}
+	}
+	weights := []float64{10, 15, 10, 65}
+	for i := range j3Inds {
+		database.DB.Model(&j3Inds[i]).Update("bobot_persen", weights[i])
+	}
+
+	// Skala 1: input 1-5 (1, 1, 1, 5) -> 20%*10% + 20%*15% + 20%*10% + 100%*65% = 72.0 ("جَيِّد")
+	database.DB.Create(&models.KonfigurasiNilaiTahfiz{
+		SekolahID: sekolah.ID, TahunAjaranID: ta.ID, SemesterID: sem.ID,
+		JenisPenilaian: JenisPenilaianKelulusan, Pembagi: 1, KriteriaPenilaian: models.EncodeKriteria(models.GetDefaultKriteria()),
+		TahsinSkorMin: 1, TahsinSkorMaks: 5, Aktif: true,
+	})
+
+	siswaIDStr := strconv.Itoa(siswa.ID)
+	skor1To5 := []int{1, 1, 1, 5}
+	for i, ind := range j3Inds {
+		v := skor1To5[i]
+		body, _ := json.Marshal(map[string]interface{}{
+			"siswa_id":        siswa.ID,
+			"tahun_ajaran_id": ta.ID,
+			"semester_id":     sem.ID,
+			"jenis_penilaian": "semester",
+			"mata_pelajaran":  "Tahsin",
+			"jilid":           3,
+			"kode":            ind.Kode,
+			"indikator":       ind.Indikator,
+			"urutan":          ind.Urutan,
+			"nilai":           v,
+		})
+		req := httptest.NewRequest("PUT", "/api/guru/siswa/"+siswaIDStr+"/nilai-tahsin/detail", bytes.NewBuffer(body))
+		req = mux.SetURLVars(req, map[string]string{"siswa_id": siswaIDStr})
+		req = withAdminContextTahsin(req)
+		rr := httptest.NewRecorder()
+		AutosaveNilaiTahsinDetailHandler(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("autosave tahsin 1-5 ind %d failed (%d): %s", i, rr.Code, rr.Body.String())
+		}
+	}
+
+	var h1 models.NilaiTahsin
+	database.DB.Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", siswa.ID, sekolah.ID, ta.ID, sem.ID).First(&h1)
+	if math.Abs(h1.NilaiAkhir-72.0) > 0.05 {
+		t.Fatalf("expected weighted 1-5 nilai_akhir=72.0, got %.2f", h1.NilaiAkhir)
+	}
+	if h1.Predikat != "جَيِّد" {
+		t.Fatalf("expected Arabic predikat جَيِّد for 72.0, got %q", h1.Predikat)
+	}
+
+	// Verifikasi GET endpoint menyertakan kriteria_penilaian & bobot_persen
+	reqGet := httptest.NewRequest("GET", "/api/guru/siswa/"+siswaIDStr+"/nilai-tahsin?tahun_ajaran_id="+strconv.Itoa(ta.ID)+"&semester_id="+strconv.Itoa(sem.ID), nil)
+	reqGet = mux.SetURLVars(reqGet, map[string]string{"siswa_id": siswaIDStr})
+	reqGet = withAdminContextTahsin(reqGet)
+	rrGet := httptest.NewRecorder()
+	GetNilaiTahsinBySiswaHandler(rrGet, reqGet)
+	var getResp map[string]interface{}
+	_ = json.Unmarshal(rrGet.Body.Bytes(), &getResp)
+	if _, ok := getResp["kriteria_penilaian"].([]interface{}); !ok {
+		t.Fatalf("expected kriteria_penilaian in GET /nilai-tahsin response")
+	}
+
+	// Skala 2: siswa baru dengan skala 1-100 (100, 100, 100, 80) -> 35 + 52 = 87.0 ("جَيِّد جِدًّا")
+	database.DB.Model(&models.KonfigurasiNilaiTahfiz{}).
+		Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?", sekolah.ID, ta.ID, sem.ID, JenisPenilaianKelulusan).
+		Updates(map[string]interface{}{"tahsin_skor_min": 1, "tahsin_skor_maks": 100})
+
+	var kelas models.Kelas
+	database.DB.First(&kelas)
+	siswa2 := models.Siswa{SekolahID: sekolah.ID, NamaLengkap: "Budi Santoso", NIS: "2026999", NISN: "9876543210"}
+	database.DB.Create(&siswa2)
+	database.DB.Create(&models.RiwayatKelas{
+		SiswaID: siswa2.ID, KelasID: &kelas.ID, SekolahID: sekolah.ID, TahunAjaranID: ta.ID, Rombel: "A",
+	})
+	siswa2IDStr := strconv.Itoa(siswa2.ID)
+
+	skor1To100 := []int{100, 100, 100, 80}
+	for i, ind := range j3Inds {
+		v := skor1To100[i]
+		body, _ := json.Marshal(map[string]interface{}{
+			"siswa_id":        siswa2.ID,
+			"tahun_ajaran_id": ta.ID,
+			"semester_id":     sem.ID,
+			"jenis_penilaian": "semester",
+			"mata_pelajaran":  "Tahsin",
+			"jilid":           3,
+			"kode":            ind.Kode,
+			"indikator":       ind.Indikator,
+			"urutan":          ind.Urutan,
+			"nilai":           v,
+		})
+		req := httptest.NewRequest("PUT", "/api/guru/siswa/"+siswa2IDStr+"/nilai-tahsin/detail", bytes.NewBuffer(body))
+		req = mux.SetURLVars(req, map[string]string{"siswa_id": siswa2IDStr})
+		req = withAdminContextTahsin(req)
+		rr := httptest.NewRecorder()
+		AutosaveNilaiTahsinDetailHandler(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("autosave tahsin 1-100 ind %d failed (%d): %s", i, rr.Code, rr.Body.String())
+		}
+	}
+
+	var h2 models.NilaiTahsin
+	database.DB.Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", siswa2.ID, sekolah.ID, ta.ID, sem.ID).First(&h2)
+	if math.Abs(h2.NilaiAkhir-87.0) > 0.05 {
+		t.Fatalf("expected weighted 1-100 nilai_akhir=87.0, got %.2f", h2.NilaiAkhir)
+	}
+	if h2.Predikat != "جَيِّد جِدًّا" {
+		t.Fatalf("expected Arabic predikat جَيِّد جِدًّا for 87.0, got %q", h2.Predikat)
+	}
+}
+
+func TestAutosaveAndSaveCatatanTahsinLogsActivity(t *testing.T) {
+	sekolah, ta, sem, _, siswa := setupTahsinTestDB()
+	user := models.User{Email: "guru-tahsin@test.id", Password: "x", Role: "guru"}
+	if err := database.DB.Create(&user).Error; err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	guru := models.Guru{UserID: user.ID, NamaLengkap: "Ustadzah Tahsin", StatusAktif: true, AksesSekolah: fmt.Sprintf(`{"%d":["paket_alquran"]}`, sekolah.ID)}
+	if err := database.DB.Create(&guru).Error; err != nil {
+		t.Fatalf("create guru: %v", err)
+	}
+
+	withGuruCtx := func(req *http.Request) *http.Request {
+		ctx := context.WithValue(req.Context(), "role", "guru")
+		ctx = context.WithValue(ctx, "user_id", user.ID)
+		return req.WithContext(ctx)
+	}
+
+	jilidBody, _ := json.Marshal(map[string]interface{}{
+		"tahun_ajaran_id": ta.ID,
+		"semester_id":     sem.ID,
+		"jenis_penilaian": "semester",
+		"mata_pelajaran":  "Tahsin",
+		"jilid":           2,
+	})
+	reqJ := httptest.NewRequest("POST", "/api/guru/siswa/"+strconv.Itoa(siswa.ID)+"/nilai-tahsin/jilid", bytes.NewBuffer(jilidBody))
+	reqJ = mux.SetURLVars(reqJ, map[string]string{"siswa_id": strconv.Itoa(siswa.ID)})
+	reqJ = withGuruCtx(reqJ)
+	rrJ := httptest.NewRecorder()
+	SaveTahsinJilidHandler(rrJ, reqJ)
+	if rrJ.Code != http.StatusOK {
+		t.Fatalf("SaveTahsinJilidHandler failed (%d): %s", rrJ.Code, rrJ.Body.String())
+	}
+
+	catatanBody, _ := json.Marshal(map[string]interface{}{
+		"tahun_ajaran_id": ta.ID,
+		"semester_id":     sem.ID,
+		"jenis_penilaian": "semester",
+		"mata_pelajaran":  "Tahsin",
+		"catatan":         "Bagus",
+	})
+	reqC := httptest.NewRequest("POST", "/api/guru/siswa/"+strconv.Itoa(siswa.ID)+"/nilai-tahsin/catatan", bytes.NewBuffer(catatanBody))
+	reqC = mux.SetURLVars(reqC, map[string]string{"siswa_id": strconv.Itoa(siswa.ID)})
+	reqC = withGuruCtx(reqC)
+	rrC := httptest.NewRecorder()
+	SaveCatatanTahsinHandler(rrC, reqC)
+	if rrC.Code != http.StatusOK {
+		t.Fatalf("SaveCatatanTahsinHandler failed (%d): %s", rrC.Code, rrC.Body.String())
+	}
+
+	if ok := logger.FlushAutosaveLogs(2 * time.Second); !ok {
+		t.Fatalf("timeout waiting autosave logs flush")
+	}
+
+	var logs []models.LogAktivitasGuru
+	if err := database.DB.Where("guru_id = ? AND modul = ?", guru.ID, "Penilaian Tahsin").Find(&logs).Error; err != nil {
+		t.Fatalf("query tahsin logs: %v", err)
+	}
+	if len(logs) < 2 {
+		t.Fatalf("expected at least 2 Penilaian Tahsin logs, got %d (%+v)", len(logs), logs)
 	}
 }

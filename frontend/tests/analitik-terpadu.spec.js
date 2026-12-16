@@ -66,6 +66,13 @@ test('SD paket_alquran hanya menampilkan tab Tahsin & Tahfiz serta OAA khusus Al
         skor_min: 1,
         skor_maks: 5,
         weak_threshold_label: 'Skor < 3 (Skala 1–5)',
+        kriteria: [
+          { min: 90, max: 100, arab: 'مُمْتَاز', indo: 'Istimewa' },
+          { min: 80, max: 89, arab: 'جَيِّد جِدًّا', indo: 'Sangat Baik' },
+          { min: 70, max: 79, arab: 'جَيِّد', indo: 'Baik' },
+          { min: 60, max: 69, arab: 'مَقْبُول', indo: 'Cukup' },
+          { min: 0, max: 59, arab: 'رَاسِب', indo: 'Mengulang' }
+        ],
         kpi: {
           total_siswa: 53,
           terdata_jilid: 8,
@@ -73,8 +80,12 @@ test('SD paket_alquran hanya menampilkan tab Tahsin & Tahfiz serta OAA khusus Al
           sudah_dinilai: 6,
           belum_dinilai: 47,
           jilid_utama: 3,
-          rata_nilai_jilid: 4.1
+          rata_nilai_jilid: 82.0
         },
+        class_bars: [
+          { label: 'I A', total_siswa: 26, sudah_dinilai: 4, avg_nilai: 85.0, avg_pct: 85.0 },
+          { label: 'I B', total_siswa: 27, sudah_dinilai: 2, avg_nilai: 76.0, avg_pct: 76.0 }
+        ],
         jilid_bars: [1, 2, 3, 4, 5, 6].map((j) => ({
           jilid: j,
           nama_jilid: `Jilid ${j}`,
@@ -82,7 +93,7 @@ test('SD paket_alquran hanya menampilkan tab Tahsin & Tahfiz serta OAA khusus Al
           total_terdata: j === 3 ? 6 : 0,
           sudah_dinilai: j === 3 ? 6 : 0,
           belum_dinilai: 0,
-          rata_nilai: j === 3 ? 4.1 : 0
+          rata_nilai: j === 3 ? 82.0 : 0
         })),
         jilid_details: {
           '3': {
@@ -92,17 +103,17 @@ test('SD paket_alquran hanya menampilkan tab Tahsin & Tahfiz serta OAA khusus Al
             total_terdata: 6,
             sudah_dinilai: 6,
             belum_dinilai: 0,
-            rata_nilai: 4.1,
+            rata_nilai: 82.0,
             jumlah_indikator: 1,
             indicators: [
-              { kode: 'j3_sukun', nama: 'Bacaan Sukun', avg_score: 2.5, filled_count: 6, weak_count: 2, classes: { 'I A': 2 } }
+              { kode: 'j3_sukun', nama: 'Bacaan Sukun', bobot_persen: 65, avg_score: 2.5, filled_count: 6, weak_count: 2, classes: { 'I A': 2 } }
             ],
             predikats: [
-              { kode: 'A', label: 'Predikat A', count: 4, pct: 66.7, classes: { 'I A': 4 } },
-              { kode: 'C', label: 'Predikat C', count: 2, pct: 33.3, classes: { 'I A': 2 } }
+              { kode: 'مُمْتَاز', indo: 'Istimewa', label: 'مُمْتَاز (Istimewa)', count: 4, pct: 66.7, classes: { 'I A': 4 } },
+              { kode: 'جَيِّد', indo: 'Baik', label: 'جَيِّد (Baik)', count: 2, pct: 33.3, classes: { 'I A': 2 } }
             ],
             priority_students: [
-              { siswa_id: 30, nama: 'Ali SD', kelas_label: 'I A', jilid: 3, nilai_akhir: 2.5, predikat: 'C', jumlah_indikator: 5 }
+              { siswa_id: 30, nama: 'Ali SD', kelas_label: 'I A', jilid: 3, nilai_akhir: 72.0, predikat: 'جَيِّد', jumlah_indikator: 5 }
             ]
           }
         }
@@ -152,7 +163,7 @@ test('SD paket_alquran hanya menampilkan tab Tahsin & Tahfiz serta OAA khusus Al
     }
   });
 
-  await page.goto('/guru/analitik');
+  await page.goto('/guru/analitik', { waitUntil: 'networkidle' });
   await expect(page.getByRole('button', { name: 'Tahsin' })).toBeVisible();
   await expect(page.getByRole('button', { name: "Tahfiz & Tasmi'" })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Diniyah' })).toHaveCount(0);
@@ -161,6 +172,7 @@ test('SD paket_alquran hanya menampilkan tab Tahsin & Tahfiz serta OAA khusus Al
   await page.getByRole('button', { name: /Lihat Detail Jilid 3/i }).click();
   await expect(page.getByText('I A: 2 siswa')).toBeVisible();
   await expect(page.getByText('I A: 4 siswa')).toBeVisible();
+  await expect(page.getByText('(65%)')).toBeVisible();
   await page.getByText('Ali SD').click();
   await expect(page.getByText('Kartu Profil Lintas Pilar')).toBeVisible();
   await expect(page.locator('.oaa-index-box strong')).toHaveText('82,0');
@@ -251,7 +263,7 @@ test('SMP 4 pilar menampilkan toggle PTS/PAS Diniyah, Keseharian, dan Radar 4 su
     }
   });
 
-  await page.goto('/guru/analitik');
+  await page.goto('/guru/analitik', { waitUntil: 'networkidle' });
   await expect(page.getByRole('button', { name: 'Diniyah' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Keseharian' })).toBeVisible();
 
@@ -327,7 +339,7 @@ test('Guru dengan izin parsial di SMP hanya melihat tab sesuai izinnya', async (
     }
   });
 
-  await page.goto('/guru/analitik');
+  await page.goto('/guru/analitik', { waitUntil: 'networkidle' });
   await expect(page.getByRole('button', { name: 'Tahsin' })).toBeVisible();
   await expect(page.getByRole('button', { name: "Tahfiz & Tasmi'" })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Diniyah' })).toHaveCount(0);

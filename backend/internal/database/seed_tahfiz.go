@@ -177,7 +177,7 @@ func normalizeSurahKey(s string) string {
 	return s
 }
 
-// SeedMasterMateriTahfiz30Juz memastikan setiap sekolah memiliki master 30 juz lengkap dan terurut rapi pada tahun ajaran aktif (jika baru atau sudah memiliki data materi di tahun tersebut).
+// SeedMasterMateriTahfiz30Juz memastikan setiap sekolah memiliki master 30 juz lengkap dan terurut rapi pada periode aktif (jika baru atau sudah memiliki data materi di periode tersebut).
 func SeedMasterMateriTahfiz30Juz() {
 	var schools []models.Sekolah
 	if err := DB.Find(&schools).Error; err != nil || len(schools) == 0 {
@@ -185,18 +185,19 @@ func SeedMasterMateriTahfiz30Juz() {
 	}
 
 	defaultTA := ResolveDefaultTahunAjaranID(DB)
+	defaultSem := ResolveDefaultSemesterID(DB, defaultTA)
 	for _, school := range schools {
-		// Jangan isi otomatis tahun baru jika sekolah sudah punya materi/konfigurasi di tahun ajaran lain.
-		if SchoolHasMateriInOtherYears(DB, school.ID, defaultTA) || SchoolHasAlquranConfigInOtherYears(DB, school.ID, defaultTA) {
+		// Jangan isi otomatis periode baru jika sekolah sudah punya materi/konfigurasi di periode lain.
+		if SchoolHasMateriInOtherPeriods(DB, school.ID, defaultTA, defaultSem) || SchoolHasAlquranConfigInOtherPeriods(DB, school.ID, defaultTA, defaultSem) {
 			continue
 		}
-		if err := SeedMasterMateriTahfizForSchoolYear(DB, school.ID, defaultTA); err != nil {
-			slog.Error("Gagal seed surah 30 juz", "sekolah_id", school.ID, "tahun_ajaran_id", defaultTA, "error", err)
+		if err := SeedMasterMateriTahfizForPeriod(DB, school.ID, defaultTA, defaultSem); err != nil {
+			slog.Error("Gagal seed surah 30 juz", "sekolah_id", school.ID, "tahun_ajaran_id", defaultTA, "semester_id", defaultSem, "error", err)
 		}
 	}
 }
 
-// SeedDefaultKonfigurasiTahfizKelulusan mengunci target juz kelulusan sesuai visi sekolah pada tahun ajaran aktif.
+// SeedDefaultKonfigurasiTahfizKelulusan mengunci target juz kelulusan sesuai visi sekolah pada periode aktif.
 func SeedDefaultKonfigurasiTahfizKelulusan() {
 	var schools []models.Sekolah
 	if err := DB.Find(&schools).Error; err != nil || len(schools) == 0 {
@@ -204,9 +205,13 @@ func SeedDefaultKonfigurasiTahfizKelulusan() {
 	}
 
 	defaultTA := ResolveDefaultTahunAjaranID(DB)
+	defaultSem := ResolveDefaultSemesterID(DB, defaultTA)
 	for _, school := range schools {
 		var konfig models.KonfigurasiNilaiTahfiz
-		err := DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ?", school.ID, defaultTA, "kelulusan").First(&konfig).Error
+		err := DB.Where(
+			"sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?",
+			school.ID, defaultTA, defaultSem, "kelulusan",
+		).First(&konfig).Error
 
 		defaultJuz := "26,27,28,29,30" // Default SMP (5 Juz)
 		defaultTingkat := "[3]"
@@ -224,7 +229,7 @@ func SeedDefaultKonfigurasiTahfizKelulusan() {
 		validJuz := strings.Split(defaultJuz, ",")
 		var surahCount int64
 		DB.Model(&models.MateriTahfiz{}).
-			Where("sekolah_id = ? AND tahun_ajaran_id = ? AND juz IN ? AND aktif = ?", school.ID, defaultTA, validJuz, true).
+			Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND juz IN ? AND aktif = ?", school.ID, defaultTA, defaultSem, validJuz, true).
 			Count(&surahCount)
 
 		pembagi := int(surahCount)
@@ -233,13 +238,14 @@ func SeedDefaultKonfigurasiTahfizKelulusan() {
 		}
 
 		if err == gorm.ErrRecordNotFound {
-			// Hanya isi otomatis jika sekolah belum punya konfigurasi di tahun ajaran lain.
-			if SchoolHasAlquranConfigInOtherYears(DB, school.ID, defaultTA) {
+			// Hanya isi otomatis jika sekolah belum punya konfigurasi di periode lain.
+			if SchoolHasAlquranConfigInOtherPeriods(DB, school.ID, defaultTA, defaultSem) {
 				continue
 			}
 			newKonfig := models.KonfigurasiNilaiTahfiz{
 				SekolahID:             school.ID,
 				TahunAjaranID:         defaultTA,
+				SemesterID:            defaultSem,
 				JenisPenilaian:        "kelulusan",
 				Pembagi:               pembagi,
 				JuzKelulusan:          defaultJuz,

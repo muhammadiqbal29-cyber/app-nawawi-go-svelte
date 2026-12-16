@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -449,5 +450,128 @@ func TestConcurrentEnsureDefaultTahsinTemplateAndReset(t *testing.T) {
 	database.DB.Model(&models.JilidTahsin{}).Where("sekolah_id = ? AND tahun_ajaran_id = ?", sekolah.ID, ta.ID).Count(&jilidCount)
 	if jilidCount != 6 {
 		t.Fatalf("diharapkan tepat 6 jilid setelah reset, didapat %d", jilidCount)
+	}
+}
+
+func TestTahsinBobotBatchAndSamePeriodRecalc(t *testing.T) {
+	setupTestDB()
+
+	ta := models.TahunAjaran{NamaTahun: "2026/2027", TahunAwal: 2026, TahunAkhir: 2027, Status: "Active"}
+	database.DB.Create(&ta)
+	sem1 := models.Semester{TahunAjaranID: ta.ID, TipeSemester: "Ganjil", StatusAktif: true}
+	sem2 := models.Semester{TahunAjaranID: ta.ID, TipeSemester: "Genap", StatusAktif: false}
+	database.DB.Create(&sem1)
+	database.DB.Create(&sem2)
+
+	sekolah := createTestSekolah(t)
+	if err := database.EnsureDefaultTahsinForPeriod(database.DB, sekolah.ID, ta.ID, sem1.ID); err != nil {
+		t.Fatalf("gagal init tahsin sem1: %v", err)
+	}
+	if err := database.EnsureDefaultTahsinForPeriod(database.DB, sekolah.ID, ta.ID, sem2.ID); err != nil {
+		t.Fatalf("gagal init tahsin sem2: %v", err)
+	}
+
+	// Siapkan tepat 4 indikator di Jilid 1 Semester 1
+	var j1Inds []models.IndikatorTahsin
+	database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jilid = ?", sekolah.ID, ta.ID, sem1.ID, 1).
+		Order("urutan ASC, id ASC").Find(&j1Inds)
+	if len(j1Inds) > 4 {
+		extra := j1Inds[4:]
+		database.DB.Delete(&extra)
+		j1Inds = j1Inds[:4]
+	} else {
+		for len(j1Inds) < 4 {
+			extra := models.IndikatorTahsin{
+				SekolahID: sekolah.ID, TahunAjaranID: ta.ID, SemesterID: sem1.ID,
+				Jilid: 1, Kode: "J1.X" + strconv.Itoa(len(j1Inds)+1),
+				Indikator: "Indikator Tambahan", Urutan: len(j1Inds) + 1, Aktif: true,
+			}
+			database.DB.Create(&extra)
+			j1Inds = append(j1Inds, extra)
+		}
+	}
+
+	// Buat data nilai siswa di Sem 1 (skala 1-5: 5, 5, 5, 1) dan Sem 2 (harus terisolasi)
+	s := models.Siswa{SekolahID: sekolah.ID, NamaLengkap: "Budi", NISN: "0011223344"}
+	database.DB.Create(&s)
+
+	hSem1 := models.NilaiTahsin{
+		SiswaID: s.ID, SekolahID: sekolah.ID, TahunAjaranID: ta.ID, SemesterID: sem1.ID,
+		JenisPenilaian: "semester", MataPelajaran: "Tahsin", Jilid: 1, SkorMin: 1, SkorMaks: 5,
+		NilaiAkhir: 80, Predikat: "جَيِّد جِدًّا",
+	}
+	database.DB.Create(&hSem1)
+	rawVals := []int{5, 5, 5, 1}
+	for i, ind := range j1Inds {
+		v := rawVals[i]
+		database.DB.Create(&models.NilaiTahsinDetail{
+			NilaiTahsinID: hSem1.ID, IndikatorTahsinID: &ind.ID, Jilid: 1,
+			Kode: ind.Kode, Indikator: ind.Indikator, Urutan: ind.Urutan,
+			SkorMin: 1, SkorMaks: 5, BobotPersen: 25, Nilai: &v,
+		})
+	}
+
+	hSem2 := models.NilaiTahsin{
+		SiswaID: s.ID, SekolahID: sekolah.ID, TahunAjaranID: ta.ID, SemesterID: sem2.ID,
+		JenisPenilaian: "semester", MataPelajaran: "Tahsin", Jilid: 1, SkorMin: 1, SkorMaks: 5,
+		TotalBobot: 100, NilaiAkhir: 80, Predikat: "جَيِّد جِدًّا",
+	}
+	database.DB.Create(&hSem2)
+
+	sidStr := strconv.Itoa(sekolah.ID)
+
+	// 1. Tolak batch jika jumlah != 100%
+	badBody, _ := json.Marshal(map[string]interface{}{
+		"tahun_ajaran_id": ta.ID,
+		"semester_id":     sem1.ID,
+		"jilid":           1,
+		"weights": []map[string]interface{}{
+			{"id": j1Inds[0].ID, "bobot_persen": 10},
+			{"id": j1Inds[1].ID, "bobot_persen": 10},
+			{"id": j1Inds[2].ID, "bobot_persen": 10},
+			{"id": j1Inds[3].ID, "bobot_persen": 50},
+		},
+	})
+	reqBad := httptest.NewRequest("PUT", "/api/guru/sekolah/"+sidStr+"/tahsin/indikator/bobot", bytes.NewBuffer(badBody))
+	reqBad = mux.SetURLVars(reqBad, map[string]string{"sekolah_id": sidStr})
+	reqBad = withAdminContext(reqBad)
+	rrBad := httptest.NewRecorder()
+	UpdateTahsinIndikatorBobotBatchHandler(rrBad, reqBad)
+	if rrBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when tahsin bobot sum != 100%%, got %d: %s", rrBad.Code, rrBad.Body.String())
+	}
+
+	// 2. Simpan bobot 10%, 15%, 10%, 65% -> Sem1 NilaiAkhir harus terhitung ulang = 48.0 ("رَاسِب"), Sem2 tetap 80.0
+	goodBody, _ := json.Marshal(map[string]interface{}{
+		"tahun_ajaran_id": ta.ID,
+		"semester_id":     sem1.ID,
+		"jilid":           1,
+		"weights": []map[string]interface{}{
+			{"id": j1Inds[0].ID, "bobot_persen": 10},
+			{"id": j1Inds[1].ID, "bobot_persen": 15},
+			{"id": j1Inds[2].ID, "bobot_persen": 10},
+			{"id": j1Inds[3].ID, "bobot_persen": 65},
+		},
+	})
+	reqGood := httptest.NewRequest("PUT", "/api/guru/sekolah/"+sidStr+"/tahsin/indikator/bobot", bytes.NewBuffer(goodBody))
+	reqGood = mux.SetURLVars(reqGood, map[string]string{"sekolah_id": sidStr})
+	reqGood = withAdminContext(reqGood)
+	rrGood := httptest.NewRecorder()
+	UpdateTahsinIndikatorBobotBatchHandler(rrGood, reqGood)
+	if rrGood.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving tahsin bobot, got %d: %s", rrGood.Code, rrGood.Body.String())
+	}
+
+	var refreshedSem1, refreshedSem2 models.NilaiTahsin
+	database.DB.First(&refreshedSem1, hSem1.ID)
+	database.DB.First(&refreshedSem2, hSem2.ID)
+	if math.Abs(refreshedSem1.NilaiAkhir-48.0) > 0.05 {
+		t.Fatalf("expected recalculated sem1 nilai_akhir=48.0, got %.2f", refreshedSem1.NilaiAkhir)
+	}
+	if refreshedSem1.Predikat != "رَاسِب" {
+		t.Fatalf("expected recalculated sem1 predikat=رَاسِب, got %q", refreshedSem1.Predikat)
+	}
+	if math.Abs(refreshedSem2.NilaiAkhir-80.0) > 0.05 {
+		t.Fatalf("expected sem2 nilai_akhir isolated at 80.0, got %.2f", refreshedSem2.NilaiAkhir)
 	}
 }

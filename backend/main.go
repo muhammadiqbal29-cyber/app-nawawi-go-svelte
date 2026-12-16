@@ -214,8 +214,10 @@ func main() {
 
 	// Rute Konfigurasi Indikator & Skala Al-Qur'an (Hanya Admin)
 	adminRouter.HandleFunc("/sekolah/{sekolah_id}/tahfiz/indikator", middleware.RequireRole("admin")(konfigurasiTahfiz.CreateIndikatorTahfizHandler)).Methods("POST")
+	adminRouter.HandleFunc("/sekolah/{sekolah_id}/tahfiz/indikator/bobot", middleware.RequireRole("admin")(konfigurasiTahfiz.UpdateTahfizIndikatorBobotBatchHandler)).Methods("PUT")
 	adminRouter.HandleFunc("/tahfiz/indikator/{id:[0-9]+}", middleware.RequireRole("admin")(konfigurasiTahfiz.UpdateIndikatorTahfizHandler)).Methods("PUT")
 	adminRouter.HandleFunc("/tahfiz/indikator/{id:[0-9]+}", middleware.RequireRole("admin")(konfigurasiTahfiz.DeleteIndikatorTahfizHandler)).Methods("DELETE")
+	adminRouter.HandleFunc("/sekolah/{sekolah_id}/tahsin/indikator/bobot", middleware.RequireRole("admin")(konfigurasiTahsin.UpdateTahsinIndikatorBobotBatchHandler)).Methods("PUT")
 	adminRouter.HandleFunc("/sekolah/{sekolah_id}/alquran/pengaturan", middleware.RequireRole("admin")(konfigurasiTahfiz.UpdateAlquranPengaturanAdminHandler)).Methods("PUT", "POST")
 	adminRouter.HandleFunc("/sekolah/{sekolah_id}/alquran/salin", middleware.RequireRole("admin")(konfigurasiTahfiz.CopyAlquranConfigHandler)).Methods("POST")
 	adminRouter.HandleFunc("/sekolah/{sekolah_id}/alquran/template", middleware.RequireRole("admin")(konfigurasiTahfiz.InitTemplateAlquranYearHandler)).Methods("POST")
@@ -352,6 +354,7 @@ func main() {
 	// Rute Konfigurasi Indikator & Jilid Tahsin (Iqro 1-6)
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/tahsin/indikator", konfigurasiTahsin.GetIndikatorTahsinHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/tahsin/indikator", konfigurasiTahsin.CreateIndikatorTahsinHandler).Methods("POST")
+	guruRouter.HandleFunc("/sekolah/{sekolah_id}/tahsin/indikator/bobot", konfigurasiTahsin.UpdateTahsinIndikatorBobotBatchHandler).Methods("PUT")
 	guruRouter.HandleFunc("/tahsin/indikator/{id:[0-9]+}", konfigurasiTahsin.UpdateIndikatorTahsinHandler).Methods("PUT")
 	guruRouter.HandleFunc("/tahsin/indikator/{id:[0-9]+}", konfigurasiTahsin.DeleteIndikatorTahsinHandler).Methods("DELETE")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/tahsin/jilid", konfigurasiTahsin.GetJilidTahsinHandler).Methods("GET")

@@ -220,6 +220,6 @@ func calculateNilaiTasmiHeader(header *models.NilaiTasmi, details []models.Nilai
 	header.Predikat = pred
 }
 
-func GetKriteriaPenilaian(sekolahID int, jenisPenilaian string, taIDs ...int) []models.KriteriaPenilaianItem {
-	return GetKriteriaPenilaianFromDB(database.DB, sekolahID, jenisPenilaian, taIDs...)
+func GetKriteriaPenilaian(sekolahID int, jenisPenilaian string, periodIDs ...int) []models.KriteriaPenilaianItem {
+	return GetKriteriaPenilaianFromDB(database.DB, sekolahID, jenisPenilaian, periodIDs...)
 }

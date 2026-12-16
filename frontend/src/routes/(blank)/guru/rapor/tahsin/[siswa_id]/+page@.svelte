@@ -7,8 +7,10 @@
   import RaporSignatures from '$lib/components/rapor/RaporSignatures.svelte';
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
+  import KriteriaPenilaianBox from '$lib/components/rapor/KriteriaPenilaianBox.svelte';
   import { fetchTahsinWithVersionFallback } from '$lib/components/rapor/raporBrowserUtils.js';
   import {
+    computeTahsinRaporSummary,
     extractSekolahKopConfig,
     fetchPeriodLabels,
     formatKelasLabel,
@@ -36,6 +38,8 @@
   let nilaiHeader = $state(null);
   let details = $state([]);
   let allIndikators = $state([]);
+  let kriteriaPenilaian = $state([]);
+  let skorMaks = $state(100);
   let catatan = $state('');
   let periodFallback = $state({ semesterLabel: '', tahunAjaranLabel: '' });
 
@@ -141,6 +145,8 @@
       nilaiHeader = body.nilai || null;
       details = body.details || [];
       allIndikators = body.indikator_list || [];
+      kriteriaPenilaian = Array.isArray(body.kriteria_penilaian) ? body.kriteria_penilaian : [];
+      skorMaks = Number(body.skor_maks || nilaiHeader?.skor_maks || 100);
 
       // Setup Kop & Logo dari Sekolah
       if (sekolah) {
@@ -194,9 +200,6 @@
       .sort((a, b) => (a.urutan || 0) - (b.urutan || 0))
   );
 
-  let totalIndikatorJilid = $derived(currentIndikators.length);
-
-  // Map skor dari detail
   let detailMap = $derived.by(() => {
     const map = {};
     for (const d of details) {
@@ -205,20 +208,18 @@
     return map;
   });
 
-  // Perhitungan Nilai Rata-rata dari total indikator di jilidnya
-  let totalPoin = $derived.by(() => {
-    return currentIndikators.reduce((sum, ind) => {
-      const val = detailMap[ind.kode];
-      return sum + (val !== undefined && val !== null ? Number(val) : 0);
-    }, 0);
-  });
-
-  let nilaiAkhirCalculated = $derived.by(() => {
-    if (totalIndikatorJilid > 0) {
-      return Number((totalPoin / totalIndikatorJilid).toFixed(2));
-    }
-    return nilaiHeader?.nilai_akhir || 0;
-  });
+  let summary = $derived(
+    computeTahsinRaporSummary({
+      indikators: currentIndikators,
+      details,
+      nilaiHeader,
+      kriteriaPenilaian,
+      skorMaks
+    })
+  );
+  let totalPoin = $derived(summary.totalPoin);
+  let nilaiAkhirCalculated = $derived(summary.nilaiAkhir);
+  let predikatLabel = $derived(summary.predikat);
 </script>
 
 <svelte:head>
@@ -339,7 +340,12 @@
                 {@const score = detailMap[ind.kode]}
                 <tr>
                   <td class="text-center">{i + 1}</td>
-                  <td>{ind.indikator}</td>
+                  <td>
+                    {ind.indikator}
+                    {#if Number(ind.bobot_persen || 0) > 0}
+                      <span style="font-size: 0.78em; color: #475569;">(Bobot {ind.bobot_persen}%)</span>
+                    {/if}
+                  </td>
                   <td class="text-center font-bold">
                     {score !== undefined && score !== null ? score : '-'}
                   </td>
@@ -359,11 +365,19 @@
               <td class="text-center">{totalPoin}</td>
             </tr>
 
-            <!-- NILAI RATA-RATA -->
+            <!-- NILAI AKHIR (0-100) -->
             <tr class="font-bold bg-gray-50 print:bg-transparent">
-              <td colspan="2" class="text-right pr-4">NILAI RATA-RATA</td>
+              <td colspan="2" class="text-right pr-4">NILAI AKHIR (SKALA 0–100)</td>
               <td class="text-center" style="font-size: 14px; color: black;">
                 {nilaiAkhirCalculated}
+              </td>
+            </tr>
+
+            <!-- PREDIKAT -->
+            <tr class="font-bold bg-gray-50 print:bg-transparent">
+              <td colspan="2" class="text-right pr-4">PREDIKAT</td>
+              <td class="text-center" style="font-size: 14px; color: black;">
+                {predikatLabel}
               </td>
             </tr>
           </tbody>
@@ -378,6 +392,10 @@
         <p style="margin: 0; line-height: 1.5; font-size: 13px; min-height: 40px; white-space: pre-wrap;">
           {catatan || '-'}
         </p>
+      </div>
+
+      <div style="margin-top: 12px;">
+        <KriteriaPenilaianBox {kriteriaPenilaian} />
       </div>
 
       <!-- TANDA TANGAN (SIGNATURES) -->

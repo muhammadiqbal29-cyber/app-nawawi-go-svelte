@@ -40,7 +40,7 @@ func GetNilaiTasmiMasalHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	syncTasmiListPredikats(database.DB, headers)
-	indikatorsBySchool, _ := loadSchoolAlquranMasalMetadata(ctx.sekolahIDs, ctx.taID)
+	indikatorsBySchool, _ := loadSchoolAlquranMasalMetadata(ctx.sekolahIDs, ctx.taID, ctx.semID)
 
 	headerByKey := make(map[tahfizMasalKey]models.NilaiTasmi, len(headers))
 	for _, h := range headers {

@@ -18,6 +18,7 @@ type tahsinMasalAux struct {
 	indikatorsBySekolah map[int][]models.IndikatorTahsin
 	catatanBySiswa      map[int]string
 	scaleBySekolah      map[int]tahsinScalePair
+	kriteriaBySekolah   map[int][]models.KriteriaPenilaianItem
 }
 
 func loadTahsinMasalAux(ctx *tahfizMasalContext) (*tahsinMasalAux, error) {
@@ -25,13 +26,14 @@ func loadTahsinMasalAux(ctx *tahfizMasalContext) (*tahsinMasalAux, error) {
 		indikatorsBySekolah: make(map[int][]models.IndikatorTahsin, len(ctx.sekolahIDs)),
 		catatanBySiswa:      make(map[int]string, len(ctx.siswaIDs)),
 		scaleBySekolah:      make(map[int]tahsinScalePair, len(ctx.sekolahIDs)),
+		kriteriaBySekolah:   make(map[int][]models.KriteriaPenilaianItem, len(ctx.sekolahIDs)),
 	}
 	if len(ctx.riwayatList) == 0 {
 		return aux, nil
 	}
 
 	var allIndikators []models.IndikatorTahsin
-	if err := database.DB.Where("sekolah_id IN ? AND tahun_ajaran_id = ? AND aktif = ?", ctx.sekolahIDs, ctx.taID, true).
+	if err := database.DB.Where("sekolah_id IN ? AND tahun_ajaran_id = ? AND semester_id = ? AND aktif = ?", ctx.sekolahIDs, ctx.taID, ctx.semID, true).
 		Order("jilid ASC, urutan ASC, id ASC").
 		Find(&allIndikators).Error; err != nil {
 		return nil, err
@@ -41,8 +43,9 @@ func loadTahsinMasalAux(ctx *tahfizMasalContext) (*tahsinMasalAux, error) {
 	}
 
 	for _, skID := range ctx.sekolahIDs {
-		_, minVal, maksVal := resolveSchoolAlquranConfig(database.DB, skID, ctx.taID)
+		_, minVal, maksVal := resolveSchoolAlquranConfigForPeriod(database.DB, skID, ctx.taID, ctx.semID)
 		aux.scaleBySekolah[skID] = tahsinScalePair{min: minVal, maks: maksVal}
+		aux.kriteriaBySekolah[skID] = GetKriteriaPenilaianFromDB(database.DB, skID, ctx.jenisPenilaian, ctx.taID, ctx.semID)
 	}
 
 	var catList []models.CatatanRapor
@@ -91,17 +94,21 @@ func buildTahsinMasalEntry(
 		scale.maks = header.SkorMaks
 	}
 
+	kriteria := aux.kriteriaBySekolah[riwayat.SekolahID]
 	var nilaiPayload interface{}
 	if header != nil {
-		nilaiPayload = header
+		hCopy := *header
+		hCopy.Predikat = expectedTahsinHeaderPredikat(hCopy.JumlahIndikator, hCopy.NilaiAkhir, kriteria)
+		nilaiPayload = hCopy
 	}
 
 	return map[string]interface{}{
-		"nilai":           nilaiPayload,
-		"details":         details,
-		"indikator_list":  indikators,
-		"skor_min":        scale.min,
-		"skor_maks":       scale.maks,
+		"nilai":              nilaiPayload,
+		"details":            details,
+		"indikator_list":     indikators,
+		"kriteria_penilaian": kriteria,
+		"skor_min":           scale.min,
+		"skor_maks":          scale.maks,
 		"catatan":         catatanText,
 		"siswa":           siswa,
 		"riwayat":         riwayat,

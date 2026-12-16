@@ -301,10 +301,18 @@ func buildRombelOptions(roster []analitikRosterRow) []analitikRombelOption {
 	return list
 }
 
-func loadActiveTahfizIndikatorsReadOnly(db *gorm.DB, sekolahID, taID int, fitur string) []models.IndikatorTahfiz {
+func loadActiveTahfizIndikatorsReadOnly(db *gorm.DB, sekolahID, taID, semID int, fitur string) []models.IndikatorTahfiz {
 	var list []models.IndikatorTahfiz
+	if semID > 0 {
+		db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND aktif = ?", sekolahID, taID, semID, true).
+			Order("urutan ASC, id ASC").
+			Find(&list)
+		if len(list) > 0 {
+			return list
+		}
+	}
 	db.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND aktif = ?", sekolahID, taID, true).
-		Order("urutan ASC, id ASC").
+		Order("semester_id DESC, urutan ASC, id ASC").
 		Find(&list)
 	if len(list) > 0 {
 		return list
@@ -319,17 +327,17 @@ func loadActiveTahfizIndikatorsReadOnly(db *gorm.DB, sekolahID, taID int, fitur 
 	isV1 := !strings.Contains(fitur, `"input_tahfiz_v2"`) && !strings.Contains(fitur, `"input_tasmi_v2"`)
 	if isV1 {
 		return []models.IndikatorTahfiz{
-			{Kode: "hafalan", Nama: "Hafalan", SkorMin: 0, SkorMaks: 5, Urutan: 1, Aktif: true},
-			{Kode: "kelancaran", Nama: "Kelancaran", SkorMin: 0, SkorMaks: 5, Urutan: 2, Aktif: true},
-			{Kode: "mad", Nama: "Mad", SkorMin: 0, SkorMaks: 5, Urutan: 3, Aktif: true},
-			{Kode: "tajwid", Nama: "Tajwid", SkorMin: 0, SkorMaks: 5, Urutan: 4, Aktif: true},
-			{Kode: "makharijul_huruf", Nama: "Makharijul Huruf", SkorMin: 0, SkorMaks: 5, Urutan: 5, Aktif: true},
+			{Kode: "hafalan", Nama: "Hafalan", SkorMin: 0, SkorMaks: 5, BobotPersen: 20, Urutan: 1, Aktif: true},
+			{Kode: "kelancaran", Nama: "Kelancaran", SkorMin: 0, SkorMaks: 5, BobotPersen: 20, Urutan: 2, Aktif: true},
+			{Kode: "mad", Nama: "Mad", SkorMin: 0, SkorMaks: 5, BobotPersen: 20, Urutan: 3, Aktif: true},
+			{Kode: "tajwid", Nama: "Tajwid", SkorMin: 0, SkorMaks: 5, BobotPersen: 20, Urutan: 4, Aktif: true},
+			{Kode: "makharijul_huruf", Nama: "Makharijul Huruf", SkorMin: 0, SkorMaks: 5, BobotPersen: 20, Urutan: 5, Aktif: true},
 		}
 	}
 	return []models.IndikatorTahfiz{
-		{Kode: "kelancaran", Nama: "Kelancaran", SkorMin: 0, SkorMaks: 100, Urutan: 1, Aktif: true},
-		{Kode: "tajwid", Nama: "Tajwid", SkorMin: 0, SkorMaks: 100, Urutan: 2, Aktif: true},
-		{Kode: "makharijul_huruf", Nama: "Makharijul Huruf", SkorMin: 0, SkorMaks: 100, Urutan: 3, Aktif: true},
+		{Kode: "kelancaran", Nama: "Kelancaran", SkorMin: 0, SkorMaks: 100, BobotPersen: 33.33, Urutan: 1, Aktif: true},
+		{Kode: "tajwid", Nama: "Tajwid", SkorMin: 0, SkorMaks: 100, BobotPersen: 33.33, Urutan: 2, Aktif: true},
+		{Kode: "makharijul_huruf", Nama: "Makharijul Huruf", SkorMin: 0, SkorMaks: 100, BobotPersen: 33.34, Urutan: 3, Aktif: true},
 	}
 }
 
@@ -373,9 +381,9 @@ func GetAnalitikMetaHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	aktifSambung, tahsinMin, tahsinMaks := nilai.ResolveSchoolAlquranConfig(database.DB, ctx.Sekolah.ID, ctx.TahunAjaranID)
-	indikators := loadActiveTahfizIndikatorsReadOnly(database.DB, ctx.Sekolah.ID, ctx.TahunAjaranID, ctx.Sekolah.Fitur)
-	kriteria := sortKriteriaDescending(nilai.GetKriteriaPenilaianFromDB(database.DB, ctx.Sekolah.ID, nilai.JenisPenilaianKelulusan, ctx.TahunAjaranID))
+	aktifSambung, tahsinMin, tahsinMaks := nilai.ResolveSchoolAlquranConfig(database.DB, ctx.Sekolah.ID, ctx.TahunAjaranID, ctx.SemesterID)
+	indikators := loadActiveTahfizIndikatorsReadOnly(database.DB, ctx.Sekolah.ID, ctx.TahunAjaranID, ctx.SemesterID, ctx.Sekolah.Fitur)
+	kriteria := sortKriteriaDescending(nilai.GetKriteriaPenilaianFromDB(database.DB, ctx.Sekolah.ID, nilai.JenisPenilaianKelulusan, ctx.TahunAjaranID, ctx.SemesterID))
 
 	response.JSON(w, http.StatusOK, map[string]interface{}{
 		"sekolah": map[string]interface{}{
@@ -419,7 +427,8 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 		rosterMap[row.SiswaID] = row
 	}
 
-	_, tahsinMin, tahsinMaks := nilai.ResolveSchoolAlquranConfig(database.DB, ctx.Sekolah.ID, ctx.TahunAjaranID)
+	_, tahsinMin, tahsinMaks := nilai.ResolveSchoolAlquranConfig(database.DB, ctx.Sekolah.ID, ctx.TahunAjaranID, ctx.SemesterID)
+	kriteria := sortKriteriaDescending(nilai.GetKriteriaPenilaianFromDB(database.DB, ctx.Sekolah.ID, nilai.JenisPenilaianKelulusan, ctx.TahunAjaranID, ctx.SemesterID))
 
 	var allHeaders []models.NilaiTahsin
 	if err := database.DB.
@@ -459,8 +468,14 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Metadata master Jilid & Indikator Tahsin sekolah.
 	var masterJilids []models.JilidTahsin
-	database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ?", ctx.Sekolah.ID, ctx.TahunAjaranID).
-		Order("urutan ASC, jilid ASC").Find(&masterJilids)
+	if ctx.SemesterID > 0 {
+		database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?", ctx.Sekolah.ID, ctx.TahunAjaranID, ctx.SemesterID).
+			Order("urutan ASC, jilid ASC").Find(&masterJilids)
+	}
+	if len(masterJilids) == 0 {
+		database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ?", ctx.Sekolah.ID, ctx.TahunAjaranID).
+			Order("semester_id DESC, urutan ASC, jilid ASC").Find(&masterJilids)
+	}
 	if len(masterJilids) == 0 {
 		database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = 0", ctx.Sekolah.ID).
 			Order("urutan ASC, jilid ASC").Find(&masterJilids)
@@ -480,24 +495,32 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var masterIndikators []models.IndikatorTahsin
-	database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND aktif = ?", ctx.Sekolah.ID, ctx.TahunAjaranID, true).
-		Order("jilid ASC, urutan ASC, id ASC").Find(&masterIndikators)
+	if ctx.SemesterID > 0 {
+		database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND aktif = ?", ctx.Sekolah.ID, ctx.TahunAjaranID, ctx.SemesterID, true).
+			Order("jilid ASC, urutan ASC, id ASC").Find(&masterIndikators)
+	}
+	if len(masterIndikators) == 0 {
+		database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND aktif = ?", ctx.Sekolah.ID, ctx.TahunAjaranID, true).
+			Order("semester_id DESC, jilid ASC, urutan ASC, id ASC").Find(&masterIndikators)
+	}
 	if len(masterIndikators) == 0 {
 		database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = 0 AND aktif = ?", ctx.Sekolah.ID, true).
 			Order("jilid ASC, urutan ASC, id ASC").Find(&masterIndikators)
 	}
 
 	type tahsinIndAgg struct {
-		Kode      string
-		Nama      string
-		Urutan    int
-		Sum       float64
-		Count     int
-		WeakCount int
-		Classes   map[string]int
+		Kode        string
+		Nama        string
+		Urutan      int
+		BobotPersen float64
+		Sum         float64
+		Count       int
+		WeakCount   int
+		Classes     map[string]int
 	}
 	type tahsinPredBucket struct {
 		Kode    string
+		Indo    string
 		Label   string
 		Count   int
 		Classes map[string]int
@@ -523,21 +546,23 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 		Priority     []tahsinStudentRow
 	}
 
-	predOrder := []string{"A", "B", "C", "D", "E", "-"}
-	predLabelMap := map[string]string{
-		"A": "Predikat A (Sangat Baik)",
-		"B": "Predikat B (Baik)",
-		"C": "Predikat C (Cukup)",
-		"D": "Predikat D (Kurang)",
-		"E": "Predikat E (Perlu Bimbingan)",
-		"-": "Belum Dinilai (-)",
+	predOrder := make([]string, 0, len(kriteria)+1)
+	predLabelMap := make(map[string]string, len(kriteria)+1)
+	predIndoMap := make(map[string]string, len(kriteria)+1)
+	for _, k := range kriteria {
+		predOrder = append(predOrder, k.Arab)
+		predLabelMap[k.Arab] = k.Arab + " — " + formatKriteriaRangeLabel(k)
+		predIndoMap[k.Arab] = k.Indo
 	}
+	predOrder = append(predOrder, "-")
+	predLabelMap["-"] = "Belum Dinilai (-)"
+	predIndoMap["-"] = "Belum Dinilai"
 
 	jilidMap := make(map[int]*jilidState, 6)
 	for j := 1; j <= 6; j++ {
 		preds := make(map[string]*tahsinPredBucket, len(predOrder))
 		for _, pk := range predOrder {
-			preds[pk] = &tahsinPredBucket{Kode: pk, Label: predLabelMap[pk], Classes: make(map[string]int)}
+			preds[pk] = &tahsinPredBucket{Kode: pk, Indo: predIndoMap[pk], Label: predLabelMap[pk], Classes: make(map[string]int)}
 		}
 		jilidMap[j] = &jilidState{
 			Jilid: j,
@@ -553,10 +578,11 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 		st := jilidMap[mi.Jilid]
 		if _, exists := st.Inds[mi.Kode]; !exists {
 			st.Inds[mi.Kode] = &tahsinIndAgg{
-				Kode:    mi.Kode,
-				Nama:    mi.Indikator,
-				Urutan:  mi.Urutan,
-				Classes: make(map[string]int),
+				Kode:        mi.Kode,
+				Nama:        mi.Indikator,
+				Urutan:      mi.Urutan,
+				BobotPersen: mi.BobotPersen,
+				Classes:     make(map[string]int),
 			}
 		}
 	}
@@ -584,15 +610,23 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 			pred = "-"
 		}
 		isAssessed := pred != "-" && (h.JumlahIndikator > 0 || h.NilaiAkhir > 0)
+		score100 := round2(h.NilaiAkhir)
+		if isAssessed && h.TotalBobot <= 0 && h.SkorMaks > 0 && h.SkorMaks < 100 && h.NilaiAkhir <= float64(h.SkorMaks) {
+			score100 = round2((h.NilaiAkhir / float64(h.SkorMaks)) * 100.0)
+		}
+
 		clsAgg := classMap[classKeyBySiswa[h.SiswaID]]
 		if isAssessed {
 			totalAssessed++
 			st.Assessed++
-			st.SumNilai += h.NilaiAkhir
+			st.SumNilai += score100
 			if clsAgg != nil {
 				clsAgg.SudahDinilai++
-				clsAgg.sum += h.NilaiAkhir
+				clsAgg.sum += score100
 				clsAgg.cnt++
+			}
+			if _, okB := st.Preds[pred]; !okB {
+				pred = models.GetPredikatNilaiFloat(score100, kriteria)
 			}
 		} else {
 			pred = "-"
@@ -611,7 +645,7 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 			Nama:            student.NamaLengkap,
 			KelasLabel:      clsLabel,
 			Jilid:           h.Jilid,
-			NilaiAkhir:      round2(h.NilaiAkhir),
+			NilaiAkhir:      score100,
 			Predikat:        pred,
 			JumlahIndikator: h.JumlahIndikator,
 		})
@@ -629,12 +663,15 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 		agg, exists := st.Inds[d.Kode]
 		if !exists {
 			agg = &tahsinIndAgg{
-				Kode:    d.Kode,
-				Nama:    d.Indikator,
-				Urutan:  d.Urutan,
-				Classes: make(map[string]int),
+				Kode:        d.Kode,
+				Nama:        d.Indikator,
+				Urutan:      d.Urutan,
+				BobotPersen: d.BobotPersen,
+				Classes:     make(map[string]int),
 			}
 			st.Inds[d.Kode] = agg
+		} else if agg.BobotPersen <= 0 && d.BobotPersen > 0 {
+			agg.BobotPersen = d.BobotPersen
 		}
 		val := float64(*d.Nilai)
 		agg.Sum += val
@@ -698,6 +735,7 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 				"kode":         agg.Kode,
 				"nama":         agg.Nama,
 				"urutan":       agg.Urutan,
+				"bobot_persen": agg.BobotPersen,
 				"avg_score":    avgScore,
 				"filled_count": agg.Count,
 				"weak_count":   agg.WeakCount,
@@ -729,6 +767,7 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			predList = append(predList, map[string]interface{}{
 				"kode":    b.Kode,
+				"indo":    b.Indo,
 				"label":   b.Label,
 				"count":   b.Count,
 				"pct":     pct,
@@ -773,6 +812,7 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, http.StatusOK, map[string]interface{}{
 		"skor_min":             tahsinMin,
 		"skor_maks":            tahsinMaks,
+		"kriteria":             kriteria,
 		"weak_threshold_label": weakThresholdLabel,
 		"kpi": map[string]interface{}{
 			"total_siswa":          totalRoster,
@@ -785,7 +825,7 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 		},
 		"jilid_bars":    overviewBars,
 		"jilid_details": jilidDetails,
-		"class_bars":    finalizeClassBars(classMap, float64(tahsinMaks)),
+		"class_bars":    finalizeClassBars(classMap, 100.0),
 	})
 }
 
@@ -1047,14 +1087,14 @@ func GetAnalitikTahfizHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	tahapFilter, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("tahap")))
 
-	aktifSambung, _, _ := nilai.ResolveSchoolAlquranConfig(database.DB, ctx.Sekolah.ID, ctx.TahunAjaranID)
-	indikators := loadActiveTahfizIndikatorsReadOnly(database.DB, ctx.Sekolah.ID, ctx.TahunAjaranID, ctx.Sekolah.Fitur)
+	aktifSambung, _, _ := nilai.ResolveSchoolAlquranConfig(database.DB, ctx.Sekolah.ID, ctx.TahunAjaranID, ctx.SemesterID)
+	indikators := loadActiveTahfizIndikatorsReadOnly(database.DB, ctx.Sekolah.ID, ctx.TahunAjaranID, ctx.SemesterID, ctx.Sekolah.Fitur)
 
 	kriteriaMode := nilai.JenisPenilaianSemester
 	if submodul == "kelulusan" {
 		kriteriaMode = nilai.JenisPenilaianKelulusan
 	}
-	kriteria := nilai.GetKriteriaPenilaianFromDB(database.DB, ctx.Sekolah.ID, kriteriaMode, ctx.TahunAjaranID)
+	kriteria := nilai.GetKriteriaPenilaianFromDB(database.DB, ctx.Sekolah.ID, kriteriaMode, ctx.TahunAjaranID, ctx.SemesterID)
 
 	// Muat seluruh header Tahfiz, Sambung Ayat, & Tasmi' untuk menghitung badge counts real sekaligus data tab aktif.
 	var allTahfizHeaders []models.NilaiTahfiz

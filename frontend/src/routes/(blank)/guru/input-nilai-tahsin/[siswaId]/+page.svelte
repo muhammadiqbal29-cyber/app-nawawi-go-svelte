@@ -5,6 +5,8 @@
   import Icon from '$lib/components/ui/Icon.svelte';
   import SyncIndicator from '$lib/components/ui/SyncIndicator.svelte';
   import { createTahsinSheetSync } from '$lib/components/guru/tahsinSheetSync.js';
+  import { computeTahsinWeightedMetrics } from '$lib/components/guru/alquranSheetUtils.js';
+  import { resolveKriteriaPredicate } from '$lib/components/rapor/raporUtils.js';
   import { safeSetOfflineCache } from '$lib/offlineCacheStorage.js';
   import { toastStore } from '$lib/toast.svelte.js';
   import { modalStore } from '$lib/modal.svelte.js';
@@ -41,6 +43,7 @@
   let headerData = $state(null);
   let skorMin = $state(1);
   let skorMaks = $state(100);
+  let kriteriaPenilaian = $state([]);
 
   const rowStatus = new SvelteMap();
 
@@ -59,7 +62,8 @@
         selectedJilid,
         scoreMap,
         skorMin,
-        skorMaks
+        skorMaks,
+        kriteriaPenilaian
       }),
       { allowDetailEviction: true }
     );
@@ -107,38 +111,18 @@
   // Total indikator yang ada di jilidnya
   let totalIndikatorJilid = $derived(currentIndikators.length);
 
-  // Summary (V1 scale 1-5)
-  let totalDiisi = $derived(
-    currentIndikators.filter((ind) => scoreMap[ind.kode] !== undefined && scoreMap[ind.kode] !== null && scoreMap[ind.kode] !== '').length
+  // Ringkasan nilai ternormalisasi 0-100 dengan bobot indikator & predikat Arab Al-Qur'an
+  let weightedSummary = $derived(
+    computeTahsinWeightedMetrics(currentIndikators, scoreMap, skorMaks)
   );
-  let totalPoin = $derived(
-    currentIndikators.reduce((sum, ind) => {
-      const val = scoreMap[ind.kode];
-      return sum + (val !== undefined && val !== null && val !== '' ? Number(val) : 0);
-    }, 0)
+  let totalDiisi = $derived(weightedSummary.totalDiisi);
+  let totalPoin = $derived(weightedSummary.totalPoin);
+  let rataRata = $derived(weightedSummary.nilaiAkhir);
+  let predikat = $derived(
+    totalDiisi > 0
+      ? resolveKriteriaPredicate(rataRata, kriteriaPenilaian, true) || '-'
+      : '-'
   );
-  // Pembagian nilai akhir adalah rata-rata dari total indikator yang ada di jilidnya
-  let rataRata = $derived(
-    totalDiisi > 0 && totalIndikatorJilid > 0
-      ? Number((totalPoin / totalIndikatorJilid).toFixed(2))
-      : 0
-  );
-  let predikat = $derived.by(() => {
-    if (totalDiisi === 0) return '-';
-    if (skorMaks <= 5) {
-      if (rataRata >= 4.5) return 'A (Sangat Baik)';
-      if (rataRata >= 3.5) return 'B (Baik)';
-      if (rataRata >= 2.5) return 'C (Cukup)';
-      if (rataRata >= 1.5) return 'D (Kurang)';
-      return 'E (Perlu Bimbingan)';
-    }
-    const pct = skorMaks > skorMin ? ((rataRata - skorMin) * 100) / (skorMaks - skorMin) : rataRata;
-    if (pct >= 90) return 'A (Sangat Baik)';
-    if (pct >= 80) return 'B (Baik)';
-    if (pct >= 70) return 'C (Cukup)';
-    if (pct >= 60) return 'D (Kurang)';
-    return 'E (Perlu Bimbingan)';
-  });
 
   onMount(() => {
     const unmountSync = sheetSync.mount();
@@ -184,6 +168,9 @@
             headerData = parsed.headerData || null;
             if (parsed.skorMin != null) skorMin = Number(parsed.skorMin);
             if (parsed.skorMaks != null) skorMaks = Number(parsed.skorMaks);
+            if (Array.isArray(parsed.kriteriaPenilaian)) {
+              kriteriaPenilaian = parsed.kriteriaPenilaian;
+            }
             const merged = sheetSync.applyPendingOverrides(
               parsed.scoreMap || {},
               parsed.selectedJilid || 1
@@ -225,6 +212,7 @@
       allIndikators = data.indikator_list || [];
       headerData = data.nilai || null;
       savedDetails = data.details || [];
+      kriteriaPenilaian = Array.isArray(data.kriteria_penilaian) ? data.kriteria_penilaian : [];
       if (data.skor_min != null && Number(data.skor_min) >= 0) {
         skorMin = Number(data.skor_min);
       }
@@ -421,9 +409,9 @@
   <div class="card-section">
     <div class="stats-grid">
       <div class="stat-card">
-        <span class="stat-label">Rata-rata Nilai</span>
-        <strong class="stat-value text-emerald">{rataRata > 0 ? rataRata : '-'}</strong>
-        <span class="stat-desc">Dibagi {totalIndikatorJilid} indikator</span>
+        <span class="stat-label">Nilai Akhir (0–100)</span>
+        <strong class="stat-value text-emerald">{totalDiisi > 0 ? rataRata : '-'}</strong>
+        <span class="stat-desc">Total Poin: {totalPoin} • Skala Input {skorMin}–{skorMaks} ({totalIndikatorJilid} indikator)</span>
       </div>
       <div class="stat-card">
         <span class="stat-label">Indikator Dinilai</span>
@@ -552,6 +540,9 @@
                 </td>
                 <td>
                   <span class="indikator-label">{ind.indikator}</span>
+                  {#if Number(ind.bobot_persen || 0) > 0}
+                    <span class="bobot-pill">Bobot {ind.bobot_persen}%</span>
+                  {/if}
                 </td>
                 <td style="text-align: center;">
                   <div class="input-cell-wrapper">
@@ -591,6 +582,9 @@
               <div class="card-badge-group">
                 <span class="card-idx-badge">#{idx + 1}</span>
                 <span class="card-kode-badge">{ind.kode}</span>
+                {#if Number(ind.bobot_persen || 0) > 0}
+                  <span class="bobot-pill">Bobot {ind.bobot_persen}%</span>
+                {/if}
               </div>
               {#if status}
                 <span class="card-status-badge" class:status-saved={status === 'Tersimpan'}>
@@ -1074,6 +1068,19 @@
     font-weight: 600;
     color: #1e293b;
     line-height: 1.4;
+  }
+
+  .bobot-pill {
+    display: inline-block;
+    margin-left: 0.45rem;
+    padding: 0.12rem 0.45rem;
+    border-radius: 999px;
+    background: #ecfdf5;
+    color: #065f46;
+    border: 1px solid #a7f3d0;
+    font-size: 0.72rem;
+    font-weight: 700;
+    vertical-align: middle;
   }
 
   .input-cell-wrapper {

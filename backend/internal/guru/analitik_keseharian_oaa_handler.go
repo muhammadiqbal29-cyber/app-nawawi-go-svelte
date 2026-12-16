@@ -478,7 +478,7 @@ func GetAnalitikOAASiswaHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if ctx.ModuleSet["tahsin"] {
-			_, _, configMaks := nilai.ResolveSchoolAlquranConfig(database.DB, ctx.Sekolah.ID, ctx.TahunAjaranID)
+			_, _, configMaks := nilai.ResolveSchoolAlquranConfig(database.DB, ctx.Sekolah.ID, ctx.TahunAjaranID, ctx.SemesterID)
 			tahsinSkalaMaks = configMaks
 			var ts models.NilaiTahsin
 			if errT := database.DB.Where(
@@ -491,11 +491,15 @@ func GetAnalitikOAASiswaHandler(w http.ResponseWriter, r *http.Request) {
 				if ts.SkorMaks > 0 {
 					tahsinSkalaMaks = ts.SkorMaks
 				}
-				if tahsinSkalaMaks > 0 {
+				if ts.TotalBobot > 0 || tahsinSkalaMaks >= 100 || (tahsinSkalaMaks > 0 && tahsinRaw > float64(tahsinSkalaMaks)) {
+					tahsinPct = round2(math.Min(100, math.Max(0, tahsinRaw)))
+					alqParts = append(alqParts, tahsinPct)
+					subDetails = append(subDetails, fmt.Sprintf("Tahsin Jilid %d: %.2f (%s)", tahsinJilid, tahsinPct, tahsinPred))
+				} else if tahsinSkalaMaks > 0 {
 					tahsinPct = round2(math.Min(100, (tahsinRaw/float64(tahsinSkalaMaks))*100))
 					alqParts = append(alqParts, tahsinPct)
+					subDetails = append(subDetails, fmt.Sprintf("Tahsin Jilid %d: %.2f/%d (%s)", tahsinJilid, tahsinRaw, tahsinSkalaMaks, tahsinPred))
 				}
-				subDetails = append(subDetails, fmt.Sprintf("Tahsin Jilid %d: %.2f/%d (%s)", tahsinJilid, tahsinRaw, tahsinSkalaMaks, tahsinPred))
 			}
 		}
 

@@ -285,9 +285,10 @@
         apiUrl,
         sekolahId,
         tahunAjaranId,
+        semesterId,
         isKelulusanMateri: isKelulusan
       });
-      const cacheScope = `${sekolahId}_${tahunAjaranId || 'active'}`;
+      const cacheScope = `${sekolahId}_${tahunAjaranId || 'active'}_${semesterId || 'active'}`;
       if (indData) {
         if (indData?.is_configured === false) {
           indikators = [];
@@ -337,7 +338,7 @@
       await loadNilaiTahfiz();
     } catch (err) {
       if (typeof window !== 'undefined') {
-        const cacheScope = `${sekolahId}_${tahunAjaranId || 'active'}`;
+        const cacheScope = `${sekolahId}_${tahunAjaranId || 'active'}_${semesterId || 'active'}`;
         const cachedInd = localStorage.getItem(`siakad_offline_indikator_tahfiz_${cacheScope}`);
         if (cachedInd && indikators.length === 0) {
           try {
@@ -1108,7 +1109,12 @@
             <th class="col-surah">Nama Surah</th>
             <th class="col-juz">Juz</th>
             {#each activeCols as col (col.kode)}
-              <th>{col.nama} <small style="font-weight:400; color:#64748b;">({col.skorMin}–{col.skorMaks})</small></th>
+              <th>
+                {col.nama}
+                <small style="font-weight:400; color:#64748b; display:block;">
+                  ({col.skorMin}–{col.skorMaks}){#if col.bobotPersen > 0} · {col.bobotPersen}%{/if}
+                </small>
+              </th>
             {/each}
             <th class="col-total">Total / %</th>
           </tr>
@@ -1197,7 +1203,7 @@
               <div class="score-grid" style="grid-template-columns: 1fr 1fr;">
                 {#each rowCols as col (col.kode)}
                   <div class="score-field">
-                    <label>{col.nama} ({col.skorMin}–{col.skorMaks})</label>
+                    <label>{col.nama} ({col.skorMin}–{col.skorMaks}){col.bobotPersen > 0 ? ` · ${col.bobotPersen}%` : ''}</label>
                     <input
                       type="number"
                       min={col.skorMin}

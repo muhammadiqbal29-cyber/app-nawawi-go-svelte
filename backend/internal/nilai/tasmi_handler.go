@@ -162,8 +162,8 @@ func GetNilaiTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fallbackV1 := shouldUseV1FallbackDefaults(database.DB, scope.SekolahID, legacySkorFields{}, false)
-	indikators, _ := loadActiveIndikatorsForSekolah(database.DB, scope.SekolahID, scope.TahunAjaranID, fallbackV1)
-	isConfigured := len(indikators) > 0 || database.SchoolHasConfiguredAlquranYear(database.DB, scope.SekolahID, scope.TahunAjaranID)
+	indikators, _ := loadActiveIndikatorsForSekolahPeriod(database.DB, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, fallbackV1)
+	isConfigured := len(indikators) > 0 || database.SchoolHasConfiguredAlquranPeriod(database.DB, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID)
 	totalMaksPerMateri := sumActiveIndikatorMaks(indikators)
 
 	var header models.NilaiTasmi
@@ -200,7 +200,7 @@ func GetNilaiTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	syncHeaderPredikat(database.DB, &models.NilaiTasmi{}, header.ID, header.SekolahID, header.TahunAjaranID, header.JenisPenilaian, header.JumlahMateri, header.NilaiAkhir, &header.Predikat, nil)
+	syncHeaderPredikat(database.DB, &models.NilaiTasmi{}, header.ID, header.SekolahID, header.TahunAjaranID, header.SemesterID, header.JenisPenilaian, header.JumlahMateri, header.NilaiAkhir, &header.Predikat, nil)
 
 	resp := map[string]interface{}{
 		"nilai":                      header,
@@ -258,7 +258,7 @@ func AutosaveNilaiTasmiDetailHandler(w http.ResponseWriter, r *http.Request) {
 		MakharijulHuruf: payload.SkorMakharijulHuruf,
 	}
 	fallbackV1 := shouldUseV1FallbackDefaults(database.DB, scope.SekolahID, legacy, strings.HasSuffix(r.URL.Path, "/nilai-tasmi/detail") && len(payload.Skors) == 0 && len(payload.SkorMap) == 0 && (payload.SkorHafalan != nil || payload.SkorMad != nil))
-	indikators, err := loadActiveIndikatorsForSekolah(database.DB, scope.SekolahID, scope.TahunAjaranID, fallbackV1)
+	indikators, err := loadActiveIndikatorsForSekolahPeriod(database.DB, scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, fallbackV1)
 	if err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal memuat indikator penilaian", err)
 		return
@@ -360,6 +360,7 @@ func AutosaveNilaiTasmiDetailHandler(w http.ResponseWriter, r *http.Request) {
 					NamaIndikator:      sl.NamaIndikator,
 					SkorMin:            sl.SkorMin,
 					SkorMaks:           sl.SkorMaks,
+					BobotPersen:        sl.BobotPersen,
 					Urutan:             sl.Urutan,
 					Skor:               sl.Skor,
 				}
@@ -492,9 +493,15 @@ func getOrCreateNilaiTasmiHeader(tx *gorm.DB, scope tasmiScope, createIfMissing 
 	if scope.JenisPenilaian == JenisPenilaianKelulusan {
 		var konfig models.KonfigurasiNilaiTahfiz
 		err := tx.Where(
-			"sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ? AND aktif = ?",
-			scope.SekolahID, scope.TahunAjaranID, JenisPenilaianKelulusan, true,
+			"sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ? AND aktif = ?",
+			scope.SekolahID, scope.TahunAjaranID, scope.SemesterID, JenisPenilaianKelulusan, true,
 		).First(&konfig).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			err = tx.Where(
+				"sekolah_id = ? AND tahun_ajaran_id = ? AND jenis_penilaian = ? AND aktif = ?",
+				scope.SekolahID, scope.TahunAjaranID, JenisPenilaianKelulusan, true,
+			).Order("semester_id DESC, id DESC").First(&konfig).Error
+		}
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return header, err
 		}
@@ -530,7 +537,7 @@ func recalculateAndSaveNilaiTasmiHeader(tx *gorm.DB, header *models.NilaiTasmi) 
 		return err
 	}
 
-	validSet := resolveTahfizJuzAndPembagi(tx, header.SekolahID, header.TahunAjaranID, header.JenisPenilaian, &header.JuzYangDiujikan, &header.PembaginYangDigunakan)
+	validSet := resolveTahfizJuzAndPembagi(tx, header.SekolahID, header.TahunAjaranID, header.SemesterID, header.JenisPenilaian, &header.JuzYangDiujikan, &header.PembaginYangDigunakan)
 	if len(validSet) > 0 {
 		filtered := make([]models.NilaiTasmiDetail, 0, len(details))
 		for _, d := range details {
@@ -541,7 +548,7 @@ func recalculateAndSaveNilaiTasmiHeader(tx *gorm.DB, header *models.NilaiTasmi) 
 		details = filtered
 	}
 
-	kriteria := GetKriteriaPenilaian(header.SekolahID, header.JenisPenilaian, header.TahunAjaranID)
+	kriteria := GetKriteriaPenilaian(header.SekolahID, header.JenisPenilaian, header.TahunAjaranID, header.SemesterID)
 	calculateNilaiTasmiHeader(header, details, kriteria)
 	return tx.Model(&models.NilaiTasmi{}).
 		Where("id = ?", header.ID).
@@ -613,8 +620,13 @@ func GetRiwayatTasmiBySiswaHandler(w http.ResponseWriter, r *http.Request) {
 	if taID <= 0 {
 		taID = database.ResolveDefaultTahunAjaranID(database.DB)
 	}
+	semID, _ := strconv.Atoi(r.URL.Query().Get("semester_id"))
+	if semID <= 0 && len(headers) > 0 && headers[0].SemesterID > 0 {
+		semID = headers[0].SemesterID
+	}
+	semID = database.ResolveSemesterIDFromRequest(database.DB, taID, semID)
 	fallbackV1 := shouldUseV1FallbackDefaults(database.DB, sekolahID, legacySkorFields{}, false)
-	indikators, _ := loadActiveIndikatorsForSekolah(database.DB, sekolahID, taID, fallbackV1)
+	indikators, _ := loadActiveIndikatorsForSekolahPeriod(database.DB, sekolahID, taID, semID, fallbackV1)
 	response.JSON(w, http.StatusOK, map[string]interface{}{
 		"riwayat":    headers,
 		"indikators": indikators,

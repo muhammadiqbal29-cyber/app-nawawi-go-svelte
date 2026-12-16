@@ -19,6 +19,7 @@
     formatSemesterLabel,
     formatTahunAjaranLabel,
     hasScoredDetailRows,
+    hasScoredMasalItem,
     resolveKriteriaPredicate,
     resolveTahfizSubJudul
   } from '$lib/components/rapor/raporUtils.js';
@@ -32,10 +33,31 @@
   let paramSemId = $derived($page.url.searchParams.get('semester_id') || '');
   let jenisPenilaian = $derived($page.url.searchParams.get('jenis_penilaian') || 'semester');
   let backUrl = $derived($page.url.searchParams.get('back') || (jenisPenilaian === 'kelulusan' ? '/guru/rapor/kelulusan' : '/guru/rapor/ujian-tahfiz'));
+  let onlyScoredParam = $derived($page.url.searchParams.get('only_scored'));
 
   let loading = $state(true);
   let error = $state('');
   let raporList = $state([]);
+  let filterOnlyScored = $state(false);
+  let lastOnlyScoredParam = null;
+
+  $effect(() => {
+    if (onlyScoredParam !== lastOnlyScoredParam) {
+      lastOnlyScoredParam = onlyScoredParam;
+      if (onlyScoredParam === '1') filterOnlyScored = true;
+      else if (onlyScoredParam === '0') filterOnlyScored = false;
+    }
+  });
+
+  let scoredCount = $derived(
+    raporList.filter((r) => hasScoredMasalItem('tahfiz', r)).length
+  );
+  let totalCount = $derived(raporList.length);
+  let displayedRaporList = $derived(
+    filterOnlyScored
+      ? raporList.filter((r) => hasScoredMasalItem('tahfiz', r))
+      : raporList
+  );
   let indikators = $state([]);
   let aktifSambungAyat = $state(false);
   let kriteriaPenilaian = $state([]);
@@ -257,9 +279,13 @@
   let dlStage = $state('');
 
   async function downloadSemuaPDF() {
+    if (displayedRaporList.length === 0) {
+      toastStore.show('Tidak ada data siswa untuk di-download.', 'error');
+      return;
+    }
     isDownloading = true;
     dlProgress = 0;
-    dlTotal = raporList.length;
+    dlTotal = displayedRaporList.length;
     dlCurrentName = '';
     dlStage = 'pdf';
     try {
@@ -284,8 +310,8 @@
       const noPrintEls = document.querySelectorAll('.no-print');
       noPrintEls.forEach(el => { if (!el.classList.contains('dl-overlay')) el.style.display = 'none'; });
 
-      for (let idx = 0; idx < raporList.length; idx++) {
-        const rapor = raporList[idx];
+      for (let idx = 0; idx < displayedRaporList.length; idx++) {
+        const rapor = displayedRaporList[idx];
         dlProgress = idx + 1;
         dlCurrentName = rapor.siswa.nama_lengkap;
         const elId = `rapor-container-${rapor.siswa.id}`;
@@ -363,10 +389,10 @@
     <button type="button" class="btn-secondary" onclick={() => goto(backUrl)}>
       <Icon name="arrowLeft" size={16} /> Kembali
     </button>
-    <button type="button" class="btn-primary" onclick={() => window.print()} disabled={loading || !!error || raporList.length === 0}>
+    <button type="button" class="btn-primary" onclick={() => window.print()} disabled={loading || !!error || displayedRaporList.length === 0}>
       <Icon name="printer" size={16} /> Cetak Rapor (Print)
     </button>
-    <button type="button" class="btn-download" onclick={downloadSemuaPDF} disabled={loading || !!error || raporList.length === 0 || isDownloading}>
+    <button type="button" class="btn-download" onclick={downloadSemuaPDF} disabled={loading || !!error || displayedRaporList.length === 0 || isDownloading}>
       {isDownloading ? '⏳ Memproses PDF...' : '📦 Download Semua PDF (.zip)'}
     </button>
   </div>
@@ -382,7 +408,13 @@
       class="settings-box no-print"
       style="max-width: 210mm; margin: 0 auto 1.5rem; background: white; padding: 1rem; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); border: 1px solid #e2e8f0;"
     >
-      <h4 style="margin-top: 0;">Pengaturan Cetak (Tidak ikut terprint)</h4>
+      <div class="settings-head-row">
+        <h4 style="margin: 0;">Pengaturan Cetak (Tidak ikut terprint)</h4>
+        <label class="filter-toggle">
+          <input type="checkbox" bind:checked={filterOnlyScored} />
+          <span>Hanya cetak siswa yang telah dinilai ({scoredCount} dari {totalCount} siswa)</span>
+        </label>
+      </div>
       <div
         style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem;"
       >
@@ -431,7 +463,15 @@
     </div>
 
     <!-- Render all students -->
-    {#each raporList as raporData}
+    {#if displayedRaporList.length === 0}
+      <div class="empty-box no-print">
+        <p style="font-weight: 600; margin: 0;">Tidak ada data siswa yang telah dinilai untuk dicetak.</p>
+        <p style="font-size: 0.85rem; color: #64748b; margin: 0.35rem 0 0;">
+          Nonaktifkan filter di atas bila ingin mencetak semua siswa di kelas ini.
+        </p>
+      </div>
+    {:else}
+    {#each displayedRaporList as raporData (raporData.siswa?.id || raporData)}
       {@const details = raporData.details || []}
       {@const hasScoredData = hasScoredDetailRows(raporData.nilai, details)}
       {@const averageScore = computeTahfizAverageScore(raporData.nilai, details, { divisor: jenisPenilaian === 'kelulusan' ? details.length : null })}
@@ -503,6 +543,7 @@
       </div>
       <div class="page-break" style="page-break-after: always;"></div>
     {/each}
+    {/if}
   {:else}
     <div class="empty-state-message" style="margin-top: 100px;">Data rapor masal kosong.</div>
   {/if}
@@ -833,5 +874,32 @@
     color: #94a3b8;
     margin: 0.75rem 0 0;
     font-weight: 600;
+  }
+  .settings-head-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    margin-bottom: 0.85rem;
+  }
+  .filter-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #374151;
+    cursor: pointer;
+  }
+  .empty-box {
+    background: white;
+    border-radius: 12px;
+    max-width: 210mm;
+    margin: 0 auto 1.5rem;
+    padding: 2.5rem 1.5rem;
+    text-align: center;
+    color: #374151;
+    border: 1px dashed #cbd5e1;
   }
 </style>

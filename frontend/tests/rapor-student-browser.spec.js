@@ -263,8 +263,14 @@ test.describe('Standardisasi tampilan daftar siswa /guru/rapor/*', () => {
         await expect(printBtn).toBeVisible();
         await expect(printBtn).toContainText('Cetak Rapor Masal');
         await expect(printBtn).toHaveAttribute('href', new RegExp(cfg.expectedPrintHrefPart.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+        const printScoredBtn = selectedHeader.locator('.btn-print-masal-scored');
+        await expect(printScoredBtn).toBeVisible();
+        await expect(printScoredBtn).toContainText('Cetak Masal (Sudah Dinilai · 1)');
+        await expect(printScoredBtn).toHaveAttribute('href', /only_scored=1/);
       } else {
         await expect(selectedHeader.locator('.btn-print-masal')).toHaveCount(0);
+        await expect(selectedHeader.locator('.btn-print-masal-scored')).toHaveCount(0);
       }
 
       // 3-column grid layout on desktop (same as /guru/rapor/tahsin)
@@ -317,4 +323,22 @@ test.describe('Standardisasi tampilan daftar siswa /guru/rapor/*', () => {
     await page.goto('/guru/rapor/kelulusan-v2', { waitUntil: 'networkidle' });
     await expect(page).toHaveURL(/\/guru\/rapor\/kelulusan$/);
   });
+
+  for (const mod of [
+    { name: 'Diniyah', url: '/guru/rapor/diniyah/kelas/10/masal?rombel=A&sekolah_id=1&tahun_ajaran_id=2&semester_id=3', itemSel: '.a4-container' },
+    { name: 'Keseharian', url: '/guru/rapor/keseharian/kelas/10/masal?rombel=A&sekolah_id=1&tahun_ajaran_id=2&semester_id=3', itemSel: '.a4-container' },
+    { name: 'Ujian Tahfiz', url: '/guru/rapor/ujian-tahfiz/kelas/10/masal?rombel=A&sekolah_id=1&tahun_ajaran_id=2&semester_id=3', itemSel: '.page' },
+    { name: 'Tahsin', url: '/guru/rapor/tahsin/kelas/10/masal?rombel=A&sekolah_id=1&tahun_ajaran_id=2&semester_id=3', itemSel: '.a4-container' }
+  ]) {
+    test(`Cetak masal ${mod.name} mendukung pilihan only_scored=1 (1 siswa) dan only_scored=0 (3 siswa)`, async ({ page }) => {
+      await setupGuruRaporMocks(page);
+
+      await page.goto(`${mod.url}&only_scored=1`, { waitUntil: 'networkidle' });
+      await expect(page.locator('.filter-toggle')).toContainText('Hanya cetak siswa yang telah dinilai (1 dari 3 siswa)');
+      await expect(page.locator(mod.itemSel)).toHaveCount(1);
+
+      await page.goto(`${mod.url}&only_scored=0`, { waitUntil: 'networkidle' });
+      await expect(page.locator(mod.itemSel)).toHaveCount(3);
+    });
+  }
 });

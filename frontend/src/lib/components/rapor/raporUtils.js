@@ -1,3 +1,5 @@
+import { evaluateWeightedItemsClient } from '../guru/alquranSheetUtils.js';
+
 /**
  * Format label kelas (+ rombel bila diaktifkan) untuk header biodata rapor.
  * Mendukung struktur backend (`kelas.nama_kelas` + `riwayat.rombel` string)
@@ -580,28 +582,126 @@ export function computeTahfizAverageScore(
     return nullWhenEmpty ? null : 0;
   }
 
-  const sumByBucket = new Map();
-  let hasBucketData = false;
+  const denom = divisor && divisor > 0 ? divisor : completed.length;
+  let sumWeightedNorm = 0;
+  let hasPerRowEval = false;
   for (const d of completed) {
-    const rowMaks = resolveDetailTotalMaksPoin(d);
-    if (rowMaks > 0) {
-      hasBucketData = true;
-      sumByBucket.set(rowMaks, (sumByBucket.get(rowMaks) || 0) + (Number(d?.total_poin) || 0));
+    if (Array.isArray(d?.skors) && d.skors.length > 0) {
+      hasPerRowEval = true;
+      const ev = evaluateWeightedItemsClient(d.skors, 0);
+      sumWeightedNorm += ev.exactPct;
+    } else if (d?.nilai_persen != null && Number(d.nilai_persen) > 0) {
+      hasPerRowEval = true;
+      sumWeightedNorm += Number(d.nilai_persen);
+    } else {
+      const rowMaks = resolveDetailTotalMaksPoin(d);
+      if (rowMaks > 0) {
+        hasPerRowEval = true;
+        sumWeightedNorm += ((Number(d?.total_poin) || 0) * 100) / rowMaks;
+      }
     }
   }
 
-  const denom = divisor && divisor > 0 ? divisor : completed.length;
-  if (hasBucketData) {
-    let sumNorm = 0;
-    for (const [bMaks, bPoin] of sumByBucket.entries()) {
-      sumNorm += (bPoin * 100) / bMaks;
-    }
-    return roundScore2(sumNorm / Math.max(1, denom));
+  if (hasPerRowEval) {
+    return roundScore2(sumWeightedNorm / Math.max(1, denom));
   }
 
   const totalPoin = computeTahfizTotalPoin(nilaiHeader, list, version);
   const raw = version === 'v2' ? totalPoin / 3 / denom : (totalPoin * 4) / denom;
   return roundScore2(raw);
+}
+
+/**
+ * Hitung ringkasan rapor Tahsin ternormalisasi (0-100) menggunakan bobot indikator
+ * serta tentukan predikat Arab sesuai kriteria penilaian sekolah.
+ *
+ * @param {{
+ *   indikators?: Array<any>,
+ *   details?: Array<any>,
+ *   nilaiHeader?: any,
+ *   kriteriaPenilaian?: Array<any>,
+ *   skorMaks?: number | null
+ * }} [params={}]
+ */
+export function computeTahsinRaporSummary({
+  indikators = [],
+  details = [],
+  nilaiHeader = null,
+  kriteriaPenilaian = [],
+  skorMaks = null
+} = {}) {
+  const list = Array.isArray(indikators) ? indikators : [];
+  const dets = Array.isArray(details) ? details : [];
+  const byKode = new Map();
+  for (const d of dets) {
+    if (d?.kode) byKode.set(d.kode, d);
+  }
+
+  const hasDetails = dets.some(
+    (d) => d && d.nilai !== null && d.nilai !== undefined && d.nilai !== ''
+  );
+  const effectiveMax = Number(
+    (skorMaks != null && Number(skorMaks) > 0 ? skorMaks : null) ??
+      (Number(nilaiHeader?.skor_maks) > 0 ? nilaiHeader.skor_maks : null) ??
+      100
+  );
+
+  let totalPoin = 0;
+  let activeTotalBobot = 0;
+  const items = [];
+  for (const ind of list) {
+    const det = byKode.get(ind.kode);
+    const hasVal = det && det.nilai !== null && det.nilai !== undefined && det.nilai !== '';
+    const numVal = hasVal ? Number(det.nilai) : null;
+    if (hasVal && Number.isFinite(numVal)) {
+      totalPoin += numVal;
+    }
+    const bobot = Number(
+      Number(det?.bobot_persen || 0) > 0 ? det.bobot_persen : ind?.bobot_persen ?? 0
+    );
+    if (bobot > 0) activeTotalBobot += bobot;
+    const itemMaks = Number(
+      Number(det?.skor_maks || 0) > 0 ? det.skor_maks : effectiveMax
+    );
+    items.push({
+      skor: hasVal && Number.isFinite(numVal) ? numVal : null,
+      skorMaks: itemMaks,
+      bobotPersen: bobot
+    });
+  }
+
+  let nilaiAkhir = 0;
+  if (list.length > 0 && hasDetails) {
+    const evalRes = evaluateWeightedItemsClient(items, activeTotalBobot);
+    nilaiAkhir = evalRes.nilaiPersen;
+  } else if (nilaiHeader?.nilai_akhir != null) {
+    nilaiAkhir = roundScore2(nilaiHeader.nilai_akhir) ?? 0;
+  }
+
+  // Utamakan nilai_akhir backend bila bobot tersimpan eksplisit (snapshot lintas perubahan semester)
+  if (
+    hasDetails &&
+    nilaiHeader?.nilai_akhir != null &&
+    Number(nilaiHeader?.total_bobot || 0) > 0
+  ) {
+    nilaiAkhir = roundScore2(nilaiHeader.nilai_akhir) ?? nilaiAkhir;
+  }
+
+  const predFromKriteria = resolveKriteriaPredicate(nilaiAkhir, kriteriaPenilaian, hasDetails);
+  const rawPred = String(nilaiHeader?.predikat || '').trim();
+  const isLegacyLetter = ['A', 'B', 'C', 'D', 'E', '-'].includes(rawPred);
+  const predikat = hasDetails
+    ? predFromKriteria || (!isLegacyLetter && rawPred ? rawPred : '')
+    : '-';
+
+  return {
+    totalPoin: Number(totalPoin.toFixed(2)),
+    totalIndikator: list.length,
+    totalBobot: Number(activeTotalBobot.toFixed(2)),
+    nilaiAkhir,
+    predikat: predikat || '-',
+    hasScored: hasDetails
+  };
 }
 
 /**
@@ -621,6 +721,40 @@ export function hasScoredDetailRows(nilaiHeader, details = []) {
       (d?.total_poin !== null && d?.total_poin !== undefined && Number(d.total_poin) > 0) ||
       (Array.isArray(d?.skors) && d.skors.some((s) => s?.skor !== null && s?.skor !== undefined))
   );
+}
+
+const MASAL_SCORED_CHECKS = {
+  diniyah: (item) =>
+    Array.isArray(item?.mapel_nilai) &&
+    item.mapel_nilai.some(
+      (mn) => mn?.nilai && mn.nilai.nilai_rapor !== undefined && mn.nilai.nilai_rapor !== null
+    ),
+  keseharian: (item) =>
+    (Array.isArray(item?.rekaps) && item.rekaps.length > 0) ||
+    (Array.isArray(item?.pelanggaran) && item.pelanggaran.length > 0) ||
+    (Array.isArray(item?.iqob) && item.iqob.length > 0),
+  tahsin: (item) =>
+    Boolean(
+      item?.nilai &&
+        item.nilai.jilid &&
+        Array.isArray(item?.details) &&
+        item.details.some((d) => d?.nilai !== null && d?.nilai !== undefined)
+    ),
+  tahfiz: (item) =>
+    hasScoredDetailRows(item?.nilai, item?.details || []) ||
+    hasScoredSambungAyat(item?.sambung_ayat || [])
+};
+
+/**
+ * Cek apakah satu entri rapor masal siswa sudah memiliki nilai untuk dicetak.
+ *
+ * @param {'diniyah' | 'keseharian' | 'tahsin' | 'tahfiz'} mode
+ * @param {any} item
+ * @returns {boolean}
+ */
+export function hasScoredMasalItem(mode, item) {
+  const fn = MASAL_SCORED_CHECKS[mode];
+  return fn ? Boolean(fn(item)) : false;
 }
 
 /**
@@ -707,7 +841,8 @@ export function buildDynamicRaporTable(
           kode: ind.kode,
           nama: ind.nama || ind.kode,
           skorMin: Number(ind.skor_min ?? 0),
-          skorMaks: Number(ind.skor_maks ?? 100)
+          skorMaks: Number(ind.skor_maks ?? 100),
+          bobotPersen: Number(ind.bobot_persen ?? 0)
         }))
     : [];
 
@@ -732,7 +867,8 @@ export function buildDynamicRaporTable(
             kode: sk.kode_indikator,
             nama: sk.nama_indikator || sk.kode_indikator,
             skorMin: Number(sk.skor_min ?? 0),
-            skorMaks: Number(sk.skor_maks ?? 100)
+            skorMaks: Number(sk.skor_maks ?? 100),
+            bobotPersen: Number(sk.bobot_persen ?? 0)
           });
         }
       }
