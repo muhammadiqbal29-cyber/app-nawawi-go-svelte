@@ -268,6 +268,25 @@ test.describe('Rapor Ujian Tahsin ternormalisasi 0-100 & predikat Arab (skala in
     await expect(page.locator('.rapor-table')).not.toContainText(/bobot|%/i);
     await expect(page.locator('.a4-container')).toContainText('Kriteria Penilaian Rapor');
     expect(requests.some((u) => u.includes('/nilai-tahsin?'))).toBe(true);
+
+    // Print safety check: container keeps internal safe padding even when Chrome Margins=None overrides @page
+    await page.setViewportSize({ width: 794, height: 1123 });
+    await page.emulateMedia({ media: 'print' });
+    const printLayout = await page.evaluate(() => {
+      const a4 = document.querySelector('.a4-container');
+      const style = a4 ? getComputedStyle(a4) : null;
+      return {
+        docScrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+        padLeft: style ? parseFloat(style.paddingLeft) : 0,
+        padRight: style ? parseFloat(style.paddingRight) : 0,
+        padTop: style ? parseFloat(style.paddingTop) : 0
+      };
+    });
+    expect(printLayout.padLeft).toBeGreaterThanOrEqual(24);
+    expect(printLayout.padRight).toBeGreaterThanOrEqual(24);
+    expect(printLayout.padTop).toBeGreaterThanOrEqual(24);
+    expect(printLayout.docScrollW).toBeLessThanOrEqual(printLayout.innerW);
   });
 
   test('Cetak masal /guru/rapor/tahsin/kelas/10/masal menampilkan nilai 0-100 & predikat Arab', async ({ page }) => {
@@ -283,6 +302,22 @@ test.describe('Rapor Ujian Tahsin ternormalisasi 0-100 & predikat Arab (skala in
     await expect(page.locator('.rapor-table').first()).toContainText('مُمْتَاز');
     await expect(page.locator('.rapor-table').first()).not.toContainText(/bobot|%/i);
     expect(requests.some((u) => u.includes('/tahsin-masal?'))).toBe(true);
+
+    await page.setViewportSize({ width: 794, height: 1123 });
+    await page.emulateMedia({ media: 'print' });
+    const printLayout = await page.evaluate(() => {
+      const a4 = document.querySelector('.a4-container');
+      const style = a4 ? getComputedStyle(a4) : null;
+      return {
+        docScrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+        padLeft: style ? parseFloat(style.paddingLeft) : 0,
+        padRight: style ? parseFloat(style.paddingRight) : 0
+      };
+    });
+    expect(printLayout.padLeft).toBeGreaterThanOrEqual(24);
+    expect(printLayout.padRight).toBeGreaterThanOrEqual(24);
+    expect(printLayout.docScrollW).toBeLessThanOrEqual(printLayout.innerW);
   });
 
   test('Catatan masal Tahsin skala 1-5 menghitung nilai 0-100 dan predikat Arab, tanpa auto-generate', async ({ page }) => {

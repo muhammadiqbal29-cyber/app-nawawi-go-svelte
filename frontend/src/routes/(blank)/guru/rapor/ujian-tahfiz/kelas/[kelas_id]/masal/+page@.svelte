@@ -9,6 +9,7 @@
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
   import AlquranRaporTable from '$lib/components/rapor/AlquranRaporTable.svelte';
+  import '$lib/components/rapor/raporPrintSafe.css';
   import {
     computeTahfizAverageScore,
     extractSekolahKopConfig,
@@ -765,33 +766,6 @@
     text-align: center;
   }
 
-  @media print {
-    :global(html),
-    :global(body) {
-      background: white;
-      margin: 0;
-      padding: 0;
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
-    }
-    .page {
-      margin: 0;
-      padding: 0 !important;
-      box-shadow: none;
-      width: 100%;
-      min-height: auto !important;
-      height: auto !important;
-    }
-    .no-print {
-      display: none !important;
-    }
-  }
-
-  
-  @page {
-    size: A4 portrait;
-    margin: 1cm;
-  }
   /* Download Progress Overlay */
   .dl-overlay {
     position: fixed;

@@ -1,0 +1,52 @@
+/* Print-safe page & container framing for all A4 rapor templates.
+ * Combines a minimal @page margin (for clean multi-page breaks) with 0.8cm container padding
+ * so both Chrome "Margins: Default" (1.0cm total) and "Margins: None" (0.8cm safe padding)
+ * never clip logos, borders, headers, or text edges. */
+@page {
+  size: A4 portrait;
+  margin: 0.2cm;
+}
+
+@media print {
+  html,
+  body {
+    background: white !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: auto !important;
+    min-width: 0 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-wrapper,
+  .page-wrapper {
+    padding: 0 !important;
+    margin: 0 !important;
+    background: white !important;
+    overflow: visible !important;
+  }
+
+  .table-container {
+    overflow: visible !important;
+    overflow-x: visible !important;
+  }
+
+  html body .a4-container.a4-container,
+  html body .page.page {
+    box-shadow: none !important;
+    margin: 0 auto !important;
+    padding: 0.8cm !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: auto !important;
+    height: auto !important;
+    box-sizing: border-box !important;
+    overflow: visible !important;
+  }
+}

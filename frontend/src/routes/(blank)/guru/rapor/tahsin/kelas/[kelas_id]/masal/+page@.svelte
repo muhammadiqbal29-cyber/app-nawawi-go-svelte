@@ -9,6 +9,7 @@
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
   import KriteriaPenilaianBox from '$lib/components/rapor/KriteriaPenilaianBox.svelte';
+  import '$lib/components/rapor/raporPrintSafe.css';
   import { fetchTahsinWithVersionFallback } from '$lib/components/rapor/raporBrowserUtils.js';
   import {
     computeTahsinRaporSummary,
@@ -928,21 +929,7 @@
   }
 
   @media print {
-    :global(body) {
-      background: white !important;
-    }
-    .print-wrapper {
-      background: white !important;
-      padding: 0 !important;
-    }
-    .no-print {
-      display: none !important;
-    }
     .a4-container {
-      box-shadow: none !important;
-      margin: 0 auto !important;
-      padding: 0.8cm !important;
-      max-width: 100% !important;
       page-break-after: always !important;
       break-after: page !important;
     }

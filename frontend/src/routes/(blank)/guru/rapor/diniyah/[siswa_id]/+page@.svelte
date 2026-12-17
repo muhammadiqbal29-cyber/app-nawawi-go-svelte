@@ -6,6 +6,7 @@
   import RaporSignatures from '$lib/components/rapor/RaporSignatures.svelte';
   import RaporKopHeader from '$lib/components/rapor/RaporKopHeader.svelte';
   import RaporStudentForm from '$lib/components/rapor/RaporStudentForm.svelte';
+  import '$lib/components/rapor/raporPrintSafe.css';
   import {
     angkaTerbilang,
     angkaTerbilangArab,
@@ -378,39 +379,6 @@
     line-height: 1.2 !important;
   }
 
-  @media print {
-    :global(html),
-    :global(body) {
-      background-color: white !important;
-      margin: 0;
-      padding: 0;
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
-    }
-    .no-print {
-      display: none !important;
-    }
-    .page-wrapper {
-      padding: 0 !important;
-      margin: 0 !important;
-    }
-    .table-container {
-      overflow: visible !important;
-      overflow-x: visible !important;
-    }
-    .a4-container {
-      box-shadow: none !important;
-      margin: 0 !important;
-      padding: 0 !important;
-      width: 100% !important;
-      max-width: none !important;
-    }
-  }
-
-  @page {
-    size: A4;
-    margin: 1cm;
-  }
   .page-wrapper {
     padding: 2rem 0;
   }

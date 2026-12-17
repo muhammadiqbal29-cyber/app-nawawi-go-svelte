@@ -11,6 +11,7 @@
   import RaporCatatanEditor from '$lib/components/rapor/RaporCatatanEditor.svelte';
   import AlquranRaporTable from '$lib/components/rapor/AlquranRaporTable.svelte';
   import '$lib/components/rapor/raporMobilePreview.css';
+  import '$lib/components/rapor/raporPrintSafe.css';
   import {
     computeTahfizAverageScore,
     extractSekolahKopConfig,
@@ -513,11 +514,6 @@
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Aref+Ruqaa&family=Cinzel:wght@600&family=Inter:wght@400;600;700&display=swap');
 
-  @page {
-    size: A4;
-    margin: 1cm;
-  }
-
   :root {
     --print-width: 210mm;
     --print-height: 297mm;
@@ -762,23 +758,6 @@
   }
 
   @media print {
-    :global(html),
-    :global(body) {
-      background: white;
-      margin: 0;
-      padding: 0;
-    }
-    .page {
-      margin: 0;
-      padding: 0 !important;
-      box-shadow: none;
-      width: 100%;
-      min-height: auto !important;
-      height: auto !important;
-    }
-    .no-print {
-      display: none !important;
-    }
     thead {
       display: table-header-group;
     }
