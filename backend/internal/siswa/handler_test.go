@@ -109,6 +109,20 @@ func TestCheckNISHandler(t *testing.T) {
 	if rrNotFound.Code != http.StatusNotFound {
 		t.Errorf("not found status code: mendapat %d, diharapkan %d", rrNotFound.Code, http.StatusNotFound)
 	}
+
+	// Test Check with sekolah_id query param (already in school)
+	reqLocal, _ := http.NewRequest("GET", "/siswa/check/1234567890?sekolah_id=1", nil)
+	reqLocal = mux.SetURLVars(reqLocal, map[string]string{"nis": "1234567890"})
+	rrLocal := httptest.NewRecorder()
+	handler.ServeHTTP(rrLocal, reqLocal)
+	if rrLocal.Code != http.StatusOK {
+		t.Fatalf("local check expected 200, got %d", rrLocal.Code)
+	}
+	var localResp map[string]interface{}
+	_ = json.Unmarshal(rrLocal.Body.Bytes(), &localResp)
+	if localResp["already_in_school"] != true || localResp["in_trash"] != false {
+		t.Errorf("expected already_in_school=true, in_trash=false, got %+v", localResp)
+	}
 }
 
 func TestCreateSiswaHandler(t *testing.T) {
@@ -132,6 +146,81 @@ func TestCreateSiswaHandler(t *testing.T) {
 
 	if rr.Code != http.StatusCreated {
 		t.Errorf("status code: mendapat %d, diharapkan %d, body: %s", rr.Code, http.StatusCreated, rr.Body.String())
+	}
+
+	// Sukses dengan format tanggal lahir DD/MM/YYYY
+	payloadDate := map[string]interface{}{
+		"nis":           "20269991",
+		"nama_lengkap":  "Siswa Tanggal",
+		"jenis_kelamin": "L",
+		"tanggal_lahir": "19/08/2019",
+		"telepon_ortu":  "0812-3456-7890",
+	}
+	bodyDate, _ := json.Marshal(payloadDate)
+	reqDate, _ := http.NewRequest("POST", "/api/siswa", bytes.NewBuffer(bodyDate))
+	reqDate.Header.Set("X-Sekolah-ID", "1")
+	rrDate := httptest.NewRecorder()
+	handler.ServeHTTP(rrDate, reqDate)
+	if rrDate.Code != http.StatusCreated {
+		t.Errorf("expected 201 for DD/MM/YYYY birth date, got %d: %s", rrDate.Code, rrDate.Body.String())
+	}
+
+	// Invalid birth date returns 400 (not 500)
+	payloadBadDate := map[string]interface{}{
+		"nis":           "20269992",
+		"nama_lengkap":  "Siswa Salah Tanggal",
+		"jenis_kelamin": "L",
+		"tanggal_lahir": "202019-08-19",
+	}
+	bodyBadDate, _ := json.Marshal(payloadBadDate)
+	reqBadDate, _ := http.NewRequest("POST", "/api/siswa", bytes.NewBuffer(bodyBadDate))
+	reqBadDate.Header.Set("X-Sekolah-ID", "1")
+	rrBadDate := httptest.NewRecorder()
+	handler.ServeHTTP(rrBadDate, reqBadDate)
+	if rrBadDate.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 for bad date, got %d: %s", rrBadDate.Code, rrBadDate.Body.String())
+	}
+
+	// Tambah dua siswa berturut-turut tanpa NIS / pakai 00000 -> keduanya sukses dengan kode TMP- unik
+	for idx, rawNIS := range []string{"", "00000"} {
+		bodyNoNIS, _ := json.Marshal(map[string]interface{}{
+			"nis":           rawNIS,
+			"nama_lengkap":  "Siswa Tanpa NIS " + string(rune('A'+idx)),
+			"jenis_kelamin": "L",
+		})
+		reqNoNIS, _ := http.NewRequest("POST", "/api/siswa", bytes.NewBuffer(bodyNoNIS))
+		reqNoNIS.Header.Set("X-Sekolah-ID", "1")
+		rrNoNIS := httptest.NewRecorder()
+		handler.ServeHTTP(rrNoNIS, reqNoNIS)
+		if rrNoNIS.Code != http.StatusCreated {
+			t.Fatalf("expected 201 for empty/zero NIS (%q), got %d: %s", rawNIS, rrNoNIS.Code, rrNoNIS.Body.String())
+		}
+		var created models.Siswa
+		if err := json.Unmarshal(rrNoNIS.Body.Bytes(), &created); err != nil || !IsPlaceholderNIS(created.NIS) || created.NIS == "" || created.NIS == "00000" {
+			t.Fatalf("expected generated TMP- NIS, got %+v err=%v", created, err)
+		}
+	}
+
+	// Soft-deleted NIS gives Bak Sampah 409 message
+	deletedAt := time.Now()
+	database.DB.Create(&models.Siswa{
+		NIS:          "20269993",
+		NamaLengkap:  "Siswa Sampah",
+		JenisKelamin: "L",
+		SekolahID:    1,
+		DeletedAt:    &deletedAt,
+	})
+	bodyTrash, _ := json.Marshal(map[string]interface{}{
+		"nis":           "20269993",
+		"nama_lengkap":  "Siswa Baru",
+		"jenis_kelamin": "L",
+	})
+	reqTrash, _ := http.NewRequest("POST", "/api/siswa", bytes.NewBuffer(bodyTrash))
+	reqTrash.Header.Set("X-Sekolah-ID", "1")
+	rrTrash := httptest.NewRecorder()
+	handler.ServeHTTP(rrTrash, reqTrash)
+	if rrTrash.Code != http.StatusConflict {
+		t.Errorf("expected 409 for trashed NIS, got %d: %s", rrTrash.Code, rrTrash.Body.String())
 	}
 	
 	// Duplicate test
@@ -249,8 +338,9 @@ func TestMutasiSiswaHandler(t *testing.T) {
 	})
 
 	payload := map[string]interface{}{
-		"nis": "1234567890",
-		"sekolah_id": 2,
+		"nis":           "1234567890",
+		"sekolah_id":    2,
+		"tanggal_lahir": "",
 	}
 	body, _ := json.Marshal(payload)
 
@@ -261,16 +351,13 @@ func TestMutasiSiswaHandler(t *testing.T) {
 	handler := http.HandlerFunc(MutasiSiswaHandler)
 	handler.ServeHTTP(rr, req)
 
-	// Since status is "Aktif", it should fail and return 400 with "Hanya siswa berstatus 'Mutasi', 'Pindah', atau 'Lulus' yang bisa dimutasi ke sekolah baru"
+	// Since status is "Aktif", it should fail and return 403
 	if rr.Code != http.StatusForbidden {
 		t.Errorf("status code: mendapat %d, diharapkan %d, body: %s", rr.Code, http.StatusForbidden, rr.Body.String())
 	}
 
-	// Update status to 'Pindah'
+	// Update status to 'Pindah' — keep RiwayatKelas in TA aktif to test mid-year school move cleanly
 	database.DB.Model(&models.Siswa{}).Where("id = ?", siswaID).Update("status", "Pindah")
-
-	// Delete existing RiwayatKelas for this active TahunAjaran to avoid UNIQUE constraint
-	database.DB.Where("siswa_id = ?", siswaID).Delete(&models.RiwayatKelas{})
 
 	rr2 := httptest.NewRecorder()
 	req2, _ := http.NewRequest("POST", "/api/siswa/mutasi", bytes.NewBuffer(body))
@@ -297,6 +384,9 @@ func TestMutasiSiswaHandler(t *testing.T) {
 }
 
 func TestValidateSiswa(t *testing.T) {
+	slashDate := "19/08/2019"
+	dashDate := "19-08-2019"
+	badDate := "31/02/2020"
 	tests := []struct {
 		name    string
 		siswa   models.Siswa
@@ -308,12 +398,35 @@ func TestValidateSiswa(t *testing.T) {
 				NISN: "1234567890", NIS: "1234567890",
 				NamaLengkap:  "Budi Santoso",
 				JenisKelamin: "L",
+				TanggalLahir: &slashDate,
+				TeleponOrtu:  "0812-3456-7890",
 				SekolahID:    1,
 			},
 			wantErr: false,
 		},
 		{
-			name: "Error - NISN lebih dari 10",
+			name: "Sukses - Tanggal dash DD-MM-YYYY ternormalisasi",
+			siswa: models.Siswa{
+				NIS: "123456", NamaLengkap: "Budi", JenisKelamin: "L", TanggalLahir: &dashDate,
+			},
+			wantErr: false,
+		},
+		{
+			name: "Error - Tanggal tidak valid kalender",
+			siswa: models.Siswa{
+				NIS: "123457", NamaLengkap: "Budi", JenisKelamin: "L", TanggalLahir: &badDate,
+			},
+			wantErr: true,
+		},
+		{
+			name: "Error - Telepon lebih dari 15 karakter setelah rapikan spasi",
+			siswa: models.Siswa{
+				NIS: "123458", NamaLengkap: "Budi", JenisKelamin: "L", TeleponOrtu: "081234567890123456",
+			},
+			wantErr: true,
+		},
+		{
+			name: "Error - NIS lebih dari 20",
 			siswa: models.Siswa{
 				NIS: "123456789012345678901",
 				NamaLengkap:  "Budi",

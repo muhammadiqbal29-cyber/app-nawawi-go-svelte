@@ -516,6 +516,7 @@ func main() {
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/dashboard/tahfiz", guru.GetDashboardTahfizHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/dashboard/diniyah", guru.GetDashboardDiniyahHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/analitik/meta", guru.GetAnalitikMetaHandler).Methods("GET")
+	guruRouter.HandleFunc("/sekolah/{sekolah_id}/analitik/alquran", guru.GetAnalitikAlquranGabunganHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/analitik/tahsin", guru.GetAnalitikTahsinHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/analitik/tahfiz", guru.GetAnalitikTahfizHandler).Methods("GET")
 	guruRouter.HandleFunc("/sekolah/{sekolah_id}/analitik/keseharian", guru.GetAnalitikKeseharianHandler).Methods("GET")

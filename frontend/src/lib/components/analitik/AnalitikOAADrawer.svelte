@@ -2,6 +2,7 @@
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import Icon from '$lib/components/ui/Icon.svelte';
   import { extractApiError } from '$lib/diniyahAnalitik.js';
+  import { isPlaceholderNis } from '$lib/components/rapor/raporUtils.js';
 
   const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
 
@@ -280,7 +281,7 @@
               <div class="oaa-name">{profile.siswa?.nama}</div>
               <div class="oaa-meta">
                 {profile.siswa?.kelas_label} • Jenjang {profile.siswa?.jenjang}
-                {#if profile.siswa?.nis}
+                {#if profile.siswa?.nis && !isPlaceholderNis(profile.siswa.nis)}
                   • NIS {profile.siswa.nis}
                 {/if}
               </div>

@@ -265,6 +265,7 @@ test.describe('Rapor Ujian Tahsin ternormalisasi 0-100 & predikat Arab (skala in
     await expect(page.locator('.rapor-table')).toContainText('9');
     await expect(page.locator('.rapor-table')).toContainText('90');
     await expect(page.locator('.rapor-table')).toContainText('مُمْتَاز');
+    await expect(page.locator('.rapor-table')).not.toContainText(/bobot|%/i);
     await expect(page.locator('.a4-container')).toContainText('Kriteria Penilaian Rapor');
     expect(requests.some((u) => u.includes('/nilai-tahsin?'))).toBe(true);
   });
@@ -280,6 +281,7 @@ test.describe('Rapor Ujian Tahsin ternormalisasi 0-100 & predikat Arab (skala in
     await expect(page.locator('.rapor-table').first()).toContainText('9');
     await expect(page.locator('.rapor-table').first()).toContainText('90');
     await expect(page.locator('.rapor-table').first()).toContainText('مُمْتَاز');
+    await expect(page.locator('.rapor-table').first()).not.toContainText(/bobot|%/i);
     expect(requests.some((u) => u.includes('/tahsin-masal?'))).toBe(true);
   });
 

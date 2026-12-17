@@ -12,6 +12,7 @@
   } from '$lib/diniyahAnalitik.js';
   import { safeSetOfflineCache } from '$lib/offlineCacheStorage.js';
   import AnalitikDiniyahTab from '$lib/components/analitik/AnalitikDiniyahTab.svelte';
+  import AnalitikAlquranGabunganTab from '$lib/components/analitik/AnalitikAlquranGabunganTab.svelte';
   import AnalitikTahsinTab from '$lib/components/analitik/AnalitikTahsinTab.svelte';
   import AnalitikTahfizTab from '$lib/components/analitik/AnalitikTahfizTab.svelte';
   import AnalitikKeseharianTab from '$lib/components/analitik/AnalitikKeseharianTab.svelte';
@@ -22,6 +23,7 @@
 
   const tabMetaMap = {
     diniyah: { key: 'diniyah', label: 'Diniyah', icon: 'book', color: '#4338CA' },
+    alquran: { key: 'alquran', label: "Al-Qur'an (Gabungan)", icon: 'barChart2', color: '#047857' },
     tahsin: { key: 'tahsin', label: 'Tahsin', icon: 'bookOpen', color: '#0F766E' },
     tahfiz: { key: 'tahfiz', label: "Tahfiz & Tasmi'", icon: 'award', color: '#B45309' },
     keseharian: { key: 'keseharian', label: 'Keseharian', icon: 'smile', color: '#6D28D9' }
@@ -45,6 +47,10 @@
   let diniyahRows = $state([]);
   let diniyahLoading = $state(false);
   let diniyahError = $state('');
+
+  let alquranData = $state(null);
+  let alquranLoading = $state(false);
+  let alquranError = $state('');
 
   let tahsinData = $state(null);
   let tahsinLoading = $state(false);
@@ -75,6 +81,22 @@
       return serverMods.filter((m) => accessStatus.moduleSet[m]);
     }
     return accessStatus.allowedModules;
+  });
+
+  let hasCombinedAlquran = $derived(
+    allowedModules.includes('tahsin') &&
+      allowedModules.includes('tahfiz') &&
+      meta?.combined_alquran !== false
+  );
+
+  let visibleTabKeys = $derived.by(() => {
+    const order = [];
+    if (allowedModules.includes('diniyah')) order.push('diniyah');
+    if (hasCombinedAlquran) order.push('alquran');
+    if (allowedModules.includes('tahsin')) order.push('tahsin');
+    if (allowedModules.includes('tahfiz')) order.push('tahfiz');
+    if (allowedModules.includes('keseharian')) order.push('keseharian');
+    return order;
   });
 
   let rombelFilterParts = $derived.by(() => {
@@ -121,6 +143,8 @@
     selectedRombelKey = 'all';
     diniyahRows = [];
     diniyahError = '';
+    alquranData = null;
+    alquranError = '';
     tahsinData = null;
     tahsinError = '';
     tahfizData = null;
@@ -129,11 +153,11 @@
     keseharianError = '';
   }
 
-  // Pastikan activeTab selalu berada dalam daftar modul yang tersedia.
+  // Pastikan activeTab selalu berada dalam daftar tab yang tersedia.
   $effect(() => {
-    const mods = allowedModules;
-    if (mods.length > 0 && !mods.includes(activeTab)) {
-      activeTab = mods[0];
+    const tabs = visibleTabKeys;
+    if (tabs.length > 0 && !tabs.includes(activeTab)) {
+      activeTab = tabs[0];
     }
   });
 
@@ -171,10 +195,10 @@
     const rombelKey = selectedRombelKey;
     const sub = tahfizSubmodul;
     const thp = tahfizTahap;
-    const mods = allowedModules;
+    const tabs = visibleTabKeys;
 
     if (!sekolahId || !aksesLoaded || !hasAnyAnalitik || Number(taId) <= 0 || Number(semId) <= 0) return;
-    if (!mods.includes(tab)) return;
+    if (!tabs.includes(tab)) return;
 
     untrack(() => loadActiveTab(sekolahId, taId, semId, tab, rombelKey, sub, thp, false));
   });
@@ -275,22 +299,39 @@
     const cacheKey = `siakad_offline_analitik_${tab}_${sekolahId}_${taId}_${semId}_${querySuffix}`;
     const cached = !force ? readCache(cacheKey) : null;
 
-    if (tab === 'tahsin') {
-      if (cached) tahsinData = cached;
-      else if (force) tahsinData = null;
-      tahsinLoading = !cached;
-      tahsinError = '';
-    } else if (tab === 'tahfiz') {
-      if (cached) tahfizData = cached;
-      else if (force) tahfizData = null;
-      tahfizLoading = !cached;
-      tahfizError = '';
-    } else if (tab === 'keseharian') {
-      if (cached) keseharianData = cached;
-      else if (force) keseharianData = null;
-      keseharianLoading = !cached;
-      keseharianError = '';
-    }
+    const tabAdapters = {
+      alquran: {
+        getData: () => alquranData,
+        setData: (v) => (alquranData = v),
+        setLoading: (v) => (alquranLoading = v),
+        setError: (v) => (alquranError = v)
+      },
+      tahsin: {
+        getData: () => tahsinData,
+        setData: (v) => (tahsinData = v),
+        setLoading: (v) => (tahsinLoading = v),
+        setError: (v) => (tahsinError = v)
+      },
+      tahfiz: {
+        getData: () => tahfizData,
+        setData: (v) => (tahfizData = v),
+        setLoading: (v) => (tahfizLoading = v),
+        setError: (v) => (tahfizError = v)
+      },
+      keseharian: {
+        getData: () => keseharianData,
+        setData: (v) => (keseharianData = v),
+        setLoading: (v) => (keseharianLoading = v),
+        setError: (v) => (keseharianError = v)
+      }
+    };
+    const adapter = tabAdapters[tab];
+    if (!adapter) return;
+
+    if (cached) adapter.setData(cached);
+    else if (force) adapter.setData(null);
+    adapter.setLoading(!cached);
+    adapter.setError('');
 
     try {
       const params = new SvelteURLSearchParams();
@@ -312,17 +353,14 @@
       if (reqToken !== tabToken) return;
 
       writeCache(cacheKey, payload);
-      if (tab === 'tahsin') tahsinData = payload;
-      else if (tab === 'tahfiz') tahfizData = payload;
-      else if (tab === 'keseharian') keseharianData = payload;
+      adapter.setData(payload);
     } catch (err) {
       if (reqToken !== tabToken && cached) return;
       const msg = err?.message || 'Gagal memuat data analitik.';
-      if (tab === 'tahsin' && !tahsinData) tahsinError = msg;
-      else if (tab === 'tahfiz' && !tahfizData) tahfizError = msg;
-      else if (tab === 'keseharian' && !keseharianData) keseharianError = msg;
+      if (!adapter.getData()) adapter.setError(msg);
     } finally {
       if (reqToken === tabToken) {
+        alquranLoading = false;
         tahsinLoading = false;
         tahfizLoading = false;
         keseharianLoading = false;
@@ -356,7 +394,7 @@
   }
 
   let isRefreshing = $derived(
-    loadingMeta || diniyahLoading || tahsinLoading || tahfizLoading || keseharianLoading
+    loadingMeta || diniyahLoading || alquranLoading || tahsinLoading || tahfizLoading || keseharianLoading
   );
 </script>
 
@@ -452,7 +490,7 @@
     </header>
 
     <nav class="pillar-tabs" aria-label="Pilar Analitik">
-      {#each allowedModules as modKey (modKey)}
+      {#each visibleTabKeys as modKey (modKey)}
         {@const cfg = tabMetaMap[modKey]}
         {#if cfg}
           <button
@@ -480,13 +518,26 @@
           jenjangLabel={selectedSekolah?.jenjang || ''}
           onRetry={refreshCurrentView}
         />
+      {:else if activeTab === 'alquran'}
+        <AnalitikAlquranGabunganTab
+          data={alquranData}
+          loading={alquranLoading}
+          error={alquranError}
+          jenjangLabel={selectedSekolah?.jenjang || ''}
+          onOpenOAA={openOAAForStudent}
+          onOpenTahsin={() => (activeTab = 'tahsin')}
+          onOpenTahfiz={() => (activeTab = 'tahfiz')}
+          onRetry={refreshCurrentView}
+        />
       {:else if activeTab === 'tahsin'}
         <AnalitikTahsinTab
           data={tahsinData}
           loading={tahsinLoading}
           error={tahsinError}
           jenjangLabel={selectedSekolah?.jenjang || ''}
+          {hasCombinedAlquran}
           onOpenOAA={openOAAForStudent}
+          onOpenCombined={() => (activeTab = 'alquran')}
           onRetry={refreshCurrentView}
         />
       {:else if activeTab === 'tahfiz'}
@@ -497,8 +548,10 @@
           submodul={tahfizSubmodul}
           tahap={tahfizTahap}
           jenjangLabel={selectedSekolah?.jenjang || ''}
+          {hasCombinedAlquran}
           onChangeSubmodul={handleChangeTahfizSubmodul}
           onOpenOAA={openOAAForStudent}
+          onOpenCombined={() => (activeTab = 'alquran')}
           onRetry={refreshCurrentView}
         />
       {:else if activeTab === 'keseharian'}

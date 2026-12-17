@@ -2,8 +2,16 @@
   import { toastStore } from '$lib/toast.svelte.js';
   import { modalStore } from '$lib/modal.svelte.js';
   import { onMount, untrack } from 'svelte';
+  import { SvelteURLSearchParams } from 'svelte/reactivity';
   import { goto } from '$app/navigation';
   import Icon from '$lib/components/ui/Icon.svelte';
+  import {
+    cleanIsoDate,
+    formatTanggalLahirDisplay,
+    isPlaceholderNis,
+    parseTanggalLahirInput,
+    prepareSiswaPayload
+  } from './siswaFormUtils.js';
 
   let { sekolahId } = $props();
 
@@ -67,35 +75,23 @@
 
   let displayTanggalLahir = $state('');
 
-  function parseDate(val) {
-    if (!val) return '';
-    // if already YYYY-MM-DD
-    if (val.includes('-')) return val;
-    // parse DD/MM/YYYY or DD-MM-YYYY
-    const parts = val.replace(/-/g, '/').split('/');
-    if (parts.length === 3) {
-      const d = parts[0].padStart(2, '0');
-      const m = parts[1].padStart(2, '0');
-      let y = parts[2];
-      if (y.length === 2) y = (parseInt(y) < 50 ? '20' : '19') + y;
-      return `${y}-${m}-${d}`;
-    }
-    return val;
+  function handleTanggalLahirInput() {
+    const parsed = parseTanggalLahirInput(displayTanggalLahir, { allowTwoDigitYear: false });
+    form.tanggal_lahir = parsed.ok ? parsed.iso : '';
   }
 
-  function formatDate(val) {
-    if (!val) return '';
-    const parts = val.split('-');
-    if (parts.length === 3) {
-      return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  function handleTanggalLahirBlur() {
+    const raw = displayTanggalLahir.trim();
+    if (!raw) {
+      form.tanggal_lahir = '';
+      return;
     }
-    return val;
+    const parsed = parseTanggalLahirInput(raw, { allowTwoDigitYear: true });
+    if (parsed.ok) {
+      form.tanggal_lahir = parsed.iso;
+      displayTanggalLahir = parsed.display;
+    }
   }
-
-  // Sync display state when form changes externally (e.g. edit/reset)
-  $effect(() => {
-    displayTanggalLahir = formatDate(form.tanggal_lahir);
-  });
 
   onMount(() => {
     loadData();
@@ -151,23 +147,54 @@
       sekolah_id: Number(sekolahId),
       kelas_id: null
     };
+    displayTanggalLahir = '';
     modalError = '';
     magicPullMode = false;
   }
 
   async function checkNIS() {
-    if (!form.nis || form.nis.trim().length < 2) {
-      toastStore.show('Masukkan NIS minimal 2 karakter terlebih dahulu.', 'warning');
+    const nisTrimmed = (form.nis || '').trim();
+    if (!nisTrimmed || isPlaceholderNis(nisTrimmed)) {
+      form.nis = '';
+      form.id = 0;
+      modalError = '';
+      magicPullMode = true;
+      toastStore.show('NIS dikosongkan. Sistem akan membuat penanda sementara otomatis.', 'info');
       return;
     }
+    if (nisTrimmed.length < 2) {
+      toastStore.show('Masukkan NIS minimal 2 karakter, atau kosongkan lalu klik Isi Manual.', 'warning');
+      return;
+    }
+    form.nis = nisTrimmed;
     checkingNis = true;
     modalError = '';
     try {
-      const res = await fetch(`${apiUrl}/api/siswa/check/${encodeURIComponent(form.nis.trim())}`, {
-        credentials: 'include'
-      });
+      const params = new SvelteURLSearchParams();
+      if (sekolahId) params.set('sekolah_id', String(sekolahId));
+      const res = await fetch(
+        `${apiUrl}/api/siswa/check/${encodeURIComponent(nisTrimmed)}?${params.toString()}`,
+        { credentials: 'include' }
+      );
       if (res.ok) {
         const data = await res.json();
+        if (data.in_trash) {
+          modalError = `NIS ${nisTrimmed} sudah terdaftar di Bak Sampah sekolah ini (atas nama ${data.nama_lengkap}). Pulihkan siswa lewat menu Bak Sampah atau gunakan NIS lain.`;
+          return;
+        }
+        if (data.already_in_school) {
+          modalError = `NIS ${nisTrimmed} sudah terdaftar di sekolah ini atas nama ${data.nama_lengkap} (Status: ${data.status}). Gunakan NIS lain untuk siswa baru.`;
+          return;
+        }
+        if (data.status === 'Aktif') {
+          toastStore.show(
+            `NIS tercatat di unit lain (${data.nama_lengkap}, Aktif). Silakan isi biodata siswa baru untuk unit ini.`,
+            'info'
+          );
+          form.id = 0;
+          magicPullMode = true;
+          return;
+        }
         if (
           await modalStore.show({
             title: 'Data Siswa Ditemukan',
@@ -175,29 +202,37 @@
             confirmText: 'Ya, Tarik Biodata'
           })
         ) {
+          const pulledDate = cleanIsoDate(data.tanggal_lahir);
           form.nisn = data.nisn || '';
-          form.nama_lengkap = data.nama_lengkap;
-          form.jenis_kelamin = data.jenis_kelamin;
-          form.tempat_lahir = data.tempat_lahir;
-          form.tanggal_lahir = data.tanggal_lahir ? data.tanggal_lahir.split('T')[0] : '';
-          form.agama = data.agama;
-          form.alamat = data.alamat;
-          form.nama_ayah = data.nama_ayah;
-          form.nama_ibu = data.nama_ibu;
-          form.telepon_ortu = data.telepon_ortu;
+          form.nama_lengkap = data.nama_lengkap || '';
+          form.jenis_kelamin = data.jenis_kelamin || 'L';
+          form.tempat_lahir = data.tempat_lahir || '';
+          form.tanggal_lahir = pulledDate;
+          displayTanggalLahir = formatTanggalLahirDisplay(pulledDate);
+          form.agama = data.agama || '';
+          form.alamat = data.alamat || '';
+          form.nama_ayah = data.nama_ayah || '';
+          form.nama_ibu = data.nama_ibu || '';
+          form.telepon_ortu = data.telepon_ortu || '';
           form.id = data.id;
+          magicPullMode = true;
+        } else {
+          form.id = 0;
           magicPullMode = true;
         }
       } else if (res.status === 404) {
         toastStore.show('NIS belum terdaftar. Silakan isi biodata baru.', 'info');
+        form.id = 0;
         magicPullMode = true;
       } else {
         modalError = 'Gagal mengecek NIS. Silakan isi biodata secara manual.';
+        form.id = 0;
         magicPullMode = true;
       }
     } catch (err) {
       console.error(err);
       toastStore.show('Koneksi gagal saat mengecek NIS. Form dibuka untuk pengisian manual.', 'warning');
+      form.id = 0;
       magicPullMode = true;
     } finally {
       checkingNis = false;
@@ -205,8 +240,18 @@
   }
 
   async function saveSiswa() {
-    saving = true;
     modalError = '';
+    const prepared = prepareSiswaPayload(form, displayTanggalLahir, sekolahId);
+    if (!prepared.ok) {
+      modalError = prepared.error;
+      toastStore.show(prepared.error, 'error');
+      return;
+    }
+
+    displayTanggalLahir = prepared.displayTanggalLahir;
+    form.tanggal_lahir = prepared.payload.tanggal_lahir;
+
+    saving = true;
     try {
       let url = `${apiUrl}/api/siswa`;
       let method = 'POST';
@@ -225,7 +270,7 @@
           'Content-Type': 'application/json',
           'X-Sekolah-ID': sekolahId.toString()
         },
-        body: JSON.stringify(form),
+        body: JSON.stringify(prepared.payload),
         credentials: 'include'
       });
 
@@ -398,7 +443,7 @@
         <input
           type="text"
           class="form-input search-field"
-          placeholder="Cari nama / NISN..."
+          placeholder="Cari nama / NIS / NISN..."
           bind:value={search}
           onkeydown={(e) => {
             if (e.key === 'Enter') {
@@ -485,7 +530,12 @@
               <td style="text-align: center;">
                 <input type="checkbox" value={s.id} bind:group={selectedSiswa} style="cursor: pointer;" />
               </td>
-              <td><strong>{s.nisn}</strong></td>
+              <td>
+                <strong>{s.nisn || '-'}</strong>
+                <div class="nis-sub" class:nis-missing={isPlaceholderNis(s.nis)}>
+                  NIS: {isPlaceholderNis(s.nis) ? 'Belum diisi' : s.nis}
+                </div>
+              </td>
               <td>{s.nama_lengkap}</td>
               <td>{s.jenis_kelamin}</td>
               <td
@@ -513,8 +563,23 @@
                   class="btn-icon text-yellow"
                   title="Edit"
                   onclick={() => {
-                    form = { ...s };
-                    form.tanggal_lahir = form.tanggal_lahir ? form.tanggal_lahir.split('T')[0] : '';
+                    const cleanedDate = cleanIsoDate(s.tanggal_lahir);
+                    form = {
+                      ...s,
+                      nisn: s.nisn || '',
+                      nis: isPlaceholderNis(s.nis) ? '' : (s.nis || ''),
+                      nama_lengkap: s.nama_lengkap || '',
+                      jenis_kelamin: s.jenis_kelamin || 'L',
+                      tempat_lahir: s.tempat_lahir || '',
+                      tanggal_lahir: cleanedDate,
+                      agama: s.agama || '',
+                      alamat: s.alamat || '',
+                      nama_ayah: s.nama_ayah || '',
+                      nama_ibu: s.nama_ibu || '',
+                      telepon_ortu: s.telepon_ortu || '',
+                      sekolah_id: Number(sekolahId)
+                    };
+                    displayTanggalLahir = formatTanggalLahirDisplay(cleanedDate);
                     modalError = '';
                     magicPullMode = false;
                     showModalForm = true;
@@ -581,36 +646,54 @@
           ><Icon name="x" size={20} /></button
         >
       </div>
-      <div class="modal-body" style="max-height: 70vh; overflow-y: auto;">
+      <form
+        id="siswa-form"
+        class="modal-body"
+        style="max-height: 70vh; overflow-y: auto;"
+        novalidate
+        onsubmit={(e) => {
+          e.preventDefault();
+          if (magicPullMode || form.id > 0) saveSiswa();
+          else checkNIS();
+        }}
+      >
         {#if modalError}
           <div class="error-message" style="padding: 0.75rem 1rem; margin-bottom: 1rem; text-align: left;" role="alert">{modalError}</div>
         {/if}
         <div class="form-group" style="display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end;">
           <div style="flex: 1; min-width: 180px;">
-            <label for="siswa-nis">NIS (Sekolah) *</label>
+            <label for="siswa-nis">NIS (Sekolah) <span class="label-opt">(Opsional)</span></label>
             <input
               id="siswa-nis"
               type="text"
               class="form-input"
               bind:value={form.nis}
-              required
-              disabled={form.id > 0}
+              maxlength="20"
+              placeholder="Kosongkan jika belum punya NIS"
             />
           </div>
           {#if form.id === 0 && !magicPullMode}
             <button class="btn-primary" onclick={checkNIS} disabled={checkingNis} type="button">
               {checkingNis ? 'Mengecek...' : 'Cek Data'}
             </button>
-            <button class="btn-secondary" onclick={() => (magicPullMode = true)} type="button">
+            <button
+              class="btn-secondary"
+              onclick={() => {
+                modalError = '';
+                magicPullMode = true;
+              }}
+              type="button"
+            >
               Isi Manual
             </button>
           {/if}
         </div>
+        <p class="nis-hint">Kosongkan kolom NIS bila belum tersedia (sistem memberi penanda sementara agar tidak bentrok, dan di rapor tetap tampil "-").</p>
 
         {#if magicPullMode || form.id > 0}
           <div class="form-group" style="margin-top: 1rem;">
             <label for="siswa-nama">Nama Lengkap *</label>
-            <input id="siswa-nama" type="text" class="form-input" bind:value={form.nama_lengkap} required />
+            <input id="siswa-nama" type="text" class="form-input" bind:value={form.nama_lengkap} maxlength="100" required />
           </div>
 
           <div class="form-two-col">
@@ -635,6 +718,7 @@
                 type="text"
                 class="form-input"
                 bind:value={form.tempat_lahir}
+                maxlength="50"
                 placeholder="Kota"
               />
               <input
@@ -643,7 +727,8 @@
                 aria-label="Tanggal lahir DD/MM/YYYY"
                 placeholder="DD/MM/YYYY"
                 bind:value={displayTanggalLahir}
-                oninput={() => (form.tanggal_lahir = parseDate(displayTanggalLahir))}
+                oninput={handleTanggalLahirInput}
+                onblur={handleTanggalLahirBlur}
               />
             </div>
           </div>
@@ -652,22 +737,22 @@
           <h4 style="margin-bottom: 1rem;">Data Orang Tua</h4>
           <div class="form-group">
             <label for="siswa-ayah">Nama Ayah</label>
-            <input id="siswa-ayah" type="text" class="form-input" bind:value={form.nama_ayah} />
+            <input id="siswa-ayah" type="text" class="form-input" bind:value={form.nama_ayah} maxlength="100" />
           </div>
           <div class="form-group">
             <label for="siswa-ibu">Nama Ibu</label>
-            <input id="siswa-ibu" type="text" class="form-input" bind:value={form.nama_ibu} />
+            <input id="siswa-ibu" type="text" class="form-input" bind:value={form.nama_ibu} maxlength="100" />
           </div>
           <div class="form-group">
             <label for="siswa-telp">No. HP Orang Tua / Wali</label>
-            <input id="siswa-telp" type="text" class="form-input" bind:value={form.telepon_ortu} />
+            <input id="siswa-telp" type="text" class="form-input" bind:value={form.telepon_ortu} maxlength="20" />
           </div>
         {/if}
-      </div>
+      </form>
       <div class="modal-footer">
         <button type="button" class="btn-secondary" onclick={() => (showModalForm = false)}>Batal</button>
         {#if magicPullMode || form.id > 0}
-          <button type="button" class="btn-primary" disabled={saving} onclick={saveSiswa}>
+          <button type="submit" form="siswa-form" class="btn-primary" disabled={saving}>
             {saving ? 'Menyimpan...' : 'Simpan Data Siswa'}
           </button>
         {/if}
@@ -693,11 +778,11 @@
           <div
             style="width: 80px; height: 80px; background: #e2e8f0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 2rem; color: #64748b; margin-bottom: 1rem;"
           >
-            {currentSiswa.nama_lengkap.charAt(0)}
+            {(currentSiswa.nama_lengkap || '?').charAt(0)}
           </div>
           <h3 style="margin: 0;">{currentSiswa.nama_lengkap}</h3>
           <p style="color: #64748b; margin: 0.2rem 0;">
-            NISN: {currentSiswa.nisn} | NIS: {currentSiswa.nis || '-'}
+            NISN: {currentSiswa.nisn || '-'} | NIS: {isPlaceholderNis(currentSiswa.nis) ? 'Belum diisi' : currentSiswa.nis}
           </p>
           <span class="badge bg-green">{currentSiswa.status}</span>
         </div>
@@ -705,8 +790,8 @@
         <h4 style="border-bottom: 1px solid #e2e8f0; padding-bottom: 0.5rem;">Biodata</h4>
         <p>
           <strong>TTL:</strong>
-          {currentSiswa.tempat_lahir}, {currentSiswa.tanggal_lahir
-            ? currentSiswa.tanggal_lahir.split('T')[0]
+          {currentSiswa.tempat_lahir || '-'}, {cleanIsoDate(currentSiswa.tanggal_lahir)
+            ? formatTanggalLahirDisplay(currentSiswa.tanggal_lahir)
             : '-'}
         </p>
         <p><strong>JK:</strong> {currentSiswa.jenis_kelamin === 'L' ? 'Laki-laki' : 'Perempuan'}</p>
@@ -1060,6 +1145,26 @@
   .bg-gray {
     background: #f1f5f9;
     color: #475569;
+  }
+  .nis-sub {
+    font-size: 0.75rem;
+    color: #64748b;
+    margin-top: 0.15rem;
+  }
+  .nis-sub.nis-missing {
+    color: #b45309;
+    font-weight: 600;
+  }
+  .label-opt {
+    font-weight: 400;
+    color: #64748b;
+    font-size: 0.8rem;
+  }
+  .nis-hint {
+    margin: -0.5rem 0 0.75rem;
+    font-size: 0.78rem;
+    color: #64748b;
+    line-height: 1.4;
   }
 
   .pagination {

@@ -21,7 +21,9 @@ export const KELULUSAN_DEFAULT_CATATAN =
  */
 export function normalizePredicateRuleLabel(rawLabel) {
   const cleaned = String(rawLabel || '')
+    .replace(/\u0640/g, '')
     .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
 
@@ -32,7 +34,8 @@ export function normalizePredicateRuleLabel(rawLabel) {
   if (
     cleaned === 'جيد جدا' ||
     cleaned.includes('jayyid jiddan') ||
-    cleaned === 'sangat baik'
+    cleaned === 'sangat baik' ||
+    cleaned === 'baik sekali'
   ) {
     return 'Jayyid Jiddan';
   }
@@ -49,7 +52,8 @@ export function normalizePredicateRuleLabel(rawLabel) {
     cleaned.includes("dha'if") ||
     cleaned.includes('dhaif') ||
     cleaned === 'mengulang' ||
-    cleaned === 'kurang'
+    cleaned === 'kurang' ||
+    cleaned === 'sangat kurang'
   ) {
     return "Dha'if";
   }

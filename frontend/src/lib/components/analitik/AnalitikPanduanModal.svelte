@@ -79,6 +79,28 @@
             </div>
           {/if}
 
+          {#if hasMod('tahsin') && hasMod('tahfiz')}
+            <div class="g-card accent-alquran">
+              <div class="g-title">Tab Al-Qur'an (Gabungan) — Audit Tuntas 100% Tahsin ∪ Tahfiz</div>
+              <ul>
+                <li>
+                  <strong>Cek Status Sempurna (100%):</strong> Tab ini menggabungkan siswa jalur
+                  <strong>Tahsin</strong> dan jalur <strong>Tahfiz Semester</strong> dalam satu tampilan
+                  sehingga sekolah langsung tahu apakah seluruh siswa sudah punya nilai ujian Al-Qur'an.
+                </li>
+                <li>
+                  <strong>Pantau Kelengkapan Per Rombel:</strong> Grafik batang bertumpuk membedakan porsi
+                  siswa <em>Tahsin</em>, <em>Tahfiz</em>, <em>Ganda</em>, dan <em>Kosong</em> per kelas.
+                </li>
+                <li>
+                  <strong>Tindak Lanjuti Siswa Kosong &amp; Ganda:</strong> Daftar di bawah menampilkan siswa
+                  yang belum memiliki nilai di kedua jalur sama sekali, serta peringatan khusus jika ada siswa
+                  tercatat di Tahsin sekaligus Tahfiz.
+                </li>
+              </ul>
+            </div>
+          {/if}
+
           {#if hasMod('tahsin')}
             <div class="g-card accent-tahsin">
               <div class="g-title">2. Tab Tahsin — Progres Input &amp; Klinik Per Jilid</div>
@@ -260,6 +282,7 @@
     background: #ffffff;
   }
   .accent-diniyah { border-left-color: #4338ca; }
+  .accent-alquran { border-left-color: #047857; }
   .accent-tahsin { border-left-color: #0f766e; }
   .accent-tahfiz { border-left-color: #b45309; }
   .accent-keseharian { border-left-color: #6d28d9; }

@@ -242,4 +242,101 @@ func TestAnalitikTerpaduPackageGatingAndEndpoints(t *testing.T) {
 			t.Fatalf("expected skor_disiplin = 85, got %v", disiplin)
 		}
 	})
+
+	t.Run("Al-Quran gabungan menghitung union Tahsin & Tahfiz, status sempurna, siswa kosong & siswa ganda", func(t *testing.T) {
+		// Tambah 3 siswa di SMP (total 5 siswa aktif: 10=ganda, 11=draft tahsin, 12=tahfiz only, 13=tahsin only, 14=kosong)
+		database.DB.Create(&models.Siswa{ID: 12, NIS: "1003", NamaLengkap: "Budi Tahfiz", Status: "Aktif", SekolahID: 1, JenisKelamin: "L"})
+		database.DB.Create(&models.Siswa{ID: 13, NIS: "1004", NamaLengkap: "Candra Tahsin", Status: "Aktif", SekolahID: 1, JenisKelamin: "L"})
+		database.DB.Create(&models.Siswa{ID: 14, NIS: "1005", NamaLengkap: "Dedi Kosong", Status: "Aktif", SekolahID: 1, JenisKelamin: "L"})
+		database.DB.Create(&models.RiwayatKelas{SiswaID: 12, SekolahID: 1, KelasID: intPtr(1), Rombel: "A", TahunAjaranID: 2})
+		database.DB.Create(&models.RiwayatKelas{SiswaID: 13, SekolahID: 1, KelasID: intPtr(1), Rombel: "A", TahunAjaranID: 2})
+		database.DB.Create(&models.RiwayatKelas{SiswaID: 14, SekolahID: 1, KelasID: intPtr(1), Rombel: "B", TahunAjaranID: 2})
+
+		database.DB.Create(&models.NilaiTahfiz{
+			ID: 602, SiswaID: 12, SekolahID: 1, TahunAjaranID: 2, SemesterID: 1,
+			JenisPenilaian: "semester", MataPelajaran: "Tahfiz", JumlahMateri: 3, NilaiAkhir: 92, Predikat: "مُمْتَاز",
+		})
+		database.DB.Create(&models.NilaiTahsin{
+			ID: 503, SiswaID: 13, SekolahID: 1, TahunAjaranID: 2, SemesterID: 1,
+			JenisPenilaian: "semester", MataPelajaran: "Tahsin", Jilid: 6, SkorMin: 1, SkorMaks: 100,
+			JumlahIndikator: 3, NilaiAkhir: 84, Predikat: "جَيِّد جِدًّا",
+		})
+
+		// Cek seluruh sekolah SMP: 5 siswa (3 dinilai gabungan: 10 ganda, 12 tahfiz, 13 tahsin; 2 belum dinilai: 11 draft, 14 kosong)
+		reqAll, _ := http.NewRequest("GET", "/api/guru/sekolah/1/analitik/alquran?tahun_ajaran_id=2&semester_id=1", nil)
+		reqAll = mux.SetURLVars(reqAll, map[string]string{"sekolah_id": "1"})
+		reqAll = setAdminTestContext(reqAll)
+		rrAll := httptest.NewRecorder()
+		GetAnalitikAlquranGabunganHandler(rrAll, reqAll)
+		if rrAll.Code != http.StatusOK {
+			t.Fatalf("alquran gabungan status = %d: %s", rrAll.Code, rrAll.Body.String())
+		}
+
+		var body map[string]interface{}
+		_ = json.Unmarshal(rrAll.Body.Bytes(), &body)
+		kpi := body["kpi"].(map[string]interface{})
+		if int(kpi["total_siswa"].(float64)) != 5 ||
+			int(kpi["sudah_dinilai"].(float64)) != 3 ||
+			int(kpi["belum_dinilai"].(float64)) != 2 ||
+			int(kpi["tahsin_only_count"].(float64)) != 1 ||
+			int(kpi["tahfiz_only_count"].(float64)) != 1 ||
+			int(kpi["ganda_count"].(float64)) != 1 {
+			t.Fatalf("unexpected combined KPI: %+v", kpi)
+		}
+		if kpi["is_sempurna"].(bool) {
+			t.Fatalf("expected is_sempurna=false when 2 students unassessed")
+		}
+		unassessed := body["unassessed_students"].([]interface{})
+		if len(unassessed) != 2 {
+			t.Fatalf("expected 2 unassessed_students, got %d", len(unassessed))
+		}
+		overlaps := body["overlap_students"].([]interface{})
+		if len(overlaps) != 1 || int(overlaps[0].(map[string]interface{})["siswa_id"].(float64)) != 10 {
+			t.Fatalf("expected overlap_students=[10], got %+v", overlaps)
+		}
+
+		// Cek VII A saja -> ke-3 siswa (10, 12, 13) sudah dinilai -> 100% Sempurna!
+		req7A, _ := http.NewRequest("GET", "/api/guru/sekolah/1/analitik/alquran?tahun_ajaran_id=2&semester_id=1&kelas_id=1&rombel=A", nil)
+		req7A = mux.SetURLVars(req7A, map[string]string{"sekolah_id": "1"})
+		req7A = setAdminTestContext(req7A)
+		rr7A := httptest.NewRecorder()
+		GetAnalitikAlquranGabunganHandler(rr7A, req7A)
+		var body7A map[string]interface{}
+		_ = json.Unmarshal(rr7A.Body.Bytes(), &body7A)
+		kpi7A := body7A["kpi"].(map[string]interface{})
+		if !kpi7A["is_sempurna"].(bool) || int(kpi7A["sudah_dinilai"].(float64)) != 3 || int(kpi7A["belum_dinilai"].(float64)) != 0 {
+			t.Fatalf("expected VII A is_sempurna=true (3/3), got %+v", kpi7A)
+		}
+
+		// Cek cross_track pada Tahsin & Tahfiz semester
+		reqTS, _ := http.NewRequest("GET", "/api/guru/sekolah/1/analitik/tahsin?tahun_ajaran_id=2&semester_id=1", nil)
+		reqTS = mux.SetURLVars(reqTS, map[string]string{"sekolah_id": "1"})
+		reqTS = setAdminTestContext(reqTS)
+		rrTS := httptest.NewRecorder()
+		GetAnalitikTahsinHandler(rrTS, reqTS)
+		var tsBody map[string]interface{}
+		_ = json.Unmarshal(rrTS.Body.Bytes(), &tsBody)
+		crossTS := tsBody["cross_track"].(map[string]interface{})
+		if int(crossTS["other_assessed"].(float64)) != 2 || int(crossTS["combined_assessed"].(float64)) != 3 || int(crossTS["combined_unassessed"].(float64)) != 2 {
+			t.Fatalf("unexpected tahsin cross_track: %+v", crossTS)
+		}
+
+		// Guru yang hanya punya izin input_tahsin (tanpa paket_alquran / tahfiz) ditolak pada /analitik/alquran
+		uOnlyTahsin := models.User{ID: 51, Email: "onlytahsin@test.com", Password: "x", Role: "guru"}
+		database.DB.Create(&uOnlyTahsin)
+		database.DB.Create(&models.Guru{
+			UserID: uOnlyTahsin.ID, NamaLengkap: "Ust Tahsin Saja",
+			AksesSekolah: `{"1":["input_tahsin"]}`, StatusAktif: true,
+		})
+		reqDeny, _ := http.NewRequest("GET", "/api/guru/sekolah/1/analitik/alquran?tahun_ajaran_id=2&semester_id=1", nil)
+		reqDeny = mux.SetURLVars(reqDeny, map[string]string{"sekolah_id": "1"})
+		ctxDeny := context.WithValue(reqDeny.Context(), "role", "guru")
+		ctxDeny = context.WithValue(ctxDeny, "user_id", uOnlyTahsin.ID)
+		reqDeny = reqDeny.WithContext(ctxDeny)
+		rrDeny := httptest.NewRecorder()
+		GetAnalitikAlquranGabunganHandler(rrDeny, reqDeny)
+		if rrDeny.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden for tahsin-only guru on /analitik/alquran, got %d", rrDeny.Code)
+		}
+	})
 }

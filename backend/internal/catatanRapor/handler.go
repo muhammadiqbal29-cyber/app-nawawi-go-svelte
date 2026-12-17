@@ -2,11 +2,18 @@ package catatanRapor
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
+	mysqldriver "github.com/go-sql-driver/mysql"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"siakad-nawawi-be/internal/database"
 	"siakad-nawawi-be/internal/logger"
 	"siakad-nawawi-be/internal/models"
@@ -14,6 +21,51 @@ import (
 
 	"github.com/gorilla/mux"
 )
+
+var catatanSqliteTxMutex sync.Mutex
+
+func isRetryableCatatanDBErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var mysqlErr *mysqldriver.MySQLError
+	if errors.As(err, &mysqlErr) {
+		switch mysqlErr.Number {
+		case 1213, 1205, 1062:
+			return true
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "deadlock") ||
+		strings.Contains(msg, "lock wait timeout") ||
+		strings.Contains(msg, "duplicate entry") ||
+		strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked") ||
+		strings.Contains(msg, "sqlite_busy") ||
+		strings.Contains(msg, "unique constraint failed")
+}
+
+func runCatatanTx(db *gorm.DB, fn func(tx *gorm.DB) error) error {
+	if db != nil && db.Dialector != nil && db.Dialector.Name() == "sqlite" {
+		catatanSqliteTxMutex.Lock()
+		defer catatanSqliteTxMutex.Unlock()
+	}
+
+	const maxAttempts = 6
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := db.Transaction(fn); err != nil {
+			lastErr = err
+			if isRetryableCatatanDBErr(err) && attempt < maxAttempts-1 {
+				time.Sleep(time.Duration(15+attempt*10) * time.Millisecond)
+				continue
+			}
+			return err
+		}
+		return nil
+	}
+	return lastErr
+}
 
 func normalizeJenisRapor(raw string) string {
 	cleaned := strings.TrimSpace(raw)
@@ -237,71 +289,104 @@ func UpsertCatatanRaporHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	tx := database.DB.Begin()
+	// Deduplicate (last write wins) and sort by SiswaID so concurrent writes never deadlock on lock order.
+	type catatanEntry struct {
+		SiswaID int
+		Catatan string
+	}
+	dedup := make(map[int]string, len(req.Data))
 	for _, item := range req.Data {
-		var existing models.CatatanRapor
-		err := tx.Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_rapor = ?",
-			item.SiswaID, sekolahID, tahunAjaranID, semesterID, req.JenisRapor).First(&existing).Error
+		if item.SiswaID <= 0 {
+			continue
+		}
+		dedup[item.SiswaID] = item.Catatan
+	}
+	entries := make([]catatanEntry, 0, len(dedup))
+	for sid, cat := range dedup {
+		entries = append(entries, catatanEntry{SiswaID: sid, Catatan: cat})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].SiswaID < entries[j].SiswaID
+	})
 
-		if err != nil {
-			newCatatan := models.CatatanRapor{
+	if len(entries) == 0 {
+		response.Success(w, "Tidak ada data yang disimpan")
+		return
+	}
+
+	conflictCols := []clause.Column{
+		{Name: "siswa_id"},
+		{Name: "sekolah_id"},
+		{Name: "tahun_ajaran_id"},
+		{Name: "semester_id"},
+		{Name: "jenis_rapor"},
+	}
+
+	err := runCatatanTx(database.DB.WithContext(r.Context()), func(tx *gorm.DB) error {
+		now := time.Now()
+		for _, item := range entries {
+			record := models.CatatanRapor{
 				SiswaID:       item.SiswaID,
 				SekolahID:     sekolahID,
 				TahunAjaranID: tahunAjaranID,
 				SemesterID:    semesterID,
 				JenisRapor:    req.JenisRapor,
 				Catatan:       item.Catatan,
+				UpdatedAt:     now,
 			}
-			if err := tx.Create(&newCatatan).Error; err != nil {
-				tx.Rollback()
-				response.Error(w, http.StatusInternalServerError, "Gagal menyimpan catatan", err)
-				return
-			}
-		} else {
-			existing.Catatan = item.Catatan
-			if err := tx.Save(&existing).Error; err != nil {
-				tx.Rollback()
-				response.Error(w, http.StatusInternalServerError, "Gagal mengupdate catatan", err)
-				return
+			if err := tx.Clauses(clause.OnConflict{
+				Columns:   conflictCols,
+				DoUpdates: clause.AssignmentColumns([]string{"catatan", "updated_at"}),
+			}).Create(&record).Error; err != nil {
+				return err
 			}
 		}
-	}
 
-	// Sync catatan to respective report headers
-	for _, item := range req.Data {
-		switch {
-		case strings.HasPrefix(req.JenisRapor, "tasmi"):
-			tahapInt := 0
-			if strings.HasPrefix(req.JenisRapor, "tasmi_") {
-				tahapStr := strings.TrimPrefix(req.JenisRapor, "tasmi_")
-				tahapInt, _ = strconv.Atoi(tahapStr)
-			}
+		// Sync catatan to respective report headers
+		for _, item := range entries {
+			switch {
+			case strings.HasPrefix(req.JenisRapor, "tasmi"):
+				tahapInt := 0
+				if strings.HasPrefix(req.JenisRapor, "tasmi_") {
+					tahapStr := strings.TrimPrefix(req.JenisRapor, "tasmi_")
+					tahapInt, _ = strconv.Atoi(tahapStr)
+				}
 
-			if tahapInt > 0 {
-				tx.Model(&models.NilaiTasmi{}).
-					Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND tahap = ?",
-						item.SiswaID, sekolahID, tahunAjaranID, semesterID, tahapInt).
-					Update("catatan", item.Catatan)
-			} else {
-				tx.Model(&models.NilaiTasmi{}).
-					Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?",
-						item.SiswaID, sekolahID, tahunAjaranID, semesterID).
-					Update("catatan", item.Catatan)
+				if tahapInt > 0 {
+					if err := tx.Model(&models.NilaiTasmi{}).
+						Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND tahap = ?",
+							item.SiswaID, sekolahID, tahunAjaranID, semesterID, tahapInt).
+						Update("catatan", item.Catatan).Error; err != nil {
+						return err
+					}
+				} else {
+					if err := tx.Model(&models.NilaiTasmi{}).
+						Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ?",
+							item.SiswaID, sekolahID, tahunAjaranID, semesterID).
+						Update("catatan", item.Catatan).Error; err != nil {
+						return err
+					}
+				}
+			case req.JenisRapor == "kelulusan":
+				if err := tx.Model(&models.NilaiTahfiz{}).
+					Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?",
+						item.SiswaID, sekolahID, tahunAjaranID, semesterID, "kelulusan").
+					Update("catatan", item.Catatan).Error; err != nil {
+					return err
+				}
+			case req.JenisRapor == "tahfiz":
+				if err := tx.Model(&models.NilaiTahfiz{}).
+					Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?",
+						item.SiswaID, sekolahID, tahunAjaranID, semesterID, "semester").
+					Update("catatan", item.Catatan).Error; err != nil {
+					return err
+				}
 			}
-		case req.JenisRapor == "kelulusan":
-			tx.Model(&models.NilaiTahfiz{}).
-				Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?",
-					item.SiswaID, sekolahID, tahunAjaranID, semesterID, "kelulusan").
-				Update("catatan", item.Catatan)
-		case req.JenisRapor == "tahfiz":
-			tx.Model(&models.NilaiTahfiz{}).
-				Where("siswa_id = ? AND sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?",
-					item.SiswaID, sekolahID, tahunAjaranID, semesterID, "semester").
-				Update("catatan", item.Catatan)
 		}
-	}
 
-	if err := tx.Commit().Error; err != nil {
+		return nil
+	})
+	if err != nil {
 		response.Error(w, http.StatusInternalServerError, "Gagal menyimpan catatan", err)
 		return
 	}
@@ -311,7 +396,7 @@ func UpsertCatatanRaporHandler(w http.ResponseWriter, r *http.Request) {
 		sekolahID,
 		"Catatan Rapor",
 		"Simpan",
-		fmt.Sprintf("Menyimpan catatan rapor %s (%d siswa)", req.JenisRapor, len(req.Data)),
+		fmt.Sprintf("Menyimpan catatan rapor %s (%d siswa)", req.JenisRapor, len(entries)),
 		r.RemoteAddr,
 		r.UserAgent(),
 	)

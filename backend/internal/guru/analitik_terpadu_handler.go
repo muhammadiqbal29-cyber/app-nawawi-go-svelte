@@ -183,7 +183,13 @@ func resolveAnalitikRequestContext(w http.ResponseWriter, r *http.Request, requi
 		return analitikContext{}, false
 	}
 
-	if requiredModule != "" && !effectiveModules[requiredModule] {
+	hasRequired := requiredModule == ""
+	if requiredModule == "alquran" {
+		hasRequired = effectiveModules["tahsin"] && effectiveModules["tahfiz"]
+	} else if requiredModule != "" {
+		hasRequired = effectiveModules[requiredModule]
+	}
+	if !hasRequired {
 		response.Error(w, http.StatusForbidden, "Modul analitik ini tidak aktif pada jenjang sekolah atau akun Anda.", nil)
 		return analitikContext{}, false
 	}
@@ -394,6 +400,7 @@ func GetAnalitikMetaHandler(w http.ResponseWriter, r *http.Request) {
 		"tahun_ajaran_id":   ctx.TahunAjaranID,
 		"semester_id":       ctx.SemesterID,
 		"allowed_modules":   ctx.AllowedModules,
+		"combined_alquran":  ctx.ModuleSet["tahsin"] && ctx.ModuleSet["tahfiz"],
 		"total_siswa_aktif": len(roster),
 		"kelas_rombels":     buildRombelOptions(roster),
 		"diniyah_kkm":       65,
@@ -605,15 +612,7 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 		student := rosterMap[h.SiswaID]
 		clsLabel := student.ClassLabel()
 
-		pred := strings.TrimSpace(h.Predikat)
-		if pred == "" {
-			pred = "-"
-		}
-		isAssessed := pred != "-" && (h.JumlahIndikator > 0 || h.NilaiAkhir > 0)
-		score100 := round2(h.NilaiAkhir)
-		if isAssessed && h.TotalBobot <= 0 && h.SkorMaks > 0 && h.SkorMaks < 100 && h.NilaiAkhir <= float64(h.SkorMaks) {
-			score100 = round2((h.NilaiAkhir / float64(h.SkorMaks)) * 100.0)
-		}
+		pred, isAssessed, score100 := evaluateTahsinHeaderForAnalitik(h, kriteria)
 
 		clsAgg := classMap[classKeyBySiswa[h.SiswaID]]
 		if isAssessed {
@@ -629,7 +628,6 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 				pred = models.GetPredikatNilaiFloat(score100, kriteria)
 			}
 		} else {
-			pred = "-"
 			st.Unassessed++
 		}
 
@@ -809,7 +807,33 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 		belumDinilai = 0
 	}
 
-	response.JSON(w, http.StatusOK, map[string]interface{}{
+	var crossTrack map[string]interface{}
+	if ctx.ModuleSet["tahfiz"] {
+		tahsinSet := make(map[int]bool, totalAssessed)
+		for _, h := range headers {
+			if h.Jilid < 1 || h.Jilid > 6 {
+				continue
+			}
+			if _, okA, _ := evaluateTahsinHeaderForAnalitik(h, kriteria); okA {
+				tahsinSet[h.SiswaID] = true
+			}
+		}
+		var tfHeaders []models.NilaiTahfiz
+		database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?",
+			ctx.Sekolah.ID, ctx.TahunAjaranID, ctx.SemesterID, nilai.JenisPenilaianSemester).Find(&tfHeaders)
+		tahfizSet := make(map[int]bool, len(tfHeaders))
+		for _, tf := range tfHeaders {
+			if _, inRoster := rosterMap[tf.SiswaID]; !inRoster {
+				continue
+			}
+			if isTahfizHeaderAssessed(tf) {
+				tahfizSet[tf.SiswaID] = true
+			}
+		}
+		crossTrack = buildCrossTrackSummary(totalRoster, "Tahfiz", tahfizSet, tahsinSet)
+	}
+
+	payload := map[string]interface{}{
 		"skor_min":             tahsinMin,
 		"skor_maks":            tahsinMaks,
 		"kriteria":             kriteria,
@@ -826,7 +850,56 @@ func GetAnalitikTahsinHandler(w http.ResponseWriter, r *http.Request) {
 		"jilid_bars":    overviewBars,
 		"jilid_details": jilidDetails,
 		"class_bars":    finalizeClassBars(classMap, 100.0),
-	})
+	}
+	if crossTrack != nil {
+		payload["cross_track"] = crossTrack
+	}
+	response.JSON(w, http.StatusOK, payload)
+}
+
+func evaluateTahsinHeaderForAnalitik(h models.NilaiTahsin, kriteria []models.KriteriaPenilaianItem) (pred string, isAssessed bool, score100 float64) {
+	pred = strings.TrimSpace(h.Predikat)
+	if pred == "" {
+		pred = "-"
+	}
+	isAssessed = pred != "-" && (h.JumlahIndikator > 0 || h.NilaiAkhir > 0)
+	score100 = round2(h.NilaiAkhir)
+	if isAssessed && h.TotalBobot <= 0 && h.SkorMaks > 0 && h.SkorMaks < 100 && h.NilaiAkhir <= float64(h.SkorMaks) {
+		score100 = round2((h.NilaiAkhir / float64(h.SkorMaks)) * 100.0)
+	}
+	if !isAssessed {
+		return "-", false, score100
+	}
+	if resolved := models.GetPredikatNilaiFloat(score100, kriteria); resolved != "" && (pred == "" || pred == "-") {
+		pred = resolved
+	}
+	return pred, true, score100
+}
+
+func isTahfizHeaderAssessed(h models.NilaiTahfiz) bool {
+	return h.JumlahMateri > 0 || h.NilaiAkhir > 0
+}
+
+func buildCrossTrackSummary(totalRoster int, otherLabel string, otherSet, currentSet map[int]bool) map[string]interface{} {
+	unionSet := make(map[int]bool, len(currentSet)+len(otherSet))
+	gandaCount := 0
+	for id := range currentSet {
+		unionSet[id] = true
+		if otherSet[id] {
+			gandaCount++
+		}
+	}
+	for id := range otherSet {
+		unionSet[id] = true
+	}
+	combinedAssessed := len(unionSet)
+	return map[string]interface{}{
+		"other_label":         otherLabel,
+		"other_assessed":      len(otherSet),
+		"combined_assessed":   combinedAssessed,
+		"combined_unassessed": maxInt(0, totalRoster-combinedAssessed),
+		"ganda_count":         gandaCount,
+	}
 }
 
 func maxInt(a, b int) int {
@@ -1471,7 +1544,30 @@ func GetAnalitikTahfizHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	response.JSON(w, http.StatusOK, map[string]interface{}{
+	var crossTrack map[string]interface{}
+	if submodul == "semester" && ctx.ModuleSet["tahsin"] {
+		tahfizSet := make(map[int]bool, len(semesterHeaders))
+		for _, h := range semesterHeaders {
+			if isTahfizHeaderAssessed(h) {
+				tahfizSet[h.SiswaID] = true
+			}
+		}
+		var tsHeaders []models.NilaiTahsin
+		database.DB.Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?",
+			ctx.Sekolah.ID, ctx.TahunAjaranID, ctx.SemesterID, nilai.JenisPenilaianSemester).Find(&tsHeaders)
+		tahsinSet := make(map[int]bool, len(tsHeaders))
+		for _, ts := range tsHeaders {
+			if _, inRoster := rosterMap[ts.SiswaID]; !inRoster || ts.Jilid < 1 || ts.Jilid > 6 {
+				continue
+			}
+			if _, okA, _ := evaluateTahsinHeaderForAnalitik(ts, kriteria); okA {
+				tahsinSet[ts.SiswaID] = true
+			}
+		}
+		crossTrack = buildCrossTrackSummary(len(roster), "Tahsin", tahsinSet, tahfizSet)
+	}
+
+	payload := map[string]interface{}{
 		"submodul":           submodul,
 		"tahap":              tahapFilter,
 		"aktif_sambung_ayat": aktifSambung,
@@ -1492,5 +1588,339 @@ func GetAnalitikTahfizHandler(w http.ResponseWriter, r *http.Request) {
 		"predikats":         predikats,
 		"class_bars":        finalizeClassBars(classMap, 100),
 		"priority_students": priorityStudents,
+	}
+	if crossTrack != nil {
+		payload["cross_track"] = crossTrack
+	}
+	response.JSON(w, http.StatusOK, payload)
+}
+
+type combinedClassAgg struct {
+	KelasID         int     `json:"kelas_id"`
+	Tingkat         string  `json:"tingkat"`
+	TingkatLevel    int     `json:"tingkat_level"`
+	Rombel          string  `json:"rombel"`
+	Label           string  `json:"label"`
+	TotalSiswa      int     `json:"total_siswa"`
+	SudahDinilai    int     `json:"sudah_dinilai"`
+	BelumDinilai    int     `json:"belum_dinilai"`
+	PersenTuntas    float64 `json:"persen_tuntas"`
+	IsSempurna      bool    `json:"is_sempurna"`
+	TahsinCount     int     `json:"tahsin_count"`
+	TahfizCount     int     `json:"tahfiz_count"`
+	TahsinOnlyCount int     `json:"tahsin_only_count"`
+	TahfizOnlyCount int     `json:"tahfiz_only_count"`
+	GandaCount      int     `json:"ganda_count"`
+	AvgNilai        float64 `json:"avg_nilai"`
+	AvgPct          float64 `json:"avg_pct"`
+	sumNilai        float64
+}
+
+type combinedUnassessedRow struct {
+	SiswaID     int    `json:"siswa_id"`
+	Nama        string `json:"nama"`
+	NIS         string `json:"nis"`
+	KelasLabel  string `json:"kelas_label"`
+	StatusDraft string `json:"status_draft"`
+}
+
+type combinedOverlapRow struct {
+	SiswaID        int     `json:"siswa_id"`
+	Nama           string  `json:"nama"`
+	NIS            string  `json:"nis"`
+	KelasLabel     string  `json:"kelas_label"`
+	TahsinJilid    int     `json:"tahsin_jilid"`
+	TahsinNilai    float64 `json:"tahsin_nilai"`
+	TahsinPredikat string  `json:"tahsin_predikat"`
+	TahfizNilai    float64 `json:"tahfiz_nilai"`
+	TahfizPredikat string  `json:"tahfiz_predikat"`
+	TahfizMateri   int     `json:"tahfiz_materi"`
+}
+
+// GetAnalitikAlquranGabunganHandler menghitung ketuntasan & capaian gabungan Tahsin Semester U Tahfiz Semester per siswa dan per kelas.
+func GetAnalitikAlquranGabunganHandler(w http.ResponseWriter, r *http.Request) {
+	ctx, ok := resolveAnalitikRequestContext(w, r, "alquran")
+	if !ok {
+		return
+	}
+
+	roster, err := loadAnalitikRoster(database.DB, ctx.Sekolah.ID, ctx.TahunAjaranID, ctx.KelasID, ctx.Rombel)
+	if err != nil {
+		response.Error(w, http.StatusInternalServerError, "Gagal memuat daftar siswa aktif.", err)
+		return
+	}
+	rosterMap := make(map[int]analitikRosterRow, len(roster))
+	for _, row := range roster {
+		rosterMap[row.SiswaID] = row
+	}
+
+	kriteria := sortKriteriaDescending(nilai.GetKriteriaPenilaianFromDB(database.DB, ctx.Sekolah.ID, nilai.JenisPenilaianSemester, ctx.TahunAjaranID, ctx.SemesterID))
+
+	var tahsinRows []models.NilaiTahsin
+	if err := database.DB.
+		Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?",
+			ctx.Sekolah.ID, ctx.TahunAjaranID, ctx.SemesterID, nilai.JenisPenilaianSemester).
+		Order("id ASC").
+		Find(&tahsinRows).Error; err != nil {
+		response.Error(w, http.StatusInternalServerError, "Gagal mengambil data nilai Tahsin.", err)
+		return
+	}
+
+	var tahfizRows []models.NilaiTahfiz
+	if err := database.DB.
+		Where("sekolah_id = ? AND tahun_ajaran_id = ? AND semester_id = ? AND jenis_penilaian = ?",
+			ctx.Sekolah.ID, ctx.TahunAjaranID, ctx.SemesterID, nilai.JenisPenilaianSemester).
+		Order("id ASC").
+		Find(&tahfizRows).Error; err != nil {
+		response.Error(w, http.StatusInternalServerError, "Gagal mengambil data nilai Tahfiz.", err)
+		return
+	}
+
+	type studentTrackState struct {
+		tahsinAssessed bool
+		tahsinJilid    int
+		tahsinNilai    float64
+		tahsinPred     string
+		tahsinDraft    int
+
+		tahfizAssessed bool
+		tahfizNilai    float64
+		tahfizPred     string
+		tahfizMateri   int
+		tahfizDraft    bool
+	}
+
+	bySiswa := make(map[int]*studentTrackState, len(roster))
+	for _, r := range roster {
+		bySiswa[r.SiswaID] = &studentTrackState{}
+	}
+
+	for _, h := range tahsinRows {
+		st, inRoster := bySiswa[h.SiswaID]
+		if !inRoster {
+			continue
+		}
+		if h.Jilid >= 1 && h.Jilid <= 6 {
+			pred, isAssessed, score100 := evaluateTahsinHeaderForAnalitik(h, kriteria)
+			if isAssessed {
+				st.tahsinAssessed = true
+				st.tahsinJilid = h.Jilid
+				st.tahsinNilai = score100
+				st.tahsinPred = pred
+			} else if !st.tahsinAssessed && h.Jilid > 0 {
+				st.tahsinDraft = h.Jilid
+			}
+		} else if !st.tahsinAssessed && h.Jilid > 0 {
+			st.tahsinDraft = h.Jilid
+		}
+	}
+
+	for _, h := range tahfizRows {
+		st, inRoster := bySiswa[h.SiswaID]
+		if !inRoster {
+			continue
+		}
+		if isTahfizHeaderAssessed(h) {
+			score := round2(h.NilaiAkhir)
+			pred := strings.TrimSpace(h.Predikat)
+			if pred == "" || pred == "-" {
+				pred = models.GetPredikatNilaiFloat(score, kriteria)
+			}
+			st.tahfizAssessed = true
+			st.tahfizNilai = score
+			st.tahfizPred = pred
+			st.tahfizMateri = h.JumlahMateri
+		} else if !st.tahfizAssessed {
+			st.tahfizDraft = true
+		}
+	}
+
+	classAggMap := make(map[string]*combinedClassAgg)
+	scores := make([]float64, 0, len(roster))
+	storedPreds := make([]string, 0, len(roster))
+	unassessedList := make([]combinedUnassessedRow, 0)
+	overlapList := make([]combinedOverlapRow, 0)
+
+	tahsinCount := 0
+	tahfizCount := 0
+	tahsinOnlyCount := 0
+	tahfizOnlyCount := 0
+	gandaCount := 0
+	assessedCount := 0
+	sumCombined := 0.0
+	sumTahsin := 0.0
+	sumTahfiz := 0.0
+
+	for _, row := range roster {
+		rb := strings.TrimSpace(row.Rombel)
+		if rb == "-" {
+			rb = ""
+		}
+		clsKey := strconv.Itoa(row.KelasID) + ":" + rb
+		clsAgg, exists := classAggMap[clsKey]
+		if !exists {
+			clsAgg = &combinedClassAgg{
+				KelasID:      row.KelasID,
+				Tingkat:      strings.TrimSpace(row.Tingkat),
+				TingkatLevel: row.TingkatLevel,
+				Rombel:       rb,
+				Label:        row.ClassLabel(),
+			}
+			classAggMap[clsKey] = clsAgg
+		}
+		clsAgg.TotalSiswa++
+
+		st := bySiswa[row.SiswaID]
+		if st.tahsinAssessed {
+			tahsinCount++
+			sumTahsin += st.tahsinNilai
+			clsAgg.TahsinCount++
+		}
+		if st.tahfizAssessed {
+			tahfizCount++
+			sumTahfiz += st.tahfizNilai
+			clsAgg.TahfizCount++
+		}
+
+		switch {
+		case st.tahsinAssessed && st.tahfizAssessed:
+			gandaCount++
+			assessedCount++
+			avg := round2((st.tahsinNilai + st.tahfizNilai) / 2.0)
+			sumCombined += avg
+			clsAgg.SudahDinilai++
+			clsAgg.GandaCount++
+			clsAgg.sumNilai += avg
+
+			pred := models.GetPredikatNilaiFloat(avg, kriteria)
+			scores = append(scores, avg)
+			storedPreds = append(storedPreds, pred)
+			overlapList = append(overlapList, combinedOverlapRow{
+				SiswaID:        row.SiswaID,
+				Nama:           row.NamaLengkap,
+				NIS:            row.NIS,
+				KelasLabel:     row.ClassLabel(),
+				TahsinJilid:    st.tahsinJilid,
+				TahsinNilai:    st.tahsinNilai,
+				TahsinPredikat: st.tahsinPred,
+				TahfizNilai:    st.tahfizNilai,
+				TahfizPredikat: st.tahfizPred,
+				TahfizMateri:   st.tahfizMateri,
+			})
+		case st.tahsinAssessed:
+			tahsinOnlyCount++
+			assessedCount++
+			sumCombined += st.tahsinNilai
+			clsAgg.SudahDinilai++
+			clsAgg.TahsinOnlyCount++
+			clsAgg.sumNilai += st.tahsinNilai
+
+			pred := st.tahsinPred
+			if resolved := models.GetPredikatNilaiFloat(st.tahsinNilai, kriteria); resolved != "" && (pred == "" || pred == "-") {
+				pred = resolved
+			}
+			scores = append(scores, st.tahsinNilai)
+			storedPreds = append(storedPreds, pred)
+		case st.tahfizAssessed:
+			tahfizOnlyCount++
+			assessedCount++
+			sumCombined += st.tahfizNilai
+			clsAgg.SudahDinilai++
+			clsAgg.TahfizOnlyCount++
+			clsAgg.sumNilai += st.tahfizNilai
+
+			scores = append(scores, st.tahfizNilai)
+			storedPreds = append(storedPreds, st.tahfizPred)
+		default:
+			draftLabel := "Belum ada nilai Tahsin maupun Tahfiz"
+			switch {
+			case st.tahsinDraft > 0 && st.tahfizDraft:
+				draftLabel = "Draft Tahsin Jilid " + strconv.Itoa(st.tahsinDraft) + " & Tahfiz (belum ada skor)"
+			case st.tahsinDraft > 0:
+				draftLabel = "Draft Tahsin Jilid " + strconv.Itoa(st.tahsinDraft) + " (belum ada skor)"
+			case st.tahfizDraft:
+				draftLabel = "Draft Tahfiz (belum ada materi/skor)"
+			}
+			scores = append(scores, 0)
+			storedPreds = append(storedPreds, "")
+			unassessedList = append(unassessedList, combinedUnassessedRow{
+				SiswaID:     row.SiswaID,
+				Nama:        row.NamaLengkap,
+				NIS:         row.NIS,
+				KelasLabel:  row.ClassLabel(),
+				StatusDraft: draftLabel,
+			})
+		}
+	}
+
+	classBars := make([]combinedClassAgg, 0, len(classAggMap))
+	kelasSempurnaCount := 0
+	for _, agg := range classAggMap {
+		agg.BelumDinilai = maxInt(0, agg.TotalSiswa-agg.SudahDinilai)
+		if agg.TotalSiswa > 0 {
+			agg.PersenTuntas = round2((float64(agg.SudahDinilai) / float64(agg.TotalSiswa)) * 100.0)
+			agg.IsSempurna = agg.BelumDinilai == 0
+			if agg.IsSempurna {
+				kelasSempurnaCount++
+			}
+		}
+		if agg.SudahDinilai > 0 {
+			agg.AvgNilai = round2(agg.sumNilai / float64(agg.SudahDinilai))
+			agg.AvgPct = round2(math.Min(100, math.Max(0, agg.AvgNilai)))
+		}
+		classBars = append(classBars, *agg)
+	}
+	sort.Slice(classBars, func(i, j int) bool {
+		if classBars[i].TingkatLevel != classBars[j].TingkatLevel {
+			return classBars[i].TingkatLevel < classBars[j].TingkatLevel
+		}
+		if classBars[i].Tingkat != classBars[j].Tingkat {
+			return classBars[i].Tingkat < classBars[j].Tingkat
+		}
+		return classBars[i].Rombel < classBars[j].Rombel
+	})
+
+	totalSiswa := len(roster)
+	belumDinilai := maxInt(0, totalSiswa-assessedCount)
+	persenTuntas := 0.0
+	if totalSiswa > 0 {
+		persenTuntas = round2((float64(assessedCount) / float64(totalSiswa)) * 100.0)
+	}
+	rataNilai := 0.0
+	if assessedCount > 0 {
+		rataNilai = round2(sumCombined / float64(assessedCount))
+	}
+	rataTahsin := 0.0
+	if tahsinCount > 0 {
+		rataTahsin = round2(sumTahsin / float64(tahsinCount))
+	}
+	rataTahfiz := 0.0
+	if tahfizCount > 0 {
+		rataTahfiz = round2(sumTahfiz / float64(tahfizCount))
+	}
+
+	response.JSON(w, http.StatusOK, map[string]interface{}{
+		"kpi": map[string]interface{}{
+			"total_siswa":          totalSiswa,
+			"sudah_dinilai":        assessedCount,
+			"belum_dinilai":        belumDinilai,
+			"persen_tuntas":        persenTuntas,
+			"is_sempurna":          totalSiswa > 0 && belumDinilai == 0,
+			"tahsin_count":         tahsinCount,
+			"tahfiz_count":         tahfizCount,
+			"tahsin_only_count":    tahsinOnlyCount,
+			"tahfiz_only_count":    tahfizOnlyCount,
+			"ganda_count":          gandaCount,
+			"rata_nilai":           rataNilai,
+			"rata_tahsin":          rataTahsin,
+			"rata_tahfiz":          rataTahfiz,
+			"kelas_sempurna_count": kelasSempurnaCount,
+			"total_kelas":          len(classBars),
+		},
+		"kriteria":            kriteria,
+		"predikats":           buildPredikatDistribution(scores, storedPreds, kriteria),
+		"class_bars":          classBars,
+		"unassessed_students": unassessedList,
+		"overlap_students":    overlapList,
 	})
 }

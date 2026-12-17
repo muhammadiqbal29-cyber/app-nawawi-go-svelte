@@ -271,3 +271,21 @@ test('hasScoredMasalItem detects scored vs unscored records uniformly across mod
   assert.equal(hasScoredMasalItem('tahfiz', { nilai: { jumlah_materi: 1 }, details: [{ status_setor: 'selesai' }] }), true);
   assert.equal(hasScoredMasalItem('tahfiz', { nilai: null, details: [], sambung_ayat: [] }), false);
 });
+
+test('isPlaceholderNis and formatNisNisn mask TMP-* and all-zero NIS while preserving real NIS', async () => {
+  const { isPlaceholderNis, formatNisNisn } = await import('./components/rapor/raporUtils.js');
+
+  assert.equal(isPlaceholderNis(''), true);
+  assert.equal(isPlaceholderNis('00000'), true);
+  assert.equal(isPlaceholderNis('0'), true);
+  assert.equal(isPlaceholderNis('TMP-A1B2C3D4'), true);
+  assert.equal(isPlaceholderNis('tmp-1234abcd'), true);
+  assert.equal(isPlaceholderNis('0001'), false);
+  assert.equal(isPlaceholderNis('20260001'), false);
+
+  assert.equal(formatNisNisn({ nis: 'TMP-A1B2C3D4', nisn: '3199824107' }), '3199824107');
+  assert.equal(formatNisNisn({ nis: '00000', nisn: '3199824107' }), '3199824107');
+  assert.equal(formatNisNisn({ nis: 'TMP-A1B2C3D4', nisn: '' }), '-');
+  assert.equal(formatNisNisn({ nis: '0001', nisn: '3199824107' }), '0001 / 3199824107');
+  assert.equal(formatNisNisn({ nis: '20260001', nisn: '' }), '20260001');
+});

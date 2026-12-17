@@ -9,8 +9,10 @@
     submodul = 'semester',
     tahap = 0,
     jenjangLabel = '',
+    hasCombinedAlquran = false,
     onChangeSubmodul = () => {},
     onOpenOAA = () => {},
+    onOpenCombined = () => {},
     onRetry = () => {}
   } = $props();
 
@@ -98,6 +100,23 @@
 {:else if !data}
   <div class="tab-state">Belum ada data Tahfiz yang dimuat.</div>
 {:else}
+  {#if hasCombinedAlquran && submodul === 'semester' && data.cross_track}
+    <div class="cross-track-strip">
+      <div class="cross-track-text">
+        <span>
+          Catatan jalur: <strong>{data.cross_track.other_assessed ?? 0}</strong> siswa lain dinilai di jalur
+          <strong>{data.cross_track.other_label || 'Tahsin'}</strong> • Total tuntas gabungan:
+          <strong>{data.cross_track.combined_assessed ?? 0}/{data.kpi?.total_siswa ?? 0}</strong>
+          (belum dinilai sama sekali: <strong>{data.cross_track.combined_unassessed ?? 0}</strong>).
+        </span>
+      </div>
+      <button type="button" class="btn-combined-jump" onclick={onOpenCombined}>
+        <span>Lihat Gabungan Al-Qur'an</span>
+        <Icon name="arrowRight" size={14} />
+      </button>
+    </div>
+  {/if}
+
   <div class="kpi-grid">
     <div class="kpi-card">
       <div class="kpi-top">
@@ -371,4 +390,34 @@
   .empty-cell, .tab-state { text-align: center; padding: 2rem 1rem; color: #64748b; }
   .tab-error { background: #fff1f2; color: #9f1239; padding: 1.25rem; border-radius: 12px; text-align: center; }
   .btn-retry { margin-top: 0.5rem; border: 1px solid #fecdd3; background: #ffffff; color: #9f1239; padding: 0.4rem 0.85rem; border-radius: 8px; cursor: pointer; font-weight: 600; }
+  .cross-track-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    background: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    color: #065f46;
+    border-radius: 12px;
+    padding: 0.75rem 1rem;
+    margin-bottom: 1rem;
+    font-size: 0.85rem;
+  }
+  .cross-track-text { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: baseline; }
+  .btn-combined-jump {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    border: 1px solid #047857;
+    background: #ffffff;
+    color: #047857;
+    border-radius: 8px;
+    padding: 0.4rem 0.75rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-combined-jump:hover { background: #d1fae5; }
 </style>

@@ -46,6 +46,7 @@ export function resolveAnalitikAccess(selectedSekolah, aksesMap, role) {
     return {
       aksesLoaded: false,
       hasAnyAnalitik: true,
+      hasCombinedAlquran: true,
       allowedModules: ['diniyah', 'tahsin', 'tahfiz', 'keseharian'],
       moduleSet: { diniyah: true, tahsin: true, tahfiz: true, keseharian: true }
     };
@@ -87,6 +88,7 @@ export function resolveAnalitikAccess(selectedSekolah, aksesMap, role) {
   return {
     aksesLoaded: true,
     hasAnyAnalitik: allowedModules.length > 0,
+    hasCombinedAlquran: Boolean(moduleSet.tahsin && moduleSet.tahfiz),
     allowedModules,
     moduleSet
   };

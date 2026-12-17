@@ -340,12 +340,7 @@
                 {@const score = detailMap[ind.kode]}
                 <tr>
                   <td class="text-center">{i + 1}</td>
-                  <td>
-                    {ind.indikator}
-                    {#if Number(ind.bobot_persen || 0) > 0}
-                      <span style="font-size: 0.78em; color: #475569;">(Bobot {ind.bobot_persen}%)</span>
-                    {/if}
-                  </td>
+                  <td>{ind.indikator}</td>
                   <td class="text-center font-bold">
                     {score !== undefined && score !== null ? score : '-'}
                   </td>

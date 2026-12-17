@@ -7,7 +7,9 @@
     loading = false,
     error = '',
     jenjangLabel = '',
+    hasCombinedAlquran = false,
     onOpenOAA = () => {},
+    onOpenCombined = () => {},
     onRetry = () => {}
   } = $props();
 
@@ -90,6 +92,19 @@
 {:else if !data}
   <div class="tab-state">Belum ada data Tahsin yang dimuat.</div>
 {:else if viewMode === 'overview'}
+  {#if hasCombinedAlquran && data.cross_track}
+    <div class="cross-track-strip">
+      <span>
+        Catatan jalur: <strong>{data.cross_track.other_assessed}</strong> siswa lain dinilai di jalur <strong>{data.cross_track.other_label}</strong>
+        • Total tuntas gabungan: <strong>{data.cross_track.combined_assessed}/{data.kpi.total_siswa}</strong>
+        (belum dinilai sama sekali: <strong>{data.cross_track.combined_unassessed}</strong>).
+      </span>
+      <button type="button" class="btn-cross-link" onclick={onOpenCombined}>
+        Lihat Gabungan Al-Qur'an <Icon name="arrowRight" size={14} />
+      </button>
+    </div>
+  {/if}
+
   <div class="section-banner">
     <div>
       <span class="badge-tahsin">Skala Input {data.skor_min}–{data.skor_maks} • Nilai Akhir 0–100 • {jenjangLabel || 'Tahsin'}</span>
@@ -622,6 +637,33 @@
   .pred-badge.pred-3 { background: #fef3c7; color: #78350f; }
   .pred-badge.pred-4 { background: #ffe4e6; color: #881337; }
   .empty-cell, .tab-state { text-align: center; padding: 2rem 1rem; color: #64748b; }
+  .cross-track-strip {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.65rem;
+    background: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    color: #065f46;
+    border-radius: 10px;
+    padding: 0.65rem 0.9rem;
+    margin-bottom: 0.85rem;
+    font-size: 0.8rem;
+  }
+  .btn-cross-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    border: 1px solid #047857;
+    background: #ffffff;
+    color: #047857;
+    border-radius: 7px;
+    padding: 0.3rem 0.65rem;
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
   .tab-error { background: #fff1f2; color: #9f1239; padding: 1.25rem; border-radius: 12px; text-align: center; }
   .btn-retry { margin-top: 0.5rem; border: 1px solid #fecdd3; background: #ffffff; color: #9f1239; padding: 0.4rem 0.85rem; border-radius: 8px; cursor: pointer; font-weight: 600; }
 </style>

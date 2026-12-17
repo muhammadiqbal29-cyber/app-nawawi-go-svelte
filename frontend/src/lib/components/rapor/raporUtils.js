@@ -52,6 +52,21 @@ export function formatKelasLabel(data, fallbackKelas = '', fallbackRombel = '', 
 }
 
 /**
+ * Cek apakah NIS hanya placeholder sementara (kosong, "-", "TMP-...", atau nol semua seperti "00000").
+ *
+ * @param {any} val
+ * @returns {boolean}
+ */
+export function isPlaceholderNis(val) {
+  const s = val === undefined || val === null ? '' : String(val).trim();
+  if (!s) return true;
+  const upper = s.toUpperCase();
+  if (upper === '-' || upper === 'NULL' || upper === 'UNDEFINED') return true;
+  if (upper.startsWith('TMP-') || /^0+$/.test(s)) return true;
+  return false;
+}
+
+/**
  * Format NIS / NISN siswa secara konsisten untuk form biodata rapor.
  *
  * @param {any} siswa
@@ -64,7 +79,11 @@ export function formatNisNisn(siswa, fallbackNis = '', fallbackNisn = '') {
     const s = val === undefined || val === null ? '' : String(val).trim();
     return !s || s === '-' || s === 'null' || s === 'undefined' ? '' : s;
   };
-  const nis = clean(siswa?.nis) || clean(fallbackNis);
+  const cleanNis = (val) => {
+    const s = clean(val);
+    return isPlaceholderNis(s) ? '' : s;
+  };
+  const nis = cleanNis(siswa?.nis) || cleanNis(fallbackNis);
   const nisn = clean(siswa?.nisn) || clean(fallbackNisn);
   if (nis && nisn) return `${nis} / ${nisn}`;
   return nis || nisn || '-';

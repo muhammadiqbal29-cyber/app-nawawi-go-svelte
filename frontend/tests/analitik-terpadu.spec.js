@@ -28,6 +28,7 @@ async function setupAnalitikRoutes(page, { sekolahList, aksesMap, handlers = {} 
     if (url.includes('/api/guru/me/presensi/')) return json({});
 
     if (url.includes('/analitik/meta') && handlers.meta) return json(handlers.meta(url));
+    if (url.includes('/analitik/alquran') && handlers.alquran) return json(handlers.alquran(url));
     if (url.includes('/dashboard/diniyah') && handlers.diniyah) return json(handlers.diniyah(url));
     if (url.includes('/analitik/tahsin') && handlers.tahsin) return json(handlers.tahsin(url));
     if (url.includes('/analitik/tahfiz') && handlers.tahfiz) return json(handlers.tahfiz(url));
@@ -59,13 +60,76 @@ test('SD paket_alquran hanya menampilkan tab Tahsin & Tahfiz serta OAA khusus Al
       meta: () => ({
         sekolah: { id: 3, nama_sekolah: 'SD Nawawi', jenjang: 'SD' },
         allowed_modules: ['tahsin', 'tahfiz'],
+        combined_alquran: true,
         total_siswa_aktif: 53,
         kelas_rombels: [{ key: '14:A', kelas_id: 14, tingkat: 'I', rombel: 'A', label: 'I A', total_siswa: 26 }]
+      }),
+      alquran: () => ({
+        kpi: {
+          total_siswa: 53,
+          sudah_dinilai: 17,
+          belum_dinilai: 36,
+          persen_tuntas: 32.1,
+          is_sempurna: false,
+          tahsin_count: 6,
+          tahfiz_count: 11,
+          tahsin_only_count: 6,
+          tahfiz_only_count: 11,
+          ganda_count: 0,
+          rata_nilai: 84.0,
+          rata_tahsin: 82.0,
+          rata_tahfiz: 85.1,
+          kelas_sempurna_count: 0,
+          total_kelas: 2
+        },
+        class_bars: [
+          {
+            kelas_id: 14,
+            rombel: 'A',
+            label: 'I A',
+            total_siswa: 26,
+            sudah_dinilai: 10,
+            belum_dinilai: 16,
+            persen_tuntas: 38.5,
+            is_sempurna: false,
+            tahsin_count: 4,
+            tahfiz_count: 6,
+            tahsin_only_count: 4,
+            tahfiz_only_count: 6,
+            ganda_count: 0,
+            avg_nilai: 84.8
+          },
+          {
+            kelas_id: 14,
+            rombel: 'B',
+            label: 'I B',
+            total_siswa: 27,
+            sudah_dinilai: 7,
+            belum_dinilai: 20,
+            persen_tuntas: 25.9,
+            is_sempurna: false,
+            tahsin_count: 2,
+            tahfiz_count: 5,
+            tahsin_only_count: 2,
+            tahfiz_only_count: 5,
+            ganda_count: 0,
+            avg_nilai: 82.9
+          }
+        ],
+        predikats: [
+          { arab: 'مُمْتَاز', indo: 'Istimewa', label: 'مُمْتَاز (Istimewa)', count: 7, pct: 41.2 },
+          { arab: '-', indo: 'Belum Dinilai', label: 'Belum Dinilai', count: 36, pct: 0 }
+        ],
+        unassessed_students: [
+          { siswa_id: 30, nama: 'Budi Kosong', nis: '3099', kelas_label: 'I A', status_draft: 'Belum ada nilai Tahsin/Tahfiz' }
+        ],
+        overlap_students: []
       }),
       tahsin: () => ({
         skor_min: 1,
         skor_maks: 5,
         weak_threshold_label: 'Skor < 3 (Skala 1–5)',
+        cross_track: { other_label: 'Tahfiz Semester', other_assessed: 11, combined_assessed: 17, combined_unassessed: 36 },
         kriteria: [
           { min: 90, max: 100, arab: 'مُمْتَاز', indo: 'Istimewa' },
           { min: 80, max: 89, arab: 'جَيِّد جِدًّا', indo: 'Sangat Baik' },
@@ -121,6 +185,9 @@ test('SD paket_alquran hanya menampilkan tab Tahsin & Tahfiz serta OAA khusus Al
       tahfiz: (url) => ({
         submodul: url.includes('tasmi') ? 'tasmi' : 'semester',
         aktif_sambung_ayat: false,
+        cross_track: url.includes('tasmi')
+          ? null
+          : { other_label: 'Tahsin', other_assessed: 6, combined_assessed: 17, combined_unassessed: 36 },
         counts: { semester: 11, kelulusan: 0, sambung_ayat: 0, tasmi: 7, tasmi_by_tahap: { '1': 4, '2': 3 } },
         detail_count: 25,
         kpi: {
@@ -164,11 +231,17 @@ test('SD paket_alquran hanya menampilkan tab Tahsin & Tahfiz serta OAA khusus Al
   });
 
   await page.goto('/guru/analitik', { waitUntil: 'networkidle' });
-  await expect(page.getByRole('button', { name: 'Tahsin' })).toBeVisible();
-  await expect(page.getByRole('button', { name: "Tahfiz & Tasmi'" })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Diniyah' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Keseharian' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: "Al-Qur'an (Gabungan)", exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Tahsin', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: "Tahfiz & Tasmi'", exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Diniyah', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Keseharian', exact: true })).toHaveCount(0);
 
+  await expect(page.getByText('Penilaian Belum Sempurna — 36 dari 53 Siswa Belum Dinilai')).toBeVisible();
+  await expect(page.getByText('Budi Kosong')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Tahsin', exact: true }).click();
+  await expect(page.getByText(/Catatan jalur:/)).toBeVisible();
   await page.getByRole('button', { name: /Lihat Detail Jilid 3/i }).click();
   await expect(page.getByText('I A: 2 siswa')).toBeVisible();
   await expect(page.getByText('I A: 4 siswa')).toBeVisible();
@@ -178,8 +251,13 @@ test('SD paket_alquran hanya menampilkan tab Tahsin & Tahfiz serta OAA khusus Al
   await expect(page.locator('.oaa-index-box strong')).toHaveText('82,0');
   await page.getByRole('button', { name: 'Tutup panel' }).click();
 
-  await page.getByRole('button', { name: "Tahfiz & Tasmi'" }).click();
+  await page.getByRole('button', { name: "Tahfiz & Tasmi'", exact: true }).click();
+  await expect(page.getByText(/Catatan jalur:/)).toBeVisible();
   await expect(page.getByText('4,40/5')).toBeVisible();
+  await page.getByRole('button', { name: /Lihat Gabungan Al-Qur'an/i }).click();
+  await expect(page.getByText('Penilaian Belum Sempurna — 36 dari 53 Siswa Belum Dinilai')).toBeVisible();
+
+  await page.getByRole('button', { name: "Tahfiz & Tasmi'", exact: true }).click();
   await page.getByRole('button', { name: /Tasmi' Tahap 1–5/i }).click();
   await expect(page.getByRole('button', { name: 'Semua Tahap' })).toBeVisible();
 });
@@ -264,8 +342,9 @@ test('SMP 4 pilar menampilkan toggle PTS/PAS Diniyah, Keseharian, dan Radar 4 su
   });
 
   await page.goto('/guru/analitik', { waitUntil: 'networkidle' });
-  await expect(page.getByRole('button', { name: 'Diniyah' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Keseharian' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Diniyah', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: "Al-Qur'an (Gabungan)", exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Keseharian', exact: true })).toBeVisible();
 
   await expect(page.getByLabel('Grafik Mapel Kelas VII A')).toBeVisible();
   await expect(page.getByLabel('Grafik Mapel Kelas VII B')).toBeVisible();
@@ -315,8 +394,63 @@ test('Guru dengan izin parsial di SMP hanya melihat tab sesuai izinnya', async (
       meta: () => ({
         sekolah: { id: 1, nama_sekolah: 'SMP Nawawi', jenjang: 'SMP' },
         allowed_modules: ['tahsin', 'tahfiz'],
+        combined_alquran: true,
         total_siswa_aktif: 105,
         kelas_rombels: []
+      }),
+      alquran: () => ({
+        kpi: {
+          total_siswa: 105,
+          sudah_dinilai: 105,
+          belum_dinilai: 0,
+          persen_tuntas: 100,
+          is_sempurna: true,
+          tahsin_count: 41,
+          tahfiz_count: 66,
+          tahsin_only_count: 39,
+          tahfiz_only_count: 64,
+          ganda_count: 2,
+          rata_nilai: 80.1,
+          rata_tahsin: 76.5,
+          rata_tahfiz: 82.0,
+          kelas_sempurna_count: 2,
+          total_kelas: 2
+        },
+        class_bars: [
+          {
+            kelas_id: 1,
+            rombel: 'A',
+            label: 'VII A',
+            total_siswa: 53,
+            sudah_dinilai: 53,
+            belum_dinilai: 0,
+            persen_tuntas: 100,
+            is_sempurna: true,
+            tahsin_count: 21,
+            tahfiz_count: 34,
+            tahsin_only_count: 19,
+            tahfiz_only_count: 32,
+            ganda_count: 2,
+            avg_nilai: 81.2
+          }
+        ],
+        predikats: [
+          { arab: 'جَيِّد جِدًّا', indo: 'Sangat Baik', label: 'جَيِّد جِدًّا (Sangat Baik)', count: 60, pct: 57.1 }
+        ],
+        unassessed_students: [],
+        overlap_students: [
+          {
+            siswa_id: 901,
+            nama: 'Zaid Ganda',
+            kelas_label: 'VII A',
+            tahsin_jilid: 6,
+            tahsin_nilai: 80.5,
+            tahsin_predikat: 'جَيِّد جِدًّا',
+            tahfiz_materi: 12,
+            tahfiz_nilai: 86.0,
+            tahfiz_predikat: 'جَيِّد جِدًّا'
+          }
+        ]
       }),
       tahsin: () => ({
         skor_min: 1,
@@ -340,8 +474,11 @@ test('Guru dengan izin parsial di SMP hanya melihat tab sesuai izinnya', async (
   });
 
   await page.goto('/guru/analitik', { waitUntil: 'networkidle' });
-  await expect(page.getByRole('button', { name: 'Tahsin' })).toBeVisible();
-  await expect(page.getByRole('button', { name: "Tahfiz & Tasmi'" })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Diniyah' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Keseharian' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: "Al-Qur'an (Gabungan)", exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Tahsin', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: "Tahfiz & Tasmi'", exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Diniyah', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Keseharian', exact: true })).toHaveCount(0);
+  await expect(page.getByText('Cakupan 100%, Terdapat 2 Siswa Terdata di Kedua Jalur')).toBeVisible();
+  await expect(page.getByText('Zaid Ganda')).toBeVisible();
 });

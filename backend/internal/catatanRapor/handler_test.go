@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"siakad-nawawi-be/internal/database"
@@ -99,5 +100,77 @@ func TestUpsertCatatanRaporLogsGuruActivity(t *testing.T) {
 	}
 	if logs[0].Aksi != "Simpan" || logs[0].SekolahID != sekolah.ID {
 		t.Fatalf("unexpected log entry: %+v", logs[0])
+	}
+}
+
+func TestUpsertCatatanRaporConcurrentDiniyahSaves(t *testing.T) {
+	database.SetupTestDB()
+
+	sekolah := models.Sekolah{NamaSekolah: "SMP Islam Imam Nawawi"}
+	if err := database.DB.Create(&sekolah).Error; err != nil {
+		t.Fatalf("create sekolah: %v", err)
+	}
+	ta := models.TahunAjaran{NamaTahun: "2026/2027", TahunAwal: 2026, TahunAkhir: 2027, Status: "Active"}
+	if err := database.DB.Create(&ta).Error; err != nil {
+		t.Fatalf("create ta: %v", err)
+	}
+	sem := models.Semester{TahunAjaranID: ta.ID, TipeSemester: "Ganjil", StatusAktif: true}
+	if err := database.DB.Create(&sem).Error; err != nil {
+		t.Fatalf("create sem: %v", err)
+	}
+
+	s1 := models.Siswa{SekolahID: sekolah.ID, NamaLengkap: "Santri A", NIS: "D001", NISN: "1001"}
+	s2 := models.Siswa{SekolahID: sekolah.ID, NamaLengkap: "Santri B", NIS: "D002", NISN: "1002"}
+	if err := database.DB.Create(&s1).Error; err != nil {
+		t.Fatalf("create s1: %v", err)
+	}
+	if err := database.DB.Create(&s2).Error; err != nil {
+		t.Fatalf("create s2: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	// Concurrent saves targeting distinct and identical students simultaneously.
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			target := s1.ID
+			text := "Catatan Santri A"
+			if idx%2 == 1 {
+				target = s2.ID
+				text = "Catatan Santri B"
+			}
+			body, _ := json.Marshal(map[string]interface{}{
+				"sekolah_id":      sekolah.ID,
+				"tahun_ajaran_id": ta.ID,
+				"semester_id":     sem.ID,
+				"jenis_rapor":     "diniyah",
+				"data": []map[string]interface{}{
+					{"siswa_id": target, "catatan": text},
+				},
+			})
+			req, _ := http.NewRequest("POST", "/api/guru/catatan-rapor", bytes.NewBuffer(body))
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+			http.HandlerFunc(UpsertCatatanRaporHandler).ServeHTTP(rr, req)
+			if rr.Code != http.StatusOK {
+				errs <- fmt.Errorf("goroutine %d status=%d body=%s", idx, rr.Code, rr.Body.String())
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Fatalf("concurrent upsert error: %v", err)
+	}
+
+	var c1, c2 models.CatatanRapor
+	if err := database.DB.Where("siswa_id = ? AND jenis_rapor = ?", s1.ID, "diniyah").First(&c1).Error; err != nil || c1.Catatan != "Catatan Santri A" {
+		t.Fatalf("expected s1 diniyah catatan, got %+v err=%v", c1, err)
+	}
+	if err := database.DB.Where("siswa_id = ? AND jenis_rapor = ?", s2.ID, "diniyah").First(&c2).Error; err != nil || c2.Catatan != "Catatan Santri B" {
+		t.Fatalf("expected s2 diniyah catatan, got %+v err=%v", c2, err)
 	}
 }
